@@ -25,7 +25,12 @@ impl Rng {
 
 #[test]
 fn random_action_storm_keeps_state_consistent() {
-    for seed in 1..=48u64 {
+    // 默认 48 个种子进 CI；`WEREWOLF_FUZZ_SEEDS=500` 可做长时间浸泡测试。
+    let seeds: u64 = std::env::var("WEREWOLF_FUZZ_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48);
+    for seed in 1..=seeds {
         let board = if seed % 2 == 0 { "nine" } else { "twelve" };
         let board = by_id(board).expect("board");
         let seats = board.seats();

@@ -13,6 +13,7 @@
 | 1.3 | `cargo test --workspace` | 173 例全绿（core 规则向量 / tg 主持 / app 房间 / ai） |
 | 1.4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 无文档警告 |
 | 1.5 | CI（GitHub Actions `check`） | 最新 main 绿 |
+| 1.6 | `WEREWOLF_FUZZ_SEEDS=20000 cargo test --release -p werewolf-core --test fuzz_actions` | 深度浸泡：20000 种子 × 400 动作，无 panic（本机 0.8s） |
 
 ## 2. 启动
 
