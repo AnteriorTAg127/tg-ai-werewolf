@@ -98,6 +98,8 @@
 
 ## 6. 发言权矩阵（禁言状态快照）
 
+> 可执行版本：`crates/core/tests/voice_matrix.rs`（7 例，断言 `ChatPort` 调用序列、幂等与「未入座玩家零调用」）。
+
 以 `unmute_scope=text_only`、`admin_player_policy=reject` 为例，`allowed=仅 SEND_MESSAGES`，`denied=其余全禁`：
 
 | 阶段 | 入座玩家 | 当前发言者 | 未入座群友 |
@@ -115,6 +117,8 @@
 ---
 
 ## 7. 崩溃恢复
+
+> P1 可执行部分：`crates/core/tests/fullgame.rs::replay_reproduces_state_exactly`。P2/P3 待 M3 持久化层接入后补。
 
 | # | 场景 | 期望 |
 |---|---|---|

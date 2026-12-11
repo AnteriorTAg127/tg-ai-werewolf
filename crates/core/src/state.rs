@@ -1,0 +1,1082 @@
+//! 局面状态机：夜晚缓冲 → 结算 → 天亮 → 遗言 → 发言 → 投票 → PK → 入夜。
+//!
+//! 设计约束：
+//! - **纯逻辑**：不持有任何 Telegram/网络句柄，所有外部副作用通过返回的 [`GameEvent`] 交给上层；
+//! - **可回放**：每次成功 [`GameState::apply`] 都把 [`Action`] 记进 `history`，
+//!   [`GameState::replay`] 重放同一序列得到完全相同的状态（崩溃恢复前提，见 `docs/TESTVECTORS.md` §7 P1）；
+//! - **随机性只有一处**：开局洗角色用 `seed`；结算不含随机。
+//!
+//! 警长竞选默认关闭（`sheriff.enabled=false`），`sheriff()` 字段已预留。
+
+use crate::board::Board;
+use crate::phase::Phase;
+use crate::rng::SplitMix64;
+use crate::role::{Faction, Role, Seat};
+use crate::settle::{self, Death, DeathCause, NightRules, SameGuardAndSave};
+use crate::view::{GameEvent, Visibility};
+use crate::vote::{self, Outcome, Vote};
+use crate::win;
+
+/// 一局最多 12 个座位。
+pub const MAX_SEATS: u8 = 12;
+
+/// 玩家快照（对上层只读）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Player {
+    /// 座位号（1 起）。
+    pub seat: Seat,
+    /// 角色。
+    pub role: Role,
+    /// 是否存活。
+    pub alive: bool,
+    /// 是否仍有投票权（白痴翻牌后为 `false`）。
+    pub can_vote: bool,
+    /// 白痴是否已翻牌（公开信息）。
+    pub idiot_revealed: bool,
+    /// 是否已退群（R17：标记离场，按弃权处理）。
+    pub left: bool,
+}
+
+/// 终局结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameResult {
+    /// 好人胜。
+    GoodWin,
+    /// 狼人胜。
+    WolfWin,
+    /// 平局（达到 `max_days` 或主持人和牌）。
+    Draw,
+}
+
+impl GameResult {
+    /// 中文说明。
+    #[must_use]
+    pub fn zh(self) -> &'static str {
+        match self {
+            Self::GoodWin => "好人阵营胜利",
+            Self::WolfWin => "狼人阵营胜利",
+            Self::Draw => "平局",
+        }
+    }
+}
+
+/// 玩家/系统动作。所有状态迁移只能通过它发生。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// 大厅入座（座位号 1..=12，不可重复）。
+    Join {
+        /// 座位。
+        seat: Seat,
+    },
+    /// 退群/离场。
+    Leave {
+        /// 座位。
+        seat: Seat,
+    },
+    /// 开局：按 `seed` 洗角色后发牌。
+    Start {
+        /// 洗牌种子（可复现）。
+        seed: u64,
+    },
+    /// 狼人登记刀口（最后一次登记的为准；`None` 表示空刀）。
+    WolfKill {
+        /// 狼人座位。
+        seat: Seat,
+        /// 目标。
+        target: Option<Seat>,
+    },
+    /// 预言家查验。
+    SeerCheck {
+        /// 预言家座位。
+        seat: Seat,
+        /// 目标。
+        target: Seat,
+    },
+    /// 女巫使用解药（整局一次）。
+    WitchHeal {
+        /// 女巫座位。
+        seat: Seat,
+    },
+    /// 女巫使用毒药（整局一次）。
+    WitchPoison {
+        /// 女巫座位。
+        seat: Seat,
+        /// 目标。
+        target: Seat,
+    },
+    /// 守卫守护。
+    GuardProtect {
+        /// 守卫座位。
+        seat: Seat,
+        /// 目标。
+        target: Seat,
+    },
+    /// 阶段自然推进（或超时）。
+    Advance,
+    /// 投票；`target: None` 为弃票。
+    Vote {
+        /// 投票人。
+        seat: Seat,
+        /// 目标。
+        target: Option<Seat>,
+    },
+    /// 猎人开枪；`target: None` 为放弃。
+    HunterShoot {
+        /// 猎人座位。
+        seat: Seat,
+        /// 目标。
+        target: Option<Seat>,
+    },
+    /// 主持人和牌。
+    Draw,
+}
+
+/// 动作被拒绝的原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameError {
+    /// 当前阶段不接受该动作。
+    StalePhase {
+        /// 期望的阶段。
+        expected: Phase,
+        /// 实际阶段。
+        actual: Phase,
+    },
+    /// 座位不在局内。
+    UnknownSeat(Seat),
+    /// 玩家已死亡/离场，或已失去投票权。
+    NotAble(Seat),
+    /// 角色与动作不符。
+    WrongRole {
+        /// 实际角色。
+        actual: Role,
+    },
+    /// 目标不合法（自己、已死、狼队友、重复等）。
+    InvalidTarget(Seat),
+    /// 座位已满。
+    BoardFull(u8),
+    /// 未凑齐板子人数就开局。
+    NotEnoughPlayers {
+        /// 当前人数。
+        have: usize,
+        /// 板子人数。
+        need: usize,
+    },
+    /// 已开过局。
+    AlreadyStarted,
+    /// 大厅还没有人。
+    EmptyLobby,
+    /// 猎人还没做选择，流程被门控。
+    PendingHunter(Seat),
+    /// 女巫同夜不可双开/该药已用完。
+    WitchLimit,
+}
+
+impl GameError {
+    /// 中文说明，供提示与审计日志使用。
+    #[must_use]
+    pub fn zh(&self) -> String {
+        match self {
+            Self::StalePhase { expected, actual } => {
+                format!(
+                    "当前阶段是 {}，此操作需要 {} 阶段",
+                    actual.zh(),
+                    expected.zh()
+                )
+            }
+            Self::UnknownSeat(seat) => format!("{seat} 号不在局内"),
+            Self::NotAble(seat) => format!("{seat} 号现在不能做这个操作"),
+            Self::WrongRole { actual } => format!("你的身份（{}）不能做这个操作", actual.zh()),
+            Self::InvalidTarget(seat) => format!("{seat} 号不是合法目标"),
+            Self::BoardFull(n) => format!("座位已满（上限 {n} 人）"),
+            Self::NotEnoughPlayers { have, need } => format!("当前 {have} 人，板子需要 {need} 人"),
+            Self::AlreadyStarted => "本局已经开始".to_string(),
+            Self::EmptyLobby => "大厅还没有人".to_string(),
+            Self::PendingHunter(seat) => format!("{seat} 号猎人还没有选择开枪目标"),
+            Self::WitchLimit => "女巫这一夜不能用这个药（同夜不可双开/整局仅一次）".to_string(),
+        }
+    }
+}
+
+/// 夜间行动缓冲。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NightBuffer {
+    /// 狼队刀口（最后一次登记的为准）。
+    pub knife: Option<Seat>,
+    /// 狼队内部票型（审计用）。
+    pub wolf_votes: Vec<(Seat, Seat)>,
+    /// 守卫守护目标。
+    pub guard: Option<Seat>,
+    /// 女巫是否用了解药。
+    pub saved: bool,
+    /// 女巫毒药目标。
+    pub poison: Option<Seat>,
+    /// 预言家查验结果（座位, 目标, 是否狼）。
+    pub seer_checks: Vec<(Seat, Seat, bool)>,
+}
+
+/// 一局狼人杀的全部状态。
+#[derive(Clone, Debug)]
+pub struct GameState {
+    board: Board,
+    players: Vec<Player>,
+    phase: Phase,
+    day: u32,
+    max_days: u32,
+    seed: u64,
+    night: NightBuffer,
+    votes: Vec<Vote>,
+    pk: Vec<Seat>,
+    pk_round: u8,
+    speaking: Vec<Seat>,
+    speaker: Option<Seat>,
+    last_words: Vec<Seat>,
+    pending_hunter: Option<Seat>,
+    last_guard: Option<Seat>,
+    heal_used: bool,
+    poison_used: bool,
+    first_night_words: bool,
+    sheriff: Option<Seat>,
+    day_deaths: Vec<Death>,
+    result: Option<GameResult>,
+    started: bool,
+    seq: u64,
+    events: Vec<GameEvent>,
+    history: Vec<Action>,
+}
+
+impl GameState {
+    /// 新建大厅态。
+    #[must_use]
+    pub fn new(board: Board, max_days: u32) -> Self {
+        Self {
+            board,
+            players: Vec::new(),
+            phase: Phase::Lobby,
+            day: 0,
+            max_days: max_days.max(1),
+            seed: 0,
+            night: NightBuffer::default(),
+            votes: Vec::new(),
+            pk: Vec::new(),
+            pk_round: 0,
+            speaking: Vec::new(),
+            speaker: None,
+            last_words: Vec::new(),
+            pending_hunter: None,
+            last_guard: None,
+            heal_used: false,
+            poison_used: false,
+            first_night_words: true,
+            sheriff: None,
+            day_deaths: Vec::new(),
+            result: None,
+            started: false,
+            seq: 0,
+            events: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    /// 关闭/开启「首夜死者有遗言」（`last_words.first_night_death`）。
+    #[must_use]
+    pub fn with_first_night_words(mut self, on: bool) -> Self {
+        self.first_night_words = on;
+        self
+    }
+
+    /// 重放动作序列（P1 崩溃恢复）。
+    #[must_use]
+    pub fn replay(board: Board, max_days: u32, history: &[Action]) -> Self {
+        let mut state = Self::new(board, max_days);
+        for action in history {
+            // 回放中遇到非法动作说明数据损坏：跳过并继续，尽力恢复。
+            let _ = state.apply(action.clone());
+        }
+        state
+    }
+
+    /// 板子定义。
+    #[must_use]
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// 当前阶段。
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// 第几天（入夜时 +1）。
+    #[must_use]
+    pub fn day(&self) -> u32 {
+        self.day
+    }
+
+    /// 终局结果。
+    #[must_use]
+    pub fn result(&self) -> Option<GameResult> {
+        self.result
+    }
+
+    /// 警长座位（本阶段恒 `None`）。
+    #[must_use]
+    pub fn sheriff(&self) -> Option<Seat> {
+        self.sheriff
+    }
+
+    /// 玩家快照。
+    #[must_use]
+    pub fn players(&self) -> &[Player] {
+        &self.players
+    }
+
+    /// 按座位查玩家。
+    #[must_use]
+    pub fn player(&self, seat: Seat) -> Option<&Player> {
+        self.players.iter().find(|p| p.seat == seat)
+    }
+
+    /// 存活座位（升序）。
+    #[must_use]
+    pub fn alive_seats(&self) -> Vec<Seat> {
+        let mut v: Vec<Seat> = self
+            .players
+            .iter()
+            .filter(|p| p.alive && !p.left)
+            .map(|p| p.seat)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// 已入座全部座位（升序），禁言矩阵用。
+    #[must_use]
+    pub fn in_game_seats(&self) -> Vec<Seat> {
+        let mut v: Vec<Seat> = self.players.iter().map(|p| p.seat).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// 当前唯一允许发文字的人（`None` = 全员禁言）。
+    ///
+    /// 只有遗言 / 轮流发言 / PK 发言阶段且轮到某人时返回 `Some`；
+    /// 夜晚、天亮播报、投票、局终一律 `None`（`docs/RULES.md` §7）。
+    #[must_use]
+    pub fn speaker(&self) -> Option<Seat> {
+        match self.phase {
+            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => self.speaker,
+            _ => None,
+        }
+    }
+
+    /// 已产生的事件。
+    #[must_use]
+    pub fn events(&self) -> &[GameEvent] {
+        &self.events
+    }
+
+    /// 成功应用过的动作序列。
+    #[must_use]
+    pub fn history(&self) -> &[Action] {
+        &self.history
+    }
+
+    /// 正等待选择开枪的猎人座位。
+    #[must_use]
+    pub fn pending_hunter(&self) -> Option<Seat> {
+        self.pending_hunter
+    }
+
+    /// 当前夜/当日死亡名单。
+    #[must_use]
+    pub fn day_deaths(&self) -> &[Death] {
+        &self.day_deaths
+    }
+
+    fn emit(&mut self, visibility: Visibility, kind: &str, text: impl Into<String>) -> GameEvent {
+        self.seq += 1;
+        let ev = GameEvent::new(self.seq, kind, visibility, text);
+        self.events.push(ev.clone());
+        ev
+    }
+
+    fn fail(&self, expected: Phase) -> GameError {
+        GameError::StalePhase {
+            expected,
+            actual: self.phase,
+        }
+    }
+
+    fn role_of(&self, seat: Seat) -> Option<Role> {
+        self.player(seat).map(|p| p.role)
+    }
+
+    /// 应用一个动作，返回本次新增的事件。
+    ///
+    /// # Errors
+    /// 阶段不符、角色不符、目标非法等返回 [`GameError`]，状态不变。
+    pub fn apply(&mut self, action: Action) -> Result<Vec<GameEvent>, GameError> {
+        let before = self.events.len();
+        let recorded = action.clone();
+        match action {
+            Action::Join { seat } => self.do_join(seat)?,
+            Action::Leave { seat } => self.do_leave(seat)?,
+            Action::Start { seed } => self.do_start(seed)?,
+            Action::WolfKill { seat, target } => self.do_wolf_kill(seat, target)?,
+            Action::SeerCheck { seat, target } => self.do_seer_check(seat, target)?,
+            Action::WitchHeal { seat } => self.do_witch_heal(seat)?,
+            Action::WitchPoison { seat, target } => self.do_witch_poison(seat, target)?,
+            Action::GuardProtect { seat, target } => self.do_guard(seat, target)?,
+            Action::Vote { seat, target } => self.do_vote(seat, target)?,
+            Action::HunterShoot { seat, target } => self.do_hunter_shoot(seat, target)?,
+            Action::Advance => self.do_advance()?,
+            Action::Draw => {
+                if self.phase == Phase::Finished {
+                    return Err(self.fail(Phase::Speaking));
+                }
+                self.finish(GameResult::Draw);
+            }
+        }
+        self.history.push(recorded);
+        Ok(self.events[before..].to_vec())
+    }
+
+    // ---- 大厅 ----
+
+    fn do_join(&mut self, seat: Seat) -> Result<(), GameError> {
+        if self.started {
+            return Err(GameError::AlreadyStarted);
+        }
+        if self.phase != Phase::Lobby {
+            return Err(self.fail(Phase::Lobby));
+        }
+        if seat == 0 || seat > MAX_SEATS {
+            return Err(GameError::InvalidTarget(seat));
+        }
+        if self.players.iter().any(|p| p.seat == seat) {
+            return Err(GameError::InvalidTarget(seat));
+        }
+        let cap = self.board.roles.len().min(usize::from(MAX_SEATS));
+        if self.players.len() >= cap {
+            return Err(GameError::BoardFull(u8::try_from(cap).unwrap_or(MAX_SEATS)));
+        }
+        self.players.push(Player {
+            seat,
+            role: Role::Villager,
+            alive: true,
+            can_vote: true,
+            idiot_revealed: false,
+            left: false,
+        });
+        self.emit(Visibility::Public, "join", format!("{seat} 号入座"));
+        Ok(())
+    }
+
+    fn do_leave(&mut self, seat: Seat) -> Result<(), GameError> {
+        let player = self
+            .player(seat)
+            .copied()
+            .ok_or(GameError::UnknownSeat(seat))?;
+        if player.left {
+            return Ok(());
+        }
+        if !self.started {
+            self.players.retain(|p| p.seat != seat);
+            self.emit(Visibility::Public, "leave", format!("{seat} 号离开大厅"));
+            return Ok(());
+        }
+        if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
+            p.left = true;
+            p.alive = false;
+            p.can_vote = false;
+        }
+        self.emit(
+            Visibility::Public,
+            "leave",
+            format!("{seat} 号退群，本局视为弃权"),
+        );
+        if self.speaker == Some(seat) {
+            self.speaker = None;
+            self.speaking.retain(|s| *s != seat);
+        }
+        self.last_words.retain(|s| *s != seat);
+        Ok(())
+    }
+
+    fn do_start(&mut self, seed: u64) -> Result<(), GameError> {
+        if self.started {
+            return Err(GameError::AlreadyStarted);
+        }
+        if self.players.is_empty() {
+            return Err(GameError::EmptyLobby);
+        }
+        if self.players.len() != self.board.roles.len() {
+            return Err(GameError::NotEnoughPlayers {
+                have: self.players.len(),
+                need: self.board.roles.len(),
+            });
+        }
+        self.seed = seed;
+        self.players.sort_unstable_by_key(|p| p.seat);
+        let mut roles = self.board.roles.clone();
+        let mut rng = SplitMix64::new(seed);
+        for i in (1..roles.len()).rev() {
+            let j = rng.pick_index(i + 1);
+            roles.swap(i, j);
+        }
+        for (player, role) in self.players.iter_mut().zip(roles) {
+            player.role = role;
+        }
+        self.started = true;
+        self.day = 0;
+        let name = self.board.name;
+        let n = self.players.len();
+        self.emit(
+            Visibility::Public,
+            "start",
+            format!("{name} 开局，共 {n} 人"),
+        );
+        self.begin_night();
+        Ok(())
+    }
+
+    // ---- 夜晚 ----
+
+    fn check_night_seat(&self, seat: Seat, role: Role) -> Result<(), GameError> {
+        let p = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
+        if !p.alive || p.left {
+            return Err(GameError::NotAble(seat));
+        }
+        if p.role != role {
+            return Err(GameError::WrongRole { actual: p.role });
+        }
+        Ok(())
+    }
+
+    fn do_wolf_kill(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
+        if self.phase != Phase::Night {
+            return Err(self.fail(Phase::Night));
+        }
+        self.check_night_seat(seat, Role::Wolf)?;
+        if let Some(t) = target {
+            let victim = self.player(t).ok_or(GameError::InvalidTarget(t))?;
+            if !victim.alive || victim.left || victim.role == Role::Wolf {
+                return Err(GameError::InvalidTarget(t));
+            }
+            self.night.wolf_votes.push((seat, t));
+        }
+        self.night.knife = target;
+        Ok(())
+    }
+
+    fn do_seer_check(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
+        if self.phase != Phase::Night {
+            return Err(self.fail(Phase::Night));
+        }
+        self.check_night_seat(seat, Role::Seer)?;
+        let t = self
+            .player(target)
+            .ok_or(GameError::InvalidTarget(target))?;
+        if !t.alive || t.left || target == seat {
+            return Err(GameError::InvalidTarget(target));
+        }
+        if self.night.seer_checks.iter().any(|(_, x, _)| *x == target) {
+            return Err(GameError::InvalidTarget(target));
+        }
+        let is_wolf = t.role == Role::Wolf;
+        self.night.seer_checks.push((seat, target, is_wolf));
+        let verdict = if is_wolf { "狼人" } else { "好人" };
+        self.emit(
+            Visibility::Seat(seat),
+            "seer",
+            format!("查验结果：{target} 号是{verdict}"),
+        );
+        Ok(())
+    }
+
+    fn do_witch_heal(&mut self, seat: Seat) -> Result<(), GameError> {
+        if self.phase != Phase::Night {
+            return Err(self.fail(Phase::Night));
+        }
+        self.check_night_seat(seat, Role::Witch)?;
+        if self.heal_used {
+            return Err(GameError::WitchLimit);
+        }
+        if self.night.saved {
+            return Err(GameError::WitchLimit);
+        }
+        if self.night.poison.is_some() {
+            return Err(GameError::WitchLimit);
+        }
+        // 解药默认仅首夜可自救（`witch.allow_self_save`）。
+        if self.night.knife == Some(seat) && self.day > 1 {
+            return Err(GameError::WitchLimit);
+        }
+        self.night.saved = true;
+        Ok(())
+    }
+
+    fn do_witch_poison(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
+        if self.phase != Phase::Night {
+            return Err(self.fail(Phase::Night));
+        }
+        self.check_night_seat(seat, Role::Witch)?;
+        if self.poison_used || self.night.saved {
+            return Err(GameError::WitchLimit);
+        }
+        let t = self
+            .player(target)
+            .ok_or(GameError::InvalidTarget(target))?;
+        if !t.alive || t.left || target == seat {
+            return Err(GameError::InvalidTarget(target));
+        }
+        self.night.poison = Some(target);
+        Ok(())
+    }
+
+    fn do_guard(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
+        if self.phase != Phase::Night {
+            return Err(self.fail(Phase::Night));
+        }
+        self.check_night_seat(seat, Role::Guard)?;
+        let t = self
+            .player(target)
+            .ok_or(GameError::InvalidTarget(target))?;
+        if !t.alive || t.left {
+            return Err(GameError::InvalidTarget(target));
+        }
+        if self.last_guard == Some(target) {
+            return Err(GameError::InvalidTarget(target)); // R8：连守无效
+        }
+        self.night.guard = Some(target);
+        Ok(())
+    }
+
+    fn resolve_night(&mut self) -> Vec<Death> {
+        let rules = NightRules {
+            same_guard_and_save: SameGuardAndSave::Die,
+            guard_no_repeat: true,
+        };
+        let saved_this_night = self.night.saved && !self.heal_used;
+        let poisoned_this_night = self.night.poison.filter(|_| !self.poison_used);
+        let deaths = settle::resolve_night(
+            self.night.knife,
+            self.night.guard,
+            saved_this_night,
+            poisoned_this_night,
+            &rules,
+        );
+        if self.night.saved {
+            self.heal_used = true;
+        }
+        if self.night.poison.is_some() {
+            self.poison_used = true;
+        }
+        self.last_guard = self.night.guard;
+        for d in &deaths {
+            if let Some(p) = self.players.iter_mut().find(|p| p.seat == d.seat) {
+                p.alive = false;
+                p.can_vote = false;
+            }
+        }
+        deaths
+    }
+
+    fn begin_night(&mut self) {
+        self.day += 1;
+        if self.day > self.max_days {
+            self.finish(GameResult::Draw);
+            return;
+        }
+        self.phase = Phase::Night;
+        self.night = NightBuffer::default();
+        self.votes.clear();
+        self.pk.clear();
+        self.pk_round = 0;
+        self.speaker = None;
+        self.speaking.clear();
+        self.last_words.clear();
+        self.day_deaths.clear();
+        self.emit(
+            Visibility::Public,
+            "phase",
+            format!("第 {} 夜，天黑请闭眼", self.day),
+        );
+        self.emit(
+            Visibility::Wolves,
+            "wolf_prompt",
+            "请狼队商量刀口（私聊机器人）",
+        );
+        let alive = self.alive_seats();
+        for seat in alive {
+            if matches!(
+                self.role_of(seat),
+                Some(Role::Seer | Role::Witch | Role::Guard)
+            ) {
+                self.emit(
+                    Visibility::Seat(seat),
+                    "night_prompt",
+                    "请私聊机器人完成夜间行动",
+                );
+            }
+        }
+    }
+
+    // ---- 白天 ----
+
+    fn do_advance(&mut self) -> Result<(), GameError> {
+        match self.phase {
+            Phase::Lobby | Phase::Finished => Err(self.fail(Phase::Night)),
+            Phase::Night => {
+                self.end_night();
+                Ok(())
+            }
+            Phase::Dawn => {
+                if let Some(h) = self.pending_hunter {
+                    return Err(GameError::PendingHunter(h));
+                }
+                self.enter_first_speaking();
+                Ok(())
+            }
+            Phase::LastWords => {
+                if let Some(h) = self.pending_hunter {
+                    return Err(GameError::PendingHunter(h));
+                }
+                self.last_words.clear();
+                if let Some(res) = self.check_win() {
+                    self.finish(res);
+                    return Ok(());
+                }
+                self.enter_speaking();
+                Ok(())
+            }
+            Phase::Speaking | Phase::PkSpeaking => {
+                self.next_speaker();
+                Ok(())
+            }
+            Phase::Voting | Phase::PkVoting => {
+                self.close_voting();
+                Ok(())
+            }
+        }
+    }
+
+    fn end_night(&mut self) {
+        let deaths = self.resolve_night();
+        self.day_deaths = deaths.clone();
+        if deaths.is_empty() {
+            self.emit(Visibility::Public, "dawn", "天亮了，昨夜是平安夜");
+        } else {
+            let list = deaths
+                .iter()
+                .map(|d| d.seat.to_string())
+                .collect::<Vec<_>>()
+                .join("、");
+            self.emit(
+                Visibility::Public,
+                "dawn",
+                format!("天亮了，昨夜 {list} 号死亡"),
+            );
+        }
+        for d in &deaths {
+            if d.cause == DeathCause::Knife && self.role_of(d.seat) == Some(Role::Hunter) {
+                self.pending_hunter = Some(d.seat);
+            }
+        }
+        if let Some(hunter) = self.pending_hunter {
+            self.phase = Phase::Dawn;
+            self.emit(
+                Visibility::Seat(hunter),
+                "hunter_prompt",
+                "你被狼刀了，可以私聊机器人开枪带走一人，或回复「放弃」",
+            );
+            return;
+        }
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return;
+        }
+        let words_allowed = self.day == 1 && self.first_night_words;
+        let queue: Vec<Seat> = if words_allowed {
+            deaths
+                .iter()
+                .filter(|d| d.cause != DeathCause::Poison)
+                .map(|d| d.seat)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.phase = Phase::Dawn;
+        if queue.is_empty() {
+            self.enter_first_speaking();
+        } else {
+            self.last_words = queue;
+            self.speaker = self.last_words.first().copied();
+            self.phase = Phase::LastWords;
+            self.emit(Visibility::Public, "last_words", "请死者留遗言");
+        }
+    }
+
+    fn do_hunter_shoot(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
+        if self.pending_hunter != Some(seat) {
+            return Err(self.fail(Phase::Dawn));
+        }
+        if self.role_of(seat) != Some(Role::Hunter) {
+            return Err(GameError::WrongRole {
+                actual: self.role_of(seat).unwrap_or(Role::Villager),
+            });
+        }
+        if let Some(t) = target {
+            let victim = self.player(t).ok_or(GameError::InvalidTarget(t))?;
+            if !victim.alive || victim.left || t == seat {
+                return Err(GameError::InvalidTarget(t));
+            }
+            if let Some(p) = self.players.iter_mut().find(|p| p.seat == t) {
+                p.alive = false;
+                p.can_vote = false;
+            }
+            self.day_deaths.push(Death {
+                seat: t,
+                cause: DeathCause::Shot,
+            });
+            self.emit(
+                Visibility::Public,
+                "hunter",
+                format!("{seat} 号猎人开枪，带走 {t} 号"),
+            );
+        } else {
+            self.emit(
+                Visibility::Public,
+                "hunter",
+                format!("{seat} 号猎人没有开枪"),
+            );
+        }
+        self.pending_hunter = None;
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return Ok(());
+        }
+        match self.phase {
+            Phase::LastWords => {
+                // 猎人自己在遗言窗口：开枪结束后按放逐流程继续。
+                self.last_words.clear();
+                self.enter_speaking();
+            }
+            _ => self.enter_after_deaths(),
+        }
+        Ok(())
+    }
+
+    fn enter_after_deaths(&mut self) {
+        let queue: Vec<Seat> = self
+            .day_deaths
+            .iter()
+            .filter(|d| d.cause == DeathCause::Knife)
+            .map(|d| d.seat)
+            .collect();
+        if self.day == 1 && self.first_night_words && !queue.is_empty() {
+            self.last_words = queue;
+            self.speaker = self.last_words.first().copied();
+            self.phase = Phase::LastWords;
+            self.emit(Visibility::Public, "last_words", "请死者留遗言");
+        } else {
+            self.enter_first_speaking();
+        }
+    }
+
+    fn enter_first_speaking(&mut self) {
+        self.speaking = self.alive_seats();
+        self.speaker = self.speaking.first().copied();
+        if self.speaker.is_some() {
+            self.phase = Phase::Speaking;
+            let seat = self.speaker.unwrap_or_default();
+            self.emit(Visibility::Public, "speaking", format!("请 {seat} 号发言"));
+        } else {
+            self.enter_voting();
+        }
+    }
+
+    fn enter_speaking(&mut self) {
+        self.enter_first_speaking();
+    }
+
+    fn next_speaker(&mut self) {
+        let Some(idx) = self
+            .speaker
+            .and_then(|s| self.speaking.iter().position(|x| *x == s))
+        else {
+            self.advance_after_speaking();
+            return;
+        };
+        match self.speaking.get(idx + 1).copied() {
+            Some(seat) => {
+                self.speaker = Some(seat);
+                self.emit(Visibility::Public, "speaking", format!("请 {seat} 号发言"));
+            }
+            None => {
+                self.speaker = None;
+                self.advance_after_speaking();
+            }
+        }
+    }
+
+    fn advance_after_speaking(&mut self) {
+        if self.phase == Phase::PkSpeaking {
+            self.enter_pk_voting();
+        } else {
+            self.enter_voting();
+        }
+    }
+
+    fn enter_voting(&mut self) {
+        self.votes.clear();
+        self.speaker = None;
+        self.phase = Phase::Voting;
+        self.emit(Visibility::Public, "voting", "请投票（可用 /vote 或按钮）");
+    }
+
+    fn enter_pk_voting(&mut self) {
+        self.votes.clear();
+        self.speaker = None;
+        self.phase = Phase::PkVoting;
+        self.emit(
+            Visibility::Public,
+            "voting",
+            "PK 投票开始，请在 PK 候选人中选择",
+        );
+    }
+
+    // ---- 投票 ----
+
+    fn do_vote(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
+        if !matches!(self.phase, Phase::Voting | Phase::PkVoting) {
+            return Err(self.fail(Phase::Voting));
+        }
+        let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
+        if !player.alive || player.left || !player.can_vote {
+            return Err(GameError::NotAble(seat));
+        }
+        if let Some(t) = target {
+            let victim = self.player(t).ok_or(GameError::InvalidTarget(t))?;
+            if !victim.alive || victim.left || t == seat {
+                return Err(GameError::InvalidTarget(t));
+            }
+            if self.phase == Phase::PkVoting && !self.pk.contains(&t) {
+                return Err(GameError::InvalidTarget(t));
+            }
+        }
+        if let Some(existing) = self.votes.iter_mut().find(|v| v.seat == seat) {
+            existing.target = target;
+        } else {
+            self.votes.push(Vote { seat, target });
+        }
+        Ok(())
+    }
+
+    fn close_voting(&mut self) {
+        let tallies = vote::weighted_tally(&self.votes, None, vote::DEFAULT_SHERIFF_WEIGHT);
+        match vote::decide(&tallies) {
+            Outcome::Exiled(seat) => {
+                self.emit(Visibility::Public, "vote", format!("{seat} 号被放逐"));
+                self.exile(seat);
+            }
+            Outcome::Pk(candidates) => {
+                if self.pk_round == 0 {
+                    self.pk_round = 1;
+                    self.enter_pk_speaking(candidates);
+                } else {
+                    self.emit(Visibility::Public, "vote", "PK 再次平票，本日无人出局");
+                    self.enter_night_after_day();
+                }
+            }
+            Outcome::NoExile => {
+                self.emit(Visibility::Public, "vote", "本日无人出局");
+                self.enter_night_after_day();
+            }
+        }
+    }
+
+    fn enter_pk_speaking(&mut self, candidates: Vec<Seat>) {
+        let list = candidates
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+            .join("、");
+        self.emit(
+            Visibility::Public,
+            "pk",
+            format!("平票：{list} 号进入 PK 发言"),
+        );
+        self.pk = candidates;
+        self.speaking = self.pk.clone();
+        self.speaker = self.speaking.first().copied();
+        self.phase = Phase::PkSpeaking;
+        self.votes.clear();
+    }
+
+    fn exile(&mut self, seat: Seat) {
+        let Some(player) = self.player(seat).copied() else {
+            self.enter_night_after_day();
+            return;
+        };
+        if player.role == Role::Idiot && !player.idiot_revealed {
+            if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
+                p.idiot_revealed = true;
+                p.can_vote = false;
+            }
+            self.emit(
+                Visibility::Public,
+                "idiot",
+                format!("{seat} 号翻牌是白痴，存活但失去投票权"),
+            );
+            self.enter_night_after_day();
+            return;
+        }
+        if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
+            p.alive = false;
+            p.can_vote = false;
+        }
+        self.day_deaths.push(Death {
+            seat,
+            cause: DeathCause::Exile,
+        });
+        if player.role == Role::Hunter {
+            self.pending_hunter = Some(seat);
+        }
+        self.last_words = vec![seat];
+        self.speaker = Some(seat);
+        self.phase = Phase::LastWords;
+        self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+    }
+
+    fn enter_night_after_day(&mut self) {
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return;
+        }
+        self.begin_night();
+    }
+
+    fn check_win(&self) -> Option<GameResult> {
+        let alive: Vec<Role> = self
+            .players
+            .iter()
+            .filter(|p| p.alive && !p.left)
+            .map(|p| p.role)
+            .collect();
+        match win::check_win(&alive, self.board.win) {
+            Some(Faction::Good) => Some(GameResult::GoodWin),
+            Some(Faction::Wolf) => Some(GameResult::WolfWin),
+            None => None,
+        }
+    }
+
+    fn finish(&mut self, result: GameResult) {
+        self.result = Some(result);
+        self.phase = Phase::Finished;
+        self.speaker = None;
+        self.last_words.clear();
+        self.emit(Visibility::Public, "win", result.zh());
+    }
+}

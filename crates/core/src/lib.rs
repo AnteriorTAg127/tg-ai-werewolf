@@ -19,7 +19,9 @@ pub mod phase;
 pub mod rng;
 pub mod role;
 pub mod settle;
+pub mod state;
 pub mod view;
+pub mod voice;
 pub mod vote;
 pub mod win;
 pub mod wolf;
@@ -31,7 +33,9 @@ pub use settle::{
     Death, DeathCause, NightRules, SameGuardAndSave, can_hunter_shoot, guard_allows, primary_cause,
     resolve_night,
 };
+pub use state::{Action, GameError, GameResult, GameState, MAX_SEATS, NightBuffer, Player};
 pub use view::{GameEvent, Perspective, Visibility};
+pub use voice::{ChatPort, MessageVerdict, RecordingPort, VoiceEngine};
 pub use vote::{
     DEFAULT_SHERIFF_WEIGHT, Outcome, VOTE_UNIT, Vote, classify, decide, resolve_pk, weighted_tally,
 };
