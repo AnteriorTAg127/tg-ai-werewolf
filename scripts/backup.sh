@@ -7,7 +7,7 @@ out_dir="${2:-backups}"
 db=$(sed -n 's/^path *= *"\(.*\)".*/\1/p' "$cfg" | head -1)
 db="${db:-data/werewolf.db}"
 [ -f "$db" ] || { echo "找不到数据库：$db" >&2; exit 1; }
-mkdir -p "$out_dir"
+mkdir -p -m 700 "$out_dir"
 stamp=$(date +%Y%m%d-%H%M%S)
 target="$out_dir/$(basename "${db%.db}")-$stamp.db"
 if command -v sqlite3 >/dev/null 2>&1; then
@@ -24,4 +24,5 @@ else
   echo "需要 sqlite3 或 python3 才能热备份" >&2
   exit 1
 fi
+chmod 600 "$target"
 echo "已备份 $db → $target（$(du -h "$target" | cut -f1)）"
