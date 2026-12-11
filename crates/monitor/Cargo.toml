@@ -8,5 +8,16 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+axum = "0.8"
+futures-util = "0.3"
+serde_json = "1"
+tokio = { workspace = true, features = ["net"] }
+tracing = { workspace = true }
+werewolf-store = { path = "../store" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }
+
 [lints]
 workspace = true

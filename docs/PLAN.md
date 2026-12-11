@@ -421,9 +421,20 @@ tg-ai-werewolf/
 
 ## 13. 监看面板（一期）
 
-- 页面：① 对局列表（进行中/已结束）② 单局大盘（阶段、倒计时、玩家表、角色、票型）③ 事件流水（可按可见性过滤）④ AI 推演（每次决策 prompt/响应）⑤ 回放（时间轴拖动，逐事件重放）。
-- 鉴权：Bearer token；默认仅本机监听；如需公网，文档给「反向代理 + TLS + 强 token」示例。
+已实现的接口（`crates/monitor`，axum 0.8.9 + SSE，测试 4 项）：
+
+| 路由 | 说明 |
+|---|---|
+| `GET /` | 单页前端（内嵌 HTML/JS，零构建）：对局列表 + 单局快照 + 事件流 + AI 推演 |
+| `GET /api/games` | 未结束对局列表（读 SQLite `games.phase != finished`） |
+| `GET /api/games/{id}` | 单局详情：快照、已落库事件数、Trace 数、是否结束 |
+| `GET /api/games/{id}/replay?from=&to=` | 回放：按序号区间返回事件（时间轴拖动 = 改 `from`） |
+| `GET /api/games/{id}/prompts` | AI 每次决策的 prompt/响应（`monitor.expose_ai_prompts=false` 时只回 `enabled:false`） |
+| `GET /api/games/{id}/stream` | SSE 实时流：每 400ms 拉增量；支持 `Last-Event-ID`/`?from=` 续传，终局补推完余量后发 `done` 关流 |
+
+- 鉴权：`Authorization: Bearer <token>`；`EventSource` 不能带 header，故同时接受 `?token=`；默认仅 `127.0.0.1:8787`，公网必须反代 + TLS。
 - 隐私：面板含全部私密信息，README 明确「不要在有旁人的屏幕/投屏时打开」。
+- 一期未做（列入 M5 收尾）：事件可见性过滤（`public/seat/judge` 三类筛选）、countdown 服务端推送、时间轴拖拽控件（当前用 `from` 参数 + 「只看回放」按钮）。
 
 ---
 
@@ -521,6 +532,8 @@ tg-ai-werewolf/
 | **v0.10** | 2026-12-11 | **teloxide 端口**：`crates/tg/src/telegram.rs` 实现 `BotPort`（`sendMessage`/`restrictChatMember`（文字-only 权限位）/`deleteMessage`/`sendPoll` 非匿名 Regular/`stopPoll`），用 `Handle::block_on` 把同步主持层桥到 tokio 运行时；`PollId` 改为 Poll 消息 id（Telegram 按 message id 关票）；`crates/tg` 增加 `teloxide-core`+`tokio`+`tracing` 依赖（`Cargo.lock` 已离线解析） |
 | **v0.11** | 2026-12-11 | **状态板 + 计时器 + 持久化**：状态板一条消息持续编辑（`send_board`/`edit_text`，节流 `bot.state_board_edit_interval_ms`）；`crates/app/src/room.rs` 计时器超时自动推进、投票阶段自动开 Poll；新增 `crates/store`（rusqlite 0.43 bundled、WAL）：每步 UPSERT `Snapshot{game_id,chat,board_id,phase,max_days,day,actions,users}`，启动时对未结束局按动作历史回放恢复、不重放事件只重新对齐禁言（`crates/app/tests/persistence.rs` 2 例） |
 | **v0.12** | 2026-12-11 | **AI 接入主持层（M4 下半前段）**：`crates/tg` 引入 AI 座位（`seat_ai`/`fill_with_ai`，无 Telegram 用户、禁言与私聊自动跳过）与按座位记票（`PollVotes` 改为座位键，`record_poll_answer_seat` 供 AI 投票）；`crates/app/src/ai.rs` 新增 `AiRunner`：夜间按角色行动（狼刀/查验/女巫双药/守卫）、轮到自己发言时决策并代发、开票后一次性投票，每次决策落 `ai_traces`（两轮 prompt + 原始响应，面板可回放）；`Room::enable_ai(provider, fill)` + `/start` 时 AI 补满空位；`main` 按 `ai.enabled` + `llm.api_key_env` 装配 `OpenAiProvider`（无 key 只警告不影响真人局）；`ai_demo` 全 AI 六人局整局跑通（LLM 全失败走回退），共 116 项测试 |
+| **v0.13** | 2026-12-11 | **M5 监看面板**：新增 `crates/monitor`（axum 0.8.9 + SSE）——Bearer/`?token=` 双通道鉴权、未结束对局列表、单局快照、按序号回放、AI Trace（受 `expose_ai_prompts` 控制）、400ms 增量 SSE（`Last-Event-ID` 续传、终局补推 + `done`）；内嵌零构建单页（列表/详情/事件流/prompt 推演/回放按钮）；`main` 按 `monitor.enabled` 启动并在 token 为空时生成随机 token 打印；HTTP 级测试（401/200/首页/HTML）；`examples/panel_demo` 一键起假数据面板 |
+
 
 
 ---

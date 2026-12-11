@@ -89,6 +89,34 @@ async fn run() -> Result<()> {
         Err(err) => warn!(%err, "清理过期快照失败"),
     }
     info!(path = %db_path, "快照库就绪");
+    // 监看面板：只读 SQLite；默认只监听 127.0.0.1。
+    if config.monitor.enabled {
+        let token = if config.monitor.token.trim().is_empty() {
+            let t = werewolf_monitor::generate_token();
+            info!(%t, "面板 token 已生成（请写入 config.toml 的 monitor.token 以免重启后变化）");
+            t
+        } else {
+            config.monitor.token.clone()
+        };
+        let bind = if config.monitor.bind.is_empty() {
+            "127.0.0.1:8787".to_string()
+        } else {
+            config.monitor.bind.clone()
+        };
+        let url = format!("http://{bind}/?token={token}");
+        let cfg = werewolf_monitor::MonitorConfig {
+            bind: bind.clone(),
+            token,
+            expose_ai_prompts: config.monitor.expose_ai_prompts,
+        };
+        let store_m = Arc::clone(&store);
+        tokio::spawn(async move {
+            if let Err(err) = werewolf_monitor::serve(store_m, cfg).await {
+                warn!(%err, bind = %bind, "监看面板启动失败");
+            }
+        });
+        info!(%url, "监看面板就绪（只读，Bearer 鉴权）");
+    }
     // AI 补位：需要 LLM key（`llm.api_key_env` 指定的环境变量）；没有 key 就只跑真人对局。
     let ai_key = std::env::var(&config.llm.api_key_env).unwrap_or_default();
     let ai_ready = config.ai.enabled && !ai_key.trim().is_empty();
