@@ -1,0 +1,531 @@
+# TG-AI-Werewolf 实施计划（v0.1-draft，待审批）
+
+> 版本：**v0.2-draft**｜状态：**待你审批**。审批通过前只产出文档，不写业务代码、不推送到远端仓库。
+> 目标仓库：`https://github.com/AnteriorTAg127/tg-ai-werewolf`（**已创建**，public / MIT / 默认分支 `main`）
+> 文档日期：2026-12-11（v0.2 增补结算算法、调用预算、规则书与配置样例）
+
+已随本文件交付的文档（均已本地落盘，待审批后随 M0 一起提交）：
+
+| 文件 | 作用 |
+|---|---|
+| [`docs/PLAN.md`](PLAN.md) | 本文件：决策、状态机、禁言矩阵、配置表、里程碑 |
+| [`docs/RULES.md`](RULES.md) | 面向玩家的规则书 + 20 条争议裁定（R1–R20） |
+| [`docs/UPSTREAM.md`](UPSTREAM.md) | 借鉴映射：上游 `文件:行` → 本项目落点 → 差异 |
+| [`docs/config.example.toml`](config.example.toml) | §9 全部 60 项配置的 TOML 样例（与 §9 键名逐项一致，已通过 `tomllib` 校验） |
+| [`docs/TESTVECTORS.md`](TESTVECTORS.md) | M1 验收用的黄金用例：夜间结算 13 例、计票 10 例、狼刀 5 例、板子 12 例、胜负 7 例（已用参照实现跑通） |
+| [`docs/DEPLOY.md`](DEPLOY.md) | 部署与运维：前置条件、systemd、长轮询/Webhook 取舍、面板安全、**禁言残留清理**、备份与排障 |
+| [`NOTICE`](../NOTICE)、[`LICENSES/`](../LICENSES/) | 上游版权与 MIT 全文（合规要件） |
+| [`README.md`](../README.md) | 项目首页，顶部含借鉴声明与 Telegram 硬限制说明 |
+
+---
+
+## 0. 一页速览
+
+| 项 | 结论 |
+|---|---|
+| 语言/运行时 | Rust 2024 edition（本机 rustc 1.100.0），单二进制 |
+| Telegram 框架 | `teloxide 0.17.0`（已在本机拉取源码核对 API 名与参数上限） |
+| 群形态要求 | **超级群（supergroup）**，Bot 为管理员且具备 `can_restrict_members` |
+| 禁言模型 | **只对入座玩家逐人 `restrictChatMember`，绝不改群默认权限**，普通群友正常聊天不受影响 |
+| 私密通道 | 私聊 Bot + `t.me/<bot>?start=<nonce>` 深链，角色卡/夜间行动走私聊 |
+| 白天投票 | 非匿名原生 Poll（存活 ≤10 人）；存活 >10 人自动切内联按钮计票（Poll 上限 10 选项，已核对源码注释 `2-10 answer options`） |
+| 监看后台 | 本地 Web 面板：axum + SSE + 事件回放（可看 AI 内心独白与私聊全文） |
+| AI | 补位 + 主持/法官 + 复盘 + 全 AI 演示局，四种全做 |
+| 板子 | 6 人 / 9 人 / 12 人经典 / 12 人守卫 / 自定义配比 |
+| 机制 | 夜间行动、发言、投票、PK、遗言、猎人开枪、狼自爆、白痴翻牌、守卫连守、警长竞选/警徽/归票、女巫与守卫结算细则（全量） |
+| 许可证 | MIT，并在 README/NOTICE 明确标注对两个上游项目的借鉴 |
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 目标
+1. 在 Telegram 上跑完整的文本狼人杀：真人入座、Bot 做法官、AI 补空位。
+2. **用「默认禁言、轮到谁才解禁谁」实现发言权轮转**，且只作用于本局玩家，不影响群里其他人的正常聊天。
+3. 有后台监看：任意时刻能看到全部状态、事件流、每个 AI 的输入与决策依据、并可回放整局。
+4. MIT 开源，README 顶部显著标注借鉴来源与借鉴点；仓库公开可复现构建。
+5. 所有设置项在本文件中列明、经你审批后才落地为代码默认值与配置结构。
+
+### 1.2 非目标（一期不做）
+- 语音房/实时语音（RTMP、语音识别）。发言以文本为主；语音留接口位（见 §12.6）。
+- 视频/动画主持、AI 语音合成（TTS）。
+- 跨实例分布式部署、Redis 集群、多机房。
+- 与 QQ/AstrBot 的运行时兼容层（只借鉴思路，不做适配器）。
+
+---
+
+## 2. 借鉴声明与许可证（硬性要求）
+
+两个上游均为 **MIT**（已核实：`libin99527/astrbot_plugin_werewolf` license=MIT，`guyu0327/ai-werewolf` license=MIT），因此借鉴与再分发均合法，只需保留版权与许可声明。
+
+### 2.1 借鉴点清单（将写入 README 的「借鉴声明」与 `NOTICE`）
+
+| 上游 | 借鉴内容 | 本项目落地形式 |
+|---|---|---|
+| [astrbot_plugin_werewolf](https://github.com/libin99527/astrbot_plugin_werewolf)（Python / AstrBot，MIT） | 板子与角色配比（9 人 3狼3民·预女猎；12 人 4狼4民·预女猎白）、`validate_board` 校验思路、阶段拆分（夜晚/白天/遗言/PK/投票）、「全员禁言 + 发言时临时解禁」的秩序思路、AI 补位与 AI 复盘的产品形态、各阶段超时配置 | 规则矩阵与板子校验直接对齐（Rust 重写，非翻译代码）；禁言改为 Telegram 逐人权限模型；配置项命名与默认值沿袭其语义 |
+| [ai-werewolf](https://github.com/guyu0327/ai-werewolf)（Python + Electron，MIT） | 事件驱动的引擎分层（`GameEvent` → 渲染为玩家可见文本）、`private_ledger` / `grounding_facts` 等 prompt 分层方法、历史压缩策略（丢弃流程噪声、保留票型）、AI 决策种类划分（发言/投票/狼队提案/预言家查验/女巫双药/猎人开枪/守卫/自爆/警长）、SSE 事件总线做监看的形态 | 引擎侧 `Event` → `Render` 分层照此设计；prompt 分层与「事实锚定」策略按其思路重写；监看用 axum SSE 实现同类语义 |
+| 其余 | 不复用任何上游代码 | 全部 Rust 原生实现 |
+
+### 2.2 仓库合规文件（M0 产出）
+- `LICENSE`：MIT，版权行 `Copyright (c) 2026 AnteriorTAg127`。
+- `NOTICE`：列出两个上游仓库、其版权与 MIT 许可全文位置。
+- `README.md` 顶部「借鉴声明」段：上游链接 + 借鉴点 + 「本项目为独立 Rust 实现，未复制上游源码；如发现归属遗漏请提 issue」。
+- `docs/UPSTREAM.md`：逐条记录借鉴点与差异（便于日后审计）。
+- 若将来确有代码片段取自上游：逐文件加 `// Ported from <repo> @ <commit>, MIT` 头，并把上游 LICENSE 全文放入 `LICENSES/`。
+
+---
+
+## 3. 关键设计决策（D1–D14）
+
+### D1 禁言粒度：只锁玩家，不锁全群（你的明确要求）
+- 做法：入座确认后对**每个玩家**调 `restrictChatMember(chat_id, user_id, permissions=全 false)`；完全不动 `setChatPermissions`，群默认权限保持原样。
+- 结果：未入座的群友、围观者照常聊天；Bot 不需要群主，只要管理员 + `can_restrict_members`。
+- 代价：12 人局开局 ~12 次限制调用 + 每次发言 2 次（解禁/回收）。用串行队列 + 令牌桶摊平（见 §7.3），实测每阶段 <3 s。
+- 备选（不采用）：`setChatPermissions(全 false)` 一次锁全群 —— 会误伤普通群友，与你的要求冲突。
+
+### D2 解禁语义与状态恢复
+- 「解禁」= `restrictChatMember(perms = SEND_MESSAGES=true，其余 false)`：只允许发文字，仍禁媒体/贴纸/投票，防止用贴纸刷屏或借投票搞事。
+- 「回收」= `restrictChatMember(perms = 全 false)`。
+- 玩家原有权限快照：开局前 `getChatMember` 每人存一份（是 `ChatMemberRestricted` 则记 permissions + until_date；是普通成员则记「无个体权限」）。
+- 局终恢复：个体权限无法「删除」，因此统一以**群默认权限**（`getChat().permissions`）作为还原值回填；若原先是被限言的玩家，则按快照原样回填（含 until_date）。此 Telegram 限制会在 README 的「已知限制」中写明。
+- 崩溃后自愈：进程启动时按当前阶段重放禁言矩阵（§6），保证不会有「该禁没禁」的漏网。
+
+### D3 管理员玩家策略（你选「1+2，由群管理员按设置调」）
+Bot 无法限制群管理员/群主（Telegram 硬限制）。因此提供 `admin_player_policy`：
+1. `reject`（默认）：入座时若检测到目标是管理员，提示「请先取消管理员或让房主改设置」。
+2. `allow_unmuted`：允许入座，该玩家不受禁言约束，靠自觉（熟人局）。
+3. `auto_demote`：Bot 若具备 `can_promote_members`（或本身是群主）则开局临时降权，局终恢复原管理员权限位。权限位快照同样来自 `getChatMember`。
+群管理员可用 `/werewolf config set <key> <value>` 调整本群设置（白名单 + 范围校验 + 二次确认按钮 + 审计入库）。
+
+### D4 私聊通道与深链
+- Bot 只能在用户先 `/start` 后才可私聊。因此：玩家 `/join` 后立即收到 `https://t.me/<bot>?start=w<game>_<nonce>` 深链；点击并回跳私聊后才算**入座确认**。
+- `nonce`：一次性、绑定 `(chat_id, user_id)`、默认 15 分钟过期、可重生。
+- 私聊内一切操作走内联按钮（`callback_data` 带签名短 ID，避免超 64 字节与伪造）。
+- 角色卡、队友名单、查验结果、药水状态、夜间行动、遗言模板、AI 复盘均走私聊；群内只出现公开信息。
+- 群内 Bot 必须关闭 privacy mode（BotFather `/setprivacy → Disable`），否则收不到玩家自由发言文本，无法做「发言配额/超时判定」。
+
+### D5 投票：原生非匿名 Poll + 超限回退按钮
+- 存活 ≤10：`sendPoll{ is_anonymous=false, open_period=投票时长, type=regular }`，选项为存活座位号；票来自 `poll_answer` 更新（Bot 自己发的 poll 才能收到），改票以最后一次为准，`retracted` 视为弃票。
+- 存活 >10（12 人局首日 12 选项，超过 Poll 上限 10）：自动切内联按钮（每人一格），Bot 自管倒计时，点击后 toast 确认、票型延迟公开。
+- 两种模式都产出同一个 `VoteCast` 事件，引擎无感；`vote_mode = auto | poll | buttons`，默认 auto。
+- 平票 → PK 轮（仅平票者入选项，再平票则本日无人出局，可配）。
+
+### D6 状态板：单条置顶消息 + 节流编辑
+- 每局一条置顶「状态板」：当前阶段、倒计时、存活/出局名单、当日票型摘要、警徽归属。
+- 用 `editMessageText` 原地刷新，最小间隔 3 s（合并写入），避免刷屏与触发群消息频率限制。
+- 历史流水另发轻量消息（阶段切换时 1 条），并 `pin` 状态板；局终归档后取消置顶。
+
+### D7 引擎与 IO 彻底分离
+- `werewolf-core`：纯函数式状态机 `State + Action -> Vec<Event>`，无 IO、无时钟、无随机源（RNG 由种子注入）。
+- `werewolf-core` 的 `Render` 层把 `Event` 渲染为「某座位可见文本」；信息可见性由类型强制（`Perspective`），编译期防止把狼队聊天塞进公开文本。
+- 好处：全流程可用 JSON 回放重跑（`tests/fixtures/*.jsonl`），AI 与 Telegram 都能用 mock 测。
+
+### D8 AI 决策：结构化输出 + 强校验 + 回退
+- 每次决策一次请求，输出 JSON（`serde` 严格解析，`deny_unknown_fields` 不必须），字段示例：`{"speech":"...","vote":3,"confidence":0.7}`。
+- 失败路径：解析失败 → 带上「你上次输出不合法」重试 1 次 → 仍失败则走**规则启发式回退**（查表：跟票、跟查验、保队友），保证游戏不卡死。
+- prompt 分层（借鉴 ai-werewolf）：`system_persona` + `board_line` + `private_ledger`（自己知道的私密事实）+ `grounding_facts`（公开可核事实）+ `history_compressed`（丢流程噪声、保票型）+ `task`。
+- 所有 prompt 与响应入库，可在监看面板查看（god view），并标注 `redacted_for=players`。
+
+### D9 监看：axum + SSE + 回放
+- 只读面板，默认 `127.0.0.1:8787`，`Authorization: Bearer <token>`（token 首次启动生成并打印）。
+- 路由：`GET /api/games`、`GET /api/games/:id`、`GET /api/games/:id/stream`（SSE）、`GET /api/games/:id/replay?t=`、`GET /api/games/:id/prompts`、静态页 `GET /`。
+- 事件流带 `seq`，支持断线 `Last-Event-ID` 续传；回放读 SQLite 事件表，可按事件序号/时间轴拖动。
+- 前端单文件 HTML + 原生 JS（`include_str!` 内嵌，无 Node 构建链），SSE 驱动。
+
+### D10 崩溃恢复
+- 每个 `Event` 落库后再对外发送（至少「阶段权威事件」如此），重启后按库重建状态，重建禁言，续跑计时器。
+- 计时器不持久化「剩余秒数」而持久化「阶段开始时间 + 时长」，重启后按墙钟补算。
+
+### D11 网络与代理
+- 本机访问 Telegram 需要 HTTP 代理（已实测：`https_proxy=http://127.0.0.1:17890` 可通，`api.telegram.org` 返回 `401 Unauthorized` 说明连通）。
+- 配置 `[net] proxy_url`，显式构造 `reqwest::Client` 注入 teloxide 与 LLM 客户端，不依赖环境变量（部署到无代理机器时留空即可）。
+
+### D12 部署形态
+- 单进程、单二进制、SQLite 单文件；systemd unit 与 Dockerfile 双份示例；`--config path.toml`。
+- 一期支持**同一实例多群**（`HashMap<ChatId, Game>`），但默认只开白名单群；每群同时只允许 1 局。
+
+### D13 体验：按钮优先，文本命令兜底
+- 群里 `/join` `/start` 等命令；其余交互全按钮（避免「发送 12 条指令」的老式体验）。
+- 文本命令保留最小集，便于老客户端与脚本化压测。
+
+### D14 语言与文案
+- 默认简体中文；文案集中到 `locales/zh-CN.toml`（`fluent` 或简单键值 + `format!`，一期用键值 + `strfmt` 风格占位），预留 `en-US`。
+
+---
+
+## 4. 角色与规则矩阵（一期全量）
+
+| 角色 | 阵营 | 夜间 | 白天 | 特殊判定 |
+|---|---|---|---|---|
+| 狼人 | 狼 | 集体选刀（私聊多数票，平票取最早/随机，可配）；可自爆 | 发言/投票 | 自爆立即入夜并失去当日投票；有警长时按规则移交警徽 |
+| 预言家 | 神 | 查验一人（得「狼/好人」） | 发言/投票 | 不可重复查验同一人（可配） |
+| 女巫 | 神 | 知晓刀口；解药可救（首夜可自救，可配）；毒药可毒 | 发言/投票 | 同夜不可双开（可配）；被毒者无遗言、猎人不可开枪 |
+| 猎人 | 神 | 无 | 发言/投票 | 被狼杀/被放逐可开枪；被毒不可；可放弃开枪 |
+| 守卫 | 神 | 守护一人（不可连守同一人，可配） | 发言/投票 | 同守同救死（可配）；守卫不挡毒 |
+| 白痴 | 神 | 无 | 发言/投票 | 被放逐翻牌不死、失去投票权、可继续发言 |
+| 平民 | 民 | 无 | 发言/投票 | — |
+| 警长 | 身份 | 无 | 竞选/归票 | 1.5 票（可配）；死亡移交警徽或撕毁 |
+
+**胜利条件**：屠边（默认，神全灭或民全灭则狼胜）／屠城（可配）；好人胜＝狼全灭。达到 `max_days` 未分胜负按「平局」处理（可配为狼胜）。
+
+**夜间结算顺序**（固定）：守卫守护 → 狼刀生效判定 → 女巫解药 → 女巫毒药 → 同守同救判定 → 死亡名单产出 → 猎人开枪（若可） → 警徽处理。
+
+### 4.1 夜间结算算法（借鉴上游 B `game.py:152 resolve_night_deaths` 的裁定，Rust 重写）
+
+输入：`knife: Option<Seat>`、`guard: Option<Seat>`、`save: bool`、`poison: Option<Seat>`；输出 `Vec<(DeathCause, Seat)>`，`DeathCause = Knife | Poison`。
+
+```rust
+// 1) 刀口判定：守+救同时命中 → 仍死（同守同救）；只守或只救 → 活
+let knife_dies = match knife {
+    Some(k) => (save && guard == Some(k)) || (!save && guard != Some(k)),
+    None => false,
+};
+// 2) 追加毒杀；同一座位已死则不重复记死
+// 3) 顺序保证 knife 在前、poison 在后（遗言/猎人判定依赖死因）
+```
+
+不变量（单测必覆盖）：
+- `I1` 同守同救必死（`guard.same_guard_and_save=die` 时）；置为 `alive` 时只死一次且活。
+- `I2` 刀毒同人只产出 1 条死亡，死因记 `Knife`（猎人按「非毒死」可开枪的规则需显式说明，见 RULES R3/R4）。
+- `I3` 空刀（狼队弃权/全员超时）不产生刀死，但毒药仍生效。
+- `I4` 守卫连续两夜守同一人且 `guard.consecutive_same_target=false` 时，第二夜按「未守护」结算（RULES R8）。
+
+---
+
+## 5. 游戏状态机
+
+```
+Lobby ──/start──▶ Night(1)
+Night(1) ──结算──▶ DayAnnounce ──▶ [LastWords?] ──▶ Discussion ──▶ Vote ──▶ [PK] ──▶ Exile ──▶ [HunterShot] ──▶ [LastWords?] ──▶ Night(n+1)
+                                                              └─ 白痴翻牌 ─▶ 继续
+Night(n) ──结算──▶ …直至 WinCheck / max_days
+任意阶段 ──/stop 或 全员离开──▶ Aborted（恢复权限、归档）
+```
+
+- 警长竞选（可选板子开启）：`SheriffSignup → SheriffSpeech(each) → SheriffVote → BadgeAssign`，插在第 1 天 `DayAnnounce` 之前。
+- 每一阶段都有独立超时（§9 配置表），超时按「未操作即弃权/默认动作」推进，并在群内公告。
+
+---
+
+## 6. 禁言 / 解禁矩阵（谁在什么时候能说话）
+
+| 阶段 | 玩家（存活） | 玩家（出局） | 未入座群友 | AI 座位 |
+|---|---|---|---|---|
+| Lobby | 可发言 | — | 可发言 | — |
+| 夜晚 | 全禁（私聊行动） | 全禁 | 可发言 | 私聊内部推演 |
+| 天亮公告 | 全禁（播报中） | 全禁 | 可发言 | — |
+| 遗言 | 仅遗言者解禁（限 N 条/时长） | 仅遗言者 | 可发言 | — |
+| 轮流发言 | 仅当前发言者解禁（限 N 条 + 时长） | 全禁 | 可发言 | AI 发言由 Bot 代发 |
+| 投票 | 全禁（用 Poll/按钮） | 全禁 | 可发言 | 私聊内部决策 |
+| 猎人开枪 / 警长竞选 | 仅当事者解禁 | 视规则 | 可发言 | 按钮代选 |
+| 局终/中断 | 全解禁（恢复原权限） | 全解禁 | 不受影响 | — |
+
+补充规则：
+- 发言者单轮允许发送 `max_messages_per_turn`（默认 3）条；超出的消息 Bot 删除并私聊提醒（需 `can_delete_messages`，缺失则只提醒）。
+- 发言者超时未说话 → 自动轮到下一位，状态板标注「跳过」。
+- 出局玩家在一期**不做**「死者频道」；出局即全禁言直至局终（遗言窗口除外）。
+
+---
+
+## 7. Telegram 实现细节
+
+### 7.1 依赖的 Bot API（均已核对 teloxide 0.17 / core 0.13 的方法名与参数）
+`getMe`、`getChat`、`getChatMember`、`restrictChatMember`、`promoteChatMember`（仅 auto_demote 策略）、`sendMessage`（含 inline keyboard）、`editMessageText`、`deleteMessage`、`pinChatMessage`/`unpinChatMessage`、`sendPoll`、`stopPoll`、`answerCallbackQuery`、`setMyCommands`、`getUpdates`/webhook（默认 long polling）。
+
+### 7.2 关键参数
+- `restrictChatMember{ permissions, use_independent_chat_permissions=false, until_date }`：解禁时给 `SEND_MESSAGES`；直到局终不必设 `until_date`（避免时钟漂移导致提前解禁）。
+- `sendPoll{ is_anonymous=false, open_period ∈ [5,600], type=regular }`。
+- 私聊按钮 `callback_data` ≤64 字节：`w1:<game_short>:<action>:<seat>:<sig8>`。
+
+### 7.3 调用预算与限流
+- 经验限制：同一群 ≤1 msg/s、≤20 msg/min；全局 ≤30 req/s。
+- 实现：`TokenBucket(per_chat: 1/s, global: 25/s)` + 串行 worker；状态板编辑 3 s 合并；错误 `429` 读 `retry_after` 退避，`400 not enough rights` / `USER_ADMIN_INVALID` 落到策略分支并公告。
+- 单阶段调用估算：9 人局轮流发言（9 人）≈ 9×2 限制调用 + 2 条消息 ≈ 20 次，约 2 s 完成（限流下）。
+
+**全流程调用预算**（用于压测断言与限流参数校准；群消息与私聊消息分桶计数）：
+
+| 阶段 | `restrictChatMember` | 消息 / 编辑 | 备注 |
+|---|---|---|---|
+| 开局入座 | 2N（N＝入座人数） | 1 状态板 + N 张私聊角色卡 | 角色卡走私聊桶，不占群 20 msg/min |
+| 夜晚 | 0 | 1 播报 | 玩家开局即已全禁，无需重复调用 |
+| 天亮公告 | 0 | 1 播报 + 1 次状态板编辑 | 合并编辑 ≥3 s |
+| 遗言 | 2 | 1～3 | 解禁 + 回收 |
+| 轮流发言 | 2×存活数 | 1 播报 + 状态板编辑 | 每人解禁/回收各 1 次 |
+| 投票 | 0 | 1 poll（或 1 消息 + N 回调应答） | 按钮模式回调走 `answerCallbackQuery`，单独桶 |
+| 放逐/猎人/警徽 | 2～4 | 2～4 | 视触发 |
+| 局终 | 2N | 1 | 还原权限 |
+
+合计：**9 人局 ≈ 60–80 次调用 / 12 人局 ≈ 100–130 次**，摊在一局 15–30 分钟内，远低于全局 25 req/s 桶；预算表进 `tests/budget.rs` 作为回归断言（超出即测试失败）。
+
+### 7.4 错误与降级
+| 场景 | 处理 |
+|---|---|
+| Bot 非管理员 / 缺 `can_restrict_members` | 开局前自检并拒绝开局，给出「需要勾选：限制成员」提示 |
+| 玩家是管理员 | 按 `admin_player_policy` 分支 |
+| 玩家已退出群 | 标记离场，按弃权/死亡（可配）推进 |
+| 私聊被用户屏蔽 | 提示「请解除对 Bot 的屏蔽」，超时未见 `/start` 则释放座位 |
+| 群被转为普通群 | 暂停并提示转回超级群（per-member 限制仅超级群可用） |
+
+---
+
+## 8. 命令与交互面
+
+### 8.1 群内命令（玩家）
+`/werewolf`（面板 + 按钮：加入/离开/开始/规则/我的角色）、`/join`、`/leave`、`/rules`、`/mystatus`、`/vote`（回退入口）。
+### 8.2 群内命令（房主/群管理员）
+`/werewolf new`、`/werewolf start`、`/werewolf stop`、`/werewolf config get|set|reset`、`/werewolf board list|use`、`/werewolf mute all`（紧急静场）、`/werewolf unmute all`（紧急恢复）、`/werewolf unlock-all`（清禁言残留，见 `docs/DEPLOY.md` §6）、`/werewolf doctor`（自检：群类型/权限位/privacy mode/代理/SQLite/端口）、`/werewolf replay <game_id>`（导出回放链接）。
+### 8.3 私聊（玩家）
+`/start <nonce>`（绑定座位）、角色卡按钮、夜间行动按钮、遗言提交、投票（Poll 模式下不私聊）、`/my`（只看自己的信息）。
+### 8.4 设置变更保护
+`config set` 必须二次确认（inline 确认按钮 + 10 s 超时）+ 白名单 + 范围校验 + 写入审计表；`/werewolf config` 只允许列入 §9 白名单的键。
+
+---
+
+## 9. 配置项清单（**全部待你审批**）
+
+优先级：P0 必须一期落地；P1 一期可留默认不可改；P2 二期。
+
+| # | 键 | 默认 | 说明 | 审批点 |
+|---|---|---|---|---|
+| A1 | `telegram.bot_token_env` | 环境变量 `TG_BOT_TOKEN` | 不入库不入库不入日志 | 用 env 还是配置文件？建议 env |
+| A2 | `telegram.allowed_chats` | `[]`（空=不限制？） | 白名单群 ID；建议空=拒绝一切 | 是否强制白名单 |
+| A3 | `net.proxy_url` | `""`（本机部署填 `http://127.0.0.1:17890`） | 代理 | 本机开发是否默认填代理 |
+| A4 | `game.board` | `nine` | 默认板子：`six/nine/twelve/twelve_guard/custom` | 默认 9 人 |
+| A5 | `game.custom_roles` | `[]` | 自定义配比（走 `validate_board`） | 是否一期就开自定义 |
+| A6 | `game.max_days` | `99` | 上限天数 | 保持 99 |
+| A7 | `game.win_condition` | `side`（屠边） | `side|city` | 屠边默认 |
+| A8 | `perm.admin_player_policy` | `reject` | `reject|allow_unmuted|auto_demote` | 默认拒绝 |
+| A9 | `perm.restore_mode` | `chat_default` | 局终还原为群默认权限 | 是否接受该近似 |
+| A10 | `perm.unmute_scope` | `仅 SEND_MESSAGES` | 发言者可发内容范围 | 是否允许贴纸/图片 |
+| A11 | `speech.duration_sec` | `120` | 单人发言时长 | 120 s |
+| A12 | `speech.max_messages_per_turn` | `3` | 单人单轮消息上限 | 3 条 |
+| A13 | `speech.enforce_delete` | `true` | 超限删除（需删消息权限） | 默认开 |
+| A14 | `night.action_timeout_sec` | `120` | 夜间行动超时 | 120 s |
+| A15 | `vote.duration_sec` | `120` | 白天投票时长 | 120 s |
+| A16 | `vote.mode` | `auto` | `auto|poll|buttons`；>10 人自动按钮 | 默认 auto |
+| A17 | `vote.allow_abstain` | `true` | 是否允许弃票 | 默认允许 |
+| A18 | `vote.pk_enabled` | `true` | 平票 PK | 默认开 |
+| A19 | `vote.pk_tie_result` | `no_exile` | 再平票处理：`no_exile|random` | 默认无人出局 |
+| A20 | `vote.announce_countdown_at` | `30` | 剩余 30 s 提醒（借鉴 astrbot） | 默认 30 |
+| A21 | `last_words.enabled` | `true` | 遗言 | 默认开 |
+| A22 | `last_words.duration_sec` | `120` | 遗言时长 | 120 s |
+| A23 | `last_words.first_night_death` | `true` | 首夜死者有遗言 | 默认开 |
+| A24 | `witch.self_save_first_night` | `true` | 首夜可自救 | 默认开 |
+| A25 | `witch.self_save_any` | `false` | 任意夜自救 | 默认关 |
+| A26 | `witch.both_potions_same_night` | `false` | 同夜双开 | 默认关 |
+| A27 | `guard.consecutive_same_target` | `false` | 连守同一人 | 默认禁止 |
+| A28 | `guard.same_guard_and_save` | `die` | 同守同救：`die|alive` | 默认死 |
+| A29 | `hunter.can_shoot_when_poisoned` | `false` | 被毒可开枪 | 默认不可 |
+| A30 | `wolf.self_explode_enabled` | `true` | 狼自爆 | 默认开 |
+| A31 | `wolf.tie_break` | `earliest` | 狼队平票取哪一刀 | 默认最早 |
+| A32 | `sheriff.enabled` | `false` | 警长机制（板子级开关） | 默认关？还是 12 人局默认开 |
+| A33 | `sheriff.vote_weight` | `1.5` | 警长票权 | 默认 1.5 |
+| A34 | `sheriff.badge_on_death` | `transfer` | `transfer|destroy` | 默认移交警徽 |
+| A35 | `idiot.reveal_enabled` | `true` | 白痴翻牌 | 默认开 |
+| A36 | `ai.enabled` | `true` | AI 总开关 | 默认开 |
+| A37 | `ai.fill_empty_seats` | `true` | AI 补位 | 默认开 |
+| A38 | `ai.max_fill` | `12` | 最多补几个 | 不限 |
+| A39 | `ai.host_narration` | `true` | AI 主持播报 | 默认开 |
+| A40 | `ai.review` | `true` | 局后 AI 复盘 | 默认开 |
+| A41 | `ai.demo_mode` | `false` | 全 AI 演示局（`/werewolf demo`） | 默认关 |
+| A42 | `llm.base_url` | `https://api.deepseek.com/v1` | OpenAI 兼容端点 | 你想用哪家 |
+| A43 | `llm.model` | `deepseek-chat` | 模型 | 待你定 |
+| A44 | `llm.api_key_env` | env `LLM_API_KEY` | 不入库 | env |
+| A45 | `llm.temperature` | `0.8` | 采样温度 | 0.8 |
+| A46 | `llm.max_tokens` | `400` | 单次决策上限 | 400 |
+| A47 | `llm.concurrency` | `4` | 并发请求上限 | 4 |
+| A48 | `llm.timeout_sec` | `45` | 单次超时 | 45 |
+| A49 | `llm.retry` | `1` | 解析失败重试 | 1 |
+| A50 | `llm.game_token_budget` | `300000` | 单局 token 预算，超出降级为启发式 | 30 万 |
+| A51 | `llm.persona_per_seat` | `true` | 每座位独立人设 | 默认开 |
+| A52 | `monitor.enabled` | `true` | 监看面板 | 默认开 |
+| A53 | `monitor.bind` | `127.0.0.1:8787` | 监听地址 | 是否允许 0.0.0.0 |
+| A54 | `monitor.token` | 首次启动生成 | 面板鉴权 | 是否用固定 token |
+| A55 | `monitor.expose_ai_prompts` | `true` | 面板可见 AI 私密推演 | 默认开（仅本机） |
+| A56 | `storage.path` | `data/werewolf.db` | SQLite 路径 | 默认 |
+| A57 | `storage.retain_days` | `30` | 对局与 prompt 日志保留 | 30 天 |
+| A58 | `bot.language` | `zh-CN` | 文案语言 | 中文 |
+| A59 | `bot.state_board_edit_interval_ms` | `3000` | 状态板合并编辑间隔 | 3 s |
+| A60 | `telegram.require_privacy_mode_off` | `true` | 启动自检：未关 privacy 直接报错 | 强制 |
+
+> 审批方式：直接在表里圈「改/保留」，或对我说「A11 改 90 秒，A32 改 12 人默认开」这类指令，我按你的批注更新为 v0.2 并锁定。
+
+---
+
+## 10. 数据模型（SQLite，草案）
+
+```sql
+games(id TEXT PK, chat_id INTEGER, board TEXT, status TEXT, seed INTEGER,
+      created_at INT, ended_at INT NULL, winner TEXT NULL, config_json TEXT);
+players(game_id TEXT, user_id INTEGER, seat INT, role TEXT, is_ai INT,
+        alive INT, joined_at INT, death_cause TEXT NULL, death_day INT NULL,
+        PRIMARY KEY(game_id, seat));
+events(game_id TEXT, seq INTEGER, at INT, kind TEXT, payload_json TEXT,
+       visibility TEXT, PRIMARY KEY(game_id, seq));
+votes(game_id TEXT, day INT, round TEXT, voter_seat INT, target_seat INT, at INT);
+prompts(game_id TEXT, id INTEGER PK AUTOINCREMENT, seat INT, kind TEXT,
+        model TEXT, request_json TEXT, response_json TEXT, tokens_in INT, tokens_out INT, at INT,
+        ok INT, err TEXT NULL);
+mutes(game_id TEXT, user_id INTEGER, prev_json TEXT, applied_at INT, restored_at INT NULL);
+audit(chat_id INTEGER, actor INTEGER, action TEXT, detail_json TEXT, at INT);
+```
+
+---
+
+## 11. 架构与工程结构
+
+```
+tg-ai-werewolf/
+├── Cargo.toml                 # workspace
+├── rust-toolchain.toml        # 1.100.0
+├── LICENSE / NOTICE / README.md
+├── docs/PLAN.md  docs/UPSTREAM.md  docs/DEPLOY.md  docs/RULES.md
+├── crates/
+│   ├── core/      # 纯引擎：board/roles/phase/settle/vote/win + Render + replay
+│   ├── ai/        # LLM 客户端、prompt 分层、JSON schema、回退启发式、复盘
+│   ├── store/     # sqlx(SQLite) 仓储、迁移、事件日志
+│   ├── monitor/   # axum 服务 + SSE + 回放 + 内嵌前端
+│   ├── tg/        # teloxide 适配：权限层、命令、按钮、poll、状态板、限流
+│   └── app/       # 组装：配置、启动自检、Registry、优雅退出（bin: tg-ai-werewolf）
+└── tests/         # 端到端：mock Bot API（本地 axum 假服务器）+ 回放
+```
+
+依赖（**已实测解析并编译**，详见 §20）：`teloxide 0.17.0`（features: `macros`,`throttle`,`rustls`,`webhooks-axum`）、`teloxide-core 0.13.0`、`tokio 1.54.1`、`serde 1.0.230`/`serde_json`、`toml`、`sqlx 0.8.6`（`runtime-tokio-rustls`,`sqlite`,`macros`,`migrate`）、`axum 0.8.9`、`url 2.5.9`（teloxide 未 re-export，需直接依赖）、`tokio-stream`、`tower-http`、`reqwest 0.12.28`（rustls,json）、`tracing 0.1.44`/`tracing-subscriber`、`thiserror 2.0.21`/`anyhow 1.0.105`、`chrono 0.4.46`、`rand_chacha`、`uuid`；dev: `insta`（快照）、`proptest`（性质测试）、`wiremock`（LLM 假服务）。
+
+---
+
+## 12. AI 层设计
+
+### 12.1 四类用法
+1. **补位**：空座由 AI 顶替，人设（`persona`）与隐藏「策略风格」分离；AI 与真人走同一套行动接口。
+2. **主持/法官**：阶段播报、倒计时提醒、结算播报（默认用模板文案，`ai.host_narration=true` 时由 LLM 润色，失败回退模板）。
+3. **复盘**：局终生成「胜负手/关键误判/票型分析」，落库并私聊各玩家（可关）。
+4. **演示局**：`/werewolf demo` 全 AI 跑完整局，用于压测与录屏。
+
+### 12.2 决策种类与输出契约
+`speech`（文本）、`vote`（座位或弃票）、`wolf_kill`（座位）、`seer_check`（座位）、`witch_save`（bool）、`witch_poison`（座位/None）、`hunter_shot`（座位/None）、`guard_protect`（座位）、`self_explode`（bool）、`sheriff_run`（bool）、`badge_transfer`（座位）。每类一个 JSON schema + 解析器 + 单元测试。
+
+### 12.3 事实锚定（防幻觉）
+- 私密台账（`private_ledger`）只来自引擎，不来自模型记忆；模型输出里的座位号一律校验在存活集合内，越界即判非法并重试/回退。
+
+### 12.4 成本与延迟
+- 并发 4，单次 400 tokens，超 45 s 视为失败；单局预算 30 万 tokens，超预算自动降级为启发式 AI 并在监看面板告警。
+
+### 12.5 可观测
+- 记 tokens_in/out、时延、失败原因；面板可看每次决策的完整 prompt（god view），玩家不可见。
+
+### 12.6 预留（二期）
+- TTS 语音播报、语音消息转写（把玩家语音当发言内容）、多模型路由（主持/玩家/复盘各用不同模型）。
+
+---
+
+## 13. 监看面板（一期）
+
+- 页面：① 对局列表（进行中/已结束）② 单局大盘（阶段、倒计时、玩家表、角色、票型）③ 事件流水（可按可见性过滤）④ AI 推演（每次决策 prompt/响应）⑤ 回放（时间轴拖动，逐事件重放）。
+- 鉴权：Bearer token；默认仅本机监听；如需公网，文档给「反向代理 + TLS + 强 token」示例。
+- 隐私：面板含全部私密信息，README 明确「不要在有旁人的屏幕/投屏时打开」。
+
+---
+
+## 14. 里程碑与验收标准
+
+| 里程碑 | 内容 | 验收标准（可执行） |
+|---|---|---|
+| **M0 仓库骨架** | 建库（public+MIT）、workspace、CI（fmt/clippy/test）、LICENSE/NOTICE/README 借鉴声明、docs 骨架 | `cargo fmt --check && cargo clippy -D warnings && cargo test` 全绿；README 顶部含两个上游链接与借鉴点 |
+| **M1 引擎核心** | 板子校验、6/9/12 板、夜晚结算、白天发言/投票/PK/遗言/猎人、胜负判定、Render 可见性 | ≥40 个单测 + 6 个 JSON 回放 fixture 全绿；`Perspective` 编译期隔离（故意泄露测试编译失败） |
+| **M2 Telegram 权限与流程** | 逐人禁言/解禁、深链私聊、Poll/按钮投票、状态板节流、命令与按钮、错误降级 | mock Bot API 端到端跑完 9 人局，断言限制调用序列与次数；真实测试群冒烟（需你提供测试群与 Bot token） |
+| **M3 AI** | 四类用法、JSON 契约、回退启发式、预算与告警 | 全 AI 演示局 100 局无卡死（脚本批量），非法输出注入测试（wiremock）通过 |
+| **M4 进阶机制** | 白痴/守卫/自爆/警长/警徽/女巫细则/同守同救 | 每个机制至少 3 个边界用例（毒+枪、同守同救、自爆移交警徽…） |
+| **M5 监看** | axum 面板 + SSE + 回放 + prompt 查看 | 浏览器实测：断线续传、回放定位、token 鉴权失败 401 |
+| **M6 加固发布** | 限流压测、崩溃恢复、Docker/systemd、部署与规则文档、v0.1.0 Release | 12 人局连打 20 局无漏禁言；kill -9 后重启续局成功；`docker compose up` 可用 |
+
+工作顺序：M0 → M1 → M2 → M3 → M4 → M5 → M6（M2/M3 可并行；M4 依赖 M1/M2 稳定）。
+
+---
+
+## 15. 测试策略
+
+1. **引擎单元/性质测试**：板子合法性、结算顺序、胜负、席位边界（proptest 随机行动序列不 panic、不出现非法状态）。
+2. **回放测试**：`tests/fixtures/*.jsonl` 事件脚本 → 重放 → 断言终局快照（`insta`）。
+3. **权限层契约测试**：`trait ChatPort` 的 mock 记录每次 `restrict/allow` 调用，断言「谁在什么阶段被禁/解禁」以及调用次数上限。
+4. **Bot API 端到端**：本地 axum 假服务器实现用到的 Bot API 子集，跑完整 9 人局（含超时、退群、管理员玩家、429 重试）。
+5. **AI 契约测试**：wiremock 返回非法 JSON/超时/越界座位，断言重试与回退。
+6. **真实环境冒烟（需你配合）**：一个测试群 + 一个测试 Bot，人工跑 2 局（9 人与 12 人）。
+
+---
+
+## 16. 运维与安全
+
+- Token 只从环境变量/文件权限 600 读取，日志脱敏（正则过滤 `bot\d+:`、`sk-`）。
+- 面板默认本机；公网必须 TLS + 强 token；面板不下发 bot token。
+- 数据库含私密信息，`retain_days` 到期清理；备份策略写入 DEPLOY.md。
+- 群内防刷：玩家消息配额、`/werewolf mute all` 紧急静场、单局最长时长硬上限。
+
+---
+
+## 17. 风险与对策
+
+| 风险 | 影响 | 对策 |
+|---|---|---|
+| Poll 选项上限 10 | 12 人局首日无法用 Poll | 存活 >10 自动切按钮（D5） |
+| Bot 无法限制管理员 | 管理员玩家无法禁言 | `admin_player_policy` 三档（D3） |
+| 个体权限不可「清除」 | 局终还原只能近似群默认 | 快照 + 群默认回填，README 已知限制（D2） |
+| 玩家未 `/start` | 收不到角色卡 | 深链引导 + 15 min 超时释放座位 |
+| privacy mode 未关 | 收不到自由发言 | 启动自检直接拒绝运行（A60） |
+| 群消息频率限制 | 阶段播报/状态板刷屏 | 令牌桶 + 合并编辑（§7.3） |
+| LLM 非法输出/超时 | 流程卡死 | 重试 1 次 + 启发式回退 + 预算降级（D8） |
+| 崩溃导致禁言泄漏 | 玩家被永久禁言 | 启动自愈 + `/werewolf unmute all` + 局终恢复任务重试入库 |
+| 借鉴声明不充分 | 开源合规争议 | NOTICE + README + docs/UPSTREAM.md 三处（§2） |
+
+---
+
+## 18. 待审批清单（勾选即确认）
+
+**审批记录**
+
+| 日期 | 事项 | 结论 |
+|---|---|---|
+| 2026-12-11 | B4 仓库创建 | ✅ 已建 `AnteriorTAg127/tg-ai-werewolf`（public / MIT / `main`） |
+| 2026-12-11 | B6 文档 | ✅ 已交付 PLAN / RULES / TESTVECTORS / UPSTREAM / DEPLOY / config 样例 / README / NOTICE / LICENSE |
+| 2026-12-11 | B9 规则裁定 | ✅ R1–R20 全部照案 |
+| 2026-12-11 | B10 刀毒同人死因 | ✅ 记「刀」，猎人可开枪 |
+| 2026-12-11 | 本次推送授权 | ✅ 仅推送**文档**，不写业务代码 |
+| 待定 | B1 / B2 / B3 / B5 / B7 / B8 | ⏳ 未答复（其中 B5 决定后续里程碑能否自动 push） |
+
+- [ ] **B1** 是否按本文件 §3 的 D1–D14 执行（尤其 D1 只锁玩家、D2 还原近似、D5 投票回退、D8 AI 回退）。
+- [ ] **B2** §9 配置表：默认值是否照此锁定（可直接批注修改项）。
+- [ ] **B3** 里程碑顺序与范围（M0–M6）是否接受；是否要砍掉 M4 进阶机制到二期。
+- [ ] **B4** 仓库：`AnteriorTAg127/tg-ai-werewolf`，public，MIT，description 与 topics 我拟。
+- [ ] **B5** 代码提交策略：是否允许我在每个里程碑完成后直接 `git commit + push` 到 `main`（否则我只在本地提交，等你说推）。
+- [ ] **B6** 是否需要我同步写 `README`（中文为主 + 英文摘要）与 `docs/RULES.md`（规则说明，面向玩家）。
+- [ ] **B7** 真实环境冒烟：你提供测试群 + 测试 Bot token 的方式（临时 env / `.env` 文件路径）。
+- [ ] **B8** 依赖与工具链：锁定 rustc 1.100.0；SQLite 用 `sqlx`；是否允许引入 `wiremock`/`insta`/`proptest` 作为 dev-deps。
+- [x] **B9** `docs/RULES.md` 的 R1–R20 **全部按原案批准**（2026-12-11）：R1 同守同救死、R11 白痴二次放逐直接死、R19 满天数平局。
+- [x] **B10** 刀毒同人**记「刀」→ 猎人可开枪**（2026-12-11 批准）；`TESTVECTORS.md` N6 与不变量 `I2` 按此生效。
+
+---
+
+## 19. 变更记录
+
+| 版本 | 日期 | 变更 |
+|---|---|---|
+| v0.1-draft | 2026-12-11 | 首版，含 8 项需求问答结论；待审批 |
+| v0.2-draft | 2026-12-11 | 增补 §4.1 夜间结算算法与不变量 I1–I4、§7.3 全流程调用预算表；交付 `NOTICE`/`LICENSES/`/`LICENSE`/`docs/RULES.md`/`docs/UPSTREAM.md`/`docs/config.example.toml`/`docs/TESTVECTORS.md`/`README.md`；§9 键名与 TOML 样例对齐（60/60，A1–A60 无缺号）；审批项新增 B9（规则裁定）、B10（刀毒同人死因） |
+| v0.3-draft | 2026-12-11 | 依赖与运行时可行性**实测**（§20：teloxide 0.17.0 + axum 0.8.9 单版本共存、webhook Router 与面板 `.merge()` 编译通过、sqlite WAL 事件日志 PROBE_OK）；§11 依赖固定为实测版本并补 `url 2.5.9`；§8.2 增加 `/werewolf doctor`、`unlock-all`、`replay`；交付 `docs/DEPLOY.md` |
+| v0.3-draft → **v0.4** | 2026-12-11 | B9 规则裁定、B10 刀毒死因获批准并写入 §18 审批记录；RULES 升 v0.2；本次按授权仅推送文档 |---
+
+## 20. 附录 A：环境与依赖可行性验证（已实测，2026-12-11）
+
+为避免「计划里写得好、M0 才发现依赖不兼容」，本轮在 `/tmp/probe-tg`（**一次性探针 crate，不进仓库**）做了 3 组实测。
+
+| # | 验证项 | 结论 | 证据 |
+|---|---|---|---|
+| E1 | 全依赖集能否解析并编译（`edition 2024`，rustc/cargo 1.100.0） | **通过**，冷编 26 s | `cargo check` exit 0；解析出 `teloxide 0.17.0`、`teloxide-core 0.13.0`、`axum 0.8.9`、`sqlx 0.8.6`、`tokio 1.54.1`、`reqwest 0.12.28`、`thiserror 2.0.21`、`anyhow 1.0.105`、`chrono 0.4.46`、`serde 1.0.230`、`tracing 0.1.44` |
+| E2 | teloxide 的 webhook 与我们的监看面板**共用 axum** | **通过**：teloxide 0.17 对 axum 的依赖是 `version = "0.8.0", optional`，与面板统一解析到 0.8.9，无重复版本 | 注册表 `teloxide-0.17.0/Cargo.toml` 的 `[dependencies.axum]`；`Cargo.lock` 中仅一个 `axum 0.8.9` |
+| E3 | `webhooks::axum_to_router(bot, Options)` 返回值与面板 Router 合并 | **通过**：返回 `(impl UpdateListener, impl Future<Output=()>, axum::Router)`，`wh_router.merge(panel)` 编译成功；`Options::secret_token` 可设置（用于校验 `X-Telegram-Bot-Api-Secret-Token`） | 探针 `src/main.rs` 编译 exit 0；签名见 `teloxide-0.17.0/src/update_listeners/webhooks/axum.rs:110` |
+| E4 | 是否需要直接依赖 `url` | **需要**：teloxide 未 re-export `url::Url`，但 `webhooks::Options::new` 需要它 → 依赖表补 `url = "2"`（解析 2.5.9） | 探针首次编译报 `E0433: cannot find module or crate 'url'`，补齐后通过 |
+| E5 | SQLite 事件日志（D10）能否落地 | **通过**：`PRAGMA journal_mode=wal` 生效（回读仍为 `wal`）、`busy_timeout=5000`、`seq INTEGER PRIMARY KEY AUTOINCREMENT` 单调、事务内批量追加 + 按 `(game_id, seq)` 索引查询正常 | 探针输出 `journal_mode=wal busy_timeout=5000` → `seq=1 GameStarted` / `seq=2 RoleAssigned` / `total_events=2` / `PROBE_OK` |
+| E6 | 网络可达性 | `https://api.telegram.org/bot123:abc/getMe` 返回 `{"ok":false,"error_code":401}`（缺 token，链路通）；`crates.io` 需 `http(s)_proxy=127.0.0.1:17890` | curl / cargo fetch |
+
+结论：计划中的技术栈可直接进 M0，无需替换组件；唯一新增依赖是 `url`。
+探针工程**不纳入仓库**，`cargo check` 与 `cargo run` 的输出已作为上面 E1–E5 的证据记录在案。

@@ -1,2 +1,59 @@
-# tg-ai-werewolf
-Rust + Telegram 狼人杀 AI 机器人：逐人禁言实现发言权轮转，AI 补位/主持/复盘，Web 监看与回放。借鉴 astrbot_plugin_werewolf 与 ai-werewolf，MIT。
+# tg-ai-werewolf 🐺
+
+在 Telegram 上跑完整狼人杀的 Rust 机器人：真人入座、Bot 当法官、AI 补空位，**用「默认禁言、轮到谁才解禁谁」实现发言权轮转**，另带本地 Web 监看与整局回放。
+
+> **当前状态**：实施计划已定稿 [`docs/PLAN.md`](docs/PLAN.md)，**待作者审批后进入编码**。仓库中暂无业务代码。
+
+## 借鉴声明（Attribution）
+
+本项目是**独立 Rust 实现**，未复制任何上游源码。规则、板子配比、prompt 分层手法与产品形态借鉴自以下两个 **MIT** 项目，逐条映射见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，许可全文见 [`LICENSES/`](LICENSES/)：
+
+| 上游 | 版权 | 借鉴点 |
+|---|---|---|
+| [libin99527/astrbot_plugin_werewolf](https://github.com/libin99527/astrbot_plugin_werewolf) | © 2025 Bin Li, MIT | 板子与角色配比、板子校验思路、阶段拆分与超时配置语义、AI 补位与 AI 复盘的形态、「阶段静场 + 发言时解禁」的秩序思路 |
+| [guyu0327/ai-werewolf](https://github.com/guyu0327/ai-werewolf) | © 2026 guyu0327, MIT | 事件驱动引擎与按座位过滤的可见性、`private_ledger`/`grounding_facts` 事实锚定分层、历史压缩策略、夜晚结算与警长加权票裁定、SSE 事件总线的监看形态 |
+
+两者均为 MIT 许可，本项目同样以 [MIT](LICENSE) 发布；如发现归属遗漏请提 issue。
+
+## 它和 QQ 版狼人杀机器人的区别
+
+| 老做法（QQ/AstrBot） | 本项目（Telegram） |
+|---|---|
+| Bot 必须是群主，改群昵称、设管理员 | 只需**管理员 + 限制成员**权限 |
+| `set_group_ban` 封 30 天，全群禁言 | **逐人** `restrictChatMember`，**只锁入座玩家**，群友照常聊天；不设到期时间 |
+| 文本指令刷屏（`办掉 3`、`投票 4`） | 内联按钮 + 置顶状态板（原地编辑，不刷屏） |
+| 全员禁言期间谁都不能说话 | 轮到谁发言才解禁谁，单人单轮限条数、限时长 |
+| 角色卡渲染成图片（2 MB 字体） | 纯文本 + emoji，无额外资源依赖 |
+| 白天投票靠刷消息 | 原生**非匿名 Poll**（存活 ≤10）；>10 人自动切按钮计票 |
+
+## 特性（规划）
+
+- 板子：6 人快速局 / 9 人预女猎 / 12 人预女猎白 / 12 人守卫局 / 自定义配比（带校验）
+- 机制：夜间行动、轮流发言、投票、平票 PK、遗言、猎人开枪、狼人自爆、白痴翻牌、守卫连守、警长竞选与警徽流转、女巫/守卫结算细则
+- AI：补位（真人先到先得）、主持播报、局后复盘、全 AI 演示局
+- 私密：角色卡、队友、查验、药水、夜间行动全部走私聊（`t.me/<bot>?start=<nonce>` 深链绑定）
+- 监看：本地 Web 面板（axum + SSE + 回放），可看 AI 每次决策的完整推演
+- 健壮：事件溯源持久化，进程被 kill 后重启可续局；禁言状态自愈
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [`docs/PLAN.md`](docs/PLAN.md) | 实施计划（决策、状态机、禁言矩阵、配置表、里程碑） |
+| [`docs/RULES.md`](docs/RULES.md) | 面向玩家的规则书与争议裁定 |
+| [`docs/TESTVECTORS.md`](docs/TESTVECTORS.md) | 黄金用例：结算 / 计票 / 狼刀 / 板子 / 胜负 |
+| [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | 借鉴映射与开源合规审计 |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | 部署与运维：前置条件、systemd、长轮询/Webhook、面板安全、禁言残留清理 |
+| [`docs/config.example.toml`](docs/config.example.toml) | 配置样例（草案，待审批） |
+
+## 已知限制（Telegram 平台硬边界）
+
+1. **Bot 无法限制群管理员/群主**：管理员玩家只能按 `perm.admin_player_policy` 三档处理（默认拒绝入座）。
+2. **个体权限没有「清除」API**：局终只能回填群默认权限或原快照，属于近似还原。
+3. **原生 Poll 最多 10 个选项**：12 人局首日 12 名存活者放不下，自动回退内联按钮计票。
+4. **群 Bot 必须关闭 privacy mode**（BotFather `/setprivacy` → Disable），否则收不到玩家自由发言文本。
+5. **仅支持超级群**：逐人权限限制在普通群不可用。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 AnteriorTAg127。上游致谢见 [NOTICE](NOTICE)。

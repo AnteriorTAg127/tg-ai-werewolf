@@ -1,0 +1,156 @@
+# 部署与运维（DEPLOY）
+
+本文是**部署设置**的说明，属于需要你审批的「设置」范围（对应 `docs/PLAN.md` §9 配置表与 §16 运维安全）。
+所有命令与路径均为样例，实施时以 `docs/config.example.toml` 为准。
+
+---
+
+## 1. 前置条件清单（缺一不可）
+
+| 项 | 要求 | 检查方式 |
+|---|---|---|
+| 群类型 | **超级群**（supergroup）。普通群不支持逐人权限限制 | 群设置里能看到「升级为超级群」已完成 |
+| Bot 身份 | 群**管理员**，勾选「限制成员」(can_restrict_members) | `/werewolf doctor` 自检输出 |
+| 删除消息 | 若要 `speech.enforce_delete=true`，需 can_delete_messages | 同上 |
+| 置顶 | 状态板置顶需 can_pin_messages | 同上 |
+| privacy mode | **必须关闭**（BotFather `/setprivacy` → Disable），否则收不到玩家自由发言 | `/werewolf doctor` 会实际抓一条群消息验证 |
+| Bot token | 环境变量 `TG_BOT_TOKEN`，不写配置文件 | `curl https://api.telegram.org/bot$TG_BOT_TOKEN/getMe` |
+| 网络 | 如需代理：`https_proxy` / `net.proxy_url` | `getMe` 返回 `"ok":true` |
+
+> 自检命令 `/werewolf doctor` 会逐项输出：群类型、Bot 权限位、privacy mode、代理连通性、SQLite 可写性、面板端口占用。任何一项红叉都拒绝开局。
+
+---
+
+## 2. 最小运行配置
+
+```bash
+export TG_BOT_TOKEN='123456:ABC...'      # A1
+export LLM_API_KEY='sk-...'              # A44
+export https_proxy='http://127.0.0.1:17890'   # 按需
+./tg-ai-werewolf --config /etc/tg-ai-werewolf/config.toml
+```
+
+```toml
+# /etc/tg-ai-werewolf/config.toml（节选，全量见 docs/config.example.toml）
+[telegram]
+allowed_chats = [-1001234567890]         # A2：白名单，空数组=拒绝一切群
+[perm]
+admin_player_policy = "reject"           # A8
+[monitor]
+enabled = true
+bind = "127.0.0.1:8787"                  # A53
+```
+
+---
+
+## 3. systemd
+
+```ini
+# /etc/systemd/system/tg-ai-werewolf.service
+[Unit]
+Description=Telegram AI Werewolf
+After=network-online.target
+
+[Service]
+Type=simple
+User=werewolf
+WorkingDirectory=/opt/tg-ai-werewolf
+EnvironmentFile=/etc/tg-ai-werewolf/env        # 只放 TG_BOT_TOKEN / LLM_API_KEY / 代理
+ExecStart=/opt/tg-ai-werewolf/tg-ai-werewolf --config /etc/tg-ai-werewolf/config.toml
+Restart=always
+RestartSec=3
+# 受限沙箱
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/tg-ai-werewolf
+StateDirectory=tg-ai-werewolf
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`env` 文件权限 `chmod 600`，属主 `werewolf`；日志走 journald，`journalctl -u tg-ai-werewolf -f`。
+
+---
+
+## 4. 更新方式的两种选择（已实测均为 axum 0.8 单版本）
+
+| 方式 | 适用 | 说明 |
+|---|---|---|
+| **长轮询**（默认推荐） | 内网/家宽/无公网 IP | 无需暴露端口，`getUpdates` 拉取；**监看面板仍可只监听 127.0.0.1** |
+| **Webhook** | 有域名与 TLS | `webhooks::axum_to_router()` 返回 `axum::Router`，与面板 Router `.merge()` 同进程同端口；设 `secret_token` 校验 `X-Telegram-Bot-Api-Secret-Token` |
+
+Webhook 反向代理样例：
+
+```nginx
+location /tg/webhook {
+    proxy_pass http://127.0.0.1:8787;      # 与面板同端口，路径区分
+    proxy_set_header X-Forwarded-For $remote_addr;
+    client_max_body_size 1m;
+}
+location /panel/ {                          # 面板建议再加一层 Basic Auth 或只允许内网
+    proxy_pass http://127.0.0.1:8787;
+    # allow 192.168.0.0/16; deny all;
+}
+```
+
+---
+
+## 5. 面板安全（A52–A55）
+
+1. 默认 `bind=127.0.0.1:8787`，**不要**直接 `0.0.0.0` 暴露公网。
+2. 首次启动生成随机 token 打印到日志；访问需 `Authorization: Bearer <token>`（或 `?token=` 一次性换 cookie）。
+3. 面板含 god view（狼队身份、AI prompt），等同管理员权限，按机密对待。
+4. 只读：仅 GET + SSE，无写操作；跨域默认关闭。
+
+---
+
+## 6. 禁言残留清理（最重要的运维动作）
+
+Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被限制」的状态。三层兜底：
+
+| 层 | 机制 |
+|---|---|
+| 自动 | 启动自检：读取本局所有入座玩家的 `getChatMember` 实际权限，与 §6 矩阵比对，不一致则纠正（写审计） |
+| 手动（群内） | `/werewolf unlock-all`：解除本局全部玩家的个体限制，回填群默认权限 |
+| 手动（应急） | 群里 `@admin` → 群设置 → 权限 → 对被卡住的成员点「恢复权限」；或移除后重新邀请（会清空个体限制） |
+
+> 语义提醒：Telegram 没有「清除个体权限」的 API，所有恢复都是**回填**；`perm.restore_mode=snapshot` 时按开局快照回填（更准），`chat_default` 时按群默认权限回填（更安全）。
+
+---
+
+## 7. 数据与备份
+
+| 项 | 位置 | 备份 |
+|---|---|---|
+| SQLite | `storage.path`（默认 `data/werewolf.db`） | `sqlite3 werewolf.db ".backup /backup/w.db"`（WAL 下必须用 `.backup`，不要直接 cp） |
+| 迁移 | 启动时自动跑 `migrations/*.sql` | 迁移前自动留 `.bak` |
+| 保留 | `storage.retain_days=30` 自动清理 prompt 日志 | 对局事件长期保留（体积小） |
+
+恢复：停服 → 放回 `werewolf.db` → 启动（自动校验 schema 版本，不兼容则拒绝启动并提示）。
+
+---
+
+## 8. 故障排查
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| Bot 收不到玩家发言 | privacy mode 未关 | BotFather `/setprivacy` → Disable → 把 Bot 移出群再拉回（必须） |
+| `restrictChatMember` 报 400 `not enough rights` | Bot 不是管理员或缺 can_restrict_members | 补权限 |
+| 报 `CHAT_ADMIN_REQUIRED` / `USER_ADMIN_INVALID` | 目标是管理员/群主 | 按 `perm.admin_player_policy` 处理 |
+| Poll 发不出去（12 人局） | 选项 >10 | 已自动回退按钮（`vote.mode=auto`） |
+| 502 / 超时 | 代理未配置或不可用 | 检查 `net.proxy_url` |
+| 面板 401 | token 不对 | `journalctl` 里找首次生成的 token，或用 `monitor.token` 固定 |
+| 重启后玩家还禁言着 | 上一进程被强杀 | `/werewolf unlock-all`，或等启动自检自动纠正 |
+| 报 `429 Too Many Requests` | 触发限流 | 看 `retry_after`，Bot 自带令牌桶会退避；若频发则调大 `bot.state_board_edit_interval_ms` |
+
+---
+
+## 9. 升级与回滚
+
+1. 升级前 `sqlite3 .backup`。
+2. 二进制替换 + `systemctl restart`；启动日志会打印 schema 版本与自检结果。
+3. 回滚：换回旧二进制 + 还原备份库。
+4. 版本兼容策略：数据库迁移**只增不删**，旧版本读新库会被拒绝启动（避免半迁移损坏）。

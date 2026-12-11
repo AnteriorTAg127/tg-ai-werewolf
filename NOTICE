@@ -1,0 +1,25 @@
+tg-ai-werewolf
+Copyright (c) 2026 AnteriorTAg127
+Licensed under the MIT License. See LICENSE.
+
+This project is an independent Rust implementation for Telegram. It does not
+bundle or copy source code from the projects listed below. Their game rules,
+board layouts, prompt-layering techniques and product shapes were studied and
+re-implemented from scratch; the borrowings are itemised in docs/UPSTREAM.md.
+
+Third-party projects studied (both MIT licensed):
+
+1. astrbot_plugin_werewolf
+   Copyright (c) 2025 Bin Li
+   https://github.com/libin99527/astrbot_plugin_werewolf
+   MIT License — full text: LICENSES/astrbot_plugin_werewolf-LICENSE.txt
+   Snapshots studied: commit 5da41b47e6c7fabd7f6d5ee765bfc9c120c72cec (2026-01-05)
+
+2. ai-werewolf
+   Copyright (c) 2026 guyu0327
+   https://github.com/guyu0327/ai-werewolf
+   MIT License — full text: LICENSES/ai-werewolf-LICENSE.txt
+   Snapshots studied: commit 4836ca1159700ea44794644fde648e5f03890f1b (2026-10-20)
+
+If you believe a borrowing is not properly attributed, please open an issue;
+attribution gaps will be corrected in the next release.

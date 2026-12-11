@@ -1,0 +1,165 @@
+# tg-ai-werewolf 配置样例（草案，待审批）
+#
+# 与 docs/PLAN.md §9 的 A1–A60 一一对应。除注明外，所有键都可在运行时由群管理员
+# 用 /werewolf config set <key> <value> 修改（走白名单 + 范围校验 + 二次确认 + 审计）；
+# 标 [BOOT] 的键只能在启动时读取，改后需重启。
+#
+# 秘密（Bot token、LLM key）只从环境变量读取，不入库、不入日志、不进面板。
+
+[telegram]
+# A1 [BOOT] Bot token 所在环境变量名（不要在此写明文 token）
+bot_token_env = "TG_BOT_TOKEN"
+# A2 允许开局的群 ID 白名单；空数组 = 拒绝一切群（安全默认）
+allowed_chats = []
+# A60 [BOOT] 启动自检：要求已关闭 privacy mode，否则拒绝运行
+require_privacy_mode_off = true
+
+[net]
+# A3 [BOOT] 访问 Telegram / LLM 的 HTTP 代理；部署在无代理网络留空
+proxy_url = ""
+
+[game]
+# A4 默认板子：six | nine | twelve | twelve_guard | custom
+board = "nine"
+# A5 自定义配比（board = "custom" 时生效），按 docs/RULES.md §1 校验
+custom_roles = []
+# A6 天数上限
+max_days = 99
+# A7 胜负条件：side（屠边） | city（屠城）
+win_condition = "side"
+
+[perm]
+# A8 玩家是群管理员时的策略：reject | allow_unmuted | auto_demote
+admin_player_policy = "reject"
+# A9 局终还原方式：chat_default（回填群默认权限） | snapshot（回填开局快照）
+restore_mode = "chat_default"
+# A10 发言者解禁时授予的权限范围：text_only（仅文字） | text_media（含图片/贴纸）
+unmute_scope = "text_only"
+
+[speech]
+# A11 单人发言时长（秒）
+duration_sec = 120
+# A12 单人单轮最多消息条数
+max_messages_per_turn = 3
+# A13 超限消息是否删除（需 Bot 具备删除消息权限）
+enforce_delete = true
+
+[night]
+# A14 夜间行动超时（秒）
+action_timeout_sec = 120
+
+[vote]
+# A15 投票时长（秒），Poll 的 open_period 上限 600
+duration_sec = 120
+# A16 投票介质：auto（存活≤10 用 Poll，>10 用按钮） | poll | buttons
+mode = "auto"
+# A17 是否允许弃票
+allow_abstain = true
+# A18 平票是否进入 PK
+pk_enabled = true
+# A19 PK 再平票处理：no_exile | random
+pk_tie_result = "no_exile"
+# A20 剩余多少秒时提醒
+announce_countdown_at = 30
+
+[last_words]
+# A21 是否启用遗言
+enabled = true
+# A22 遗言时长（秒）
+duration_sec = 120
+# A23 首夜死者是否有遗言
+first_night_death = true
+
+[witch]
+# A24 首夜可自救
+self_save_first_night = true
+# A25 任意夜可自救
+self_save_any = false
+# A26 同夜可否同时用药（解药 + 毒药）
+both_potions_same_night = false
+
+[guard]
+# A27 是否允许连续两夜守同一人
+consecutive_same_target = false
+# A28 同守同救结果：die | alive
+same_guard_and_save = "die"
+
+[hunter]
+# A29 被毒死是否可开枪
+can_shoot_when_poisoned = false
+
+[wolf]
+# A30 是否允许狼人自爆
+self_explode_enabled = true
+# A31 狼队平票裁定：earliest（最早提名） | random（种子随机）
+tie_break = "earliest"
+
+[sheriff]
+# A32 警长机制（按板子开启；待审批：9 人关、12 人两套板默认开）
+enabled = false
+# A33 警长票权
+vote_weight = 1.5
+# A34 警长死亡后警徽处理：transfer | destroy
+badge_on_death = "transfer"
+
+[idiot]
+# A35 白痴翻牌
+reveal_enabled = true
+
+[ai]
+# A36 AI 总开关
+enabled = true
+# A37 空位由 AI 补
+fill_empty_seats = true
+# A38 单局最多补位数量
+max_fill = 12
+# A39 AI 主持播报（关闭则用静态模板文案）
+host_narration = true
+# A40 局后 AI 复盘
+review = true
+# A41 允许 /werewolf demo 全 AI 演示局
+demo_mode = false
+
+[llm]
+# A42 [BOOT] OpenAI 兼容端点（待审批：默认 DeepSeek）
+base_url = "https://api.deepseek.com/v1"
+# A43 模型名
+model = "deepseek-chat"
+# A44 [BOOT] API key 的环境变量名
+api_key_env = "LLM_API_KEY"
+# A45 采样温度
+temperature = 0.8
+# A46 单次决策最大输出 token
+max_tokens = 400
+# A47 并发请求上限
+concurrency = 4
+# A48 单次请求超时（秒）
+timeout_sec = 45
+# A49 解析失败重试次数
+retry = 1
+# A50 单局 token 预算，超出后降级为启发式 AI
+game_token_budget = 300000
+# A51 每个座位独立人设
+persona_per_seat = true
+
+[monitor]
+# A52 是否启用 Web 监看面板
+enabled = true
+# A53 [BOOT] 监听地址（默认仅本机；公网请自行反代 + TLS）
+bind = "127.0.0.1:8787"
+# A54 [BOOT] 面板 token；留空则首次启动生成并打印到日志
+token = ""
+# A55 面板是否可见 AI 完整 prompt（god view，含私密信息）
+expose_ai_prompts = true
+
+[storage]
+# A56 [BOOT] SQLite 路径
+path = "data/werewolf.db"
+# A57 对局与 prompt 日志保留天数
+retain_days = 30
+
+[bot]
+# A58 文案语言
+language = "zh-CN"
+# A59 状态板合并编辑的最小间隔（毫秒）
+state_board_edit_interval_ms = 3000
