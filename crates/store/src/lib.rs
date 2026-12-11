@@ -79,6 +79,12 @@ impl Store {
             }
         }
         let conn = Connection::open(path)?;
+        // 快照含身份与 AI 轨迹（god view），文件默认只给属主读写。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Self::init(&conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
@@ -397,6 +403,12 @@ mod tests {
         let store = Store::open(&db).expect("自动建目录并打开");
         store.save(&snap("lobby", 0)).expect("保存");
         assert!(db.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&db).expect("元数据").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "快照库应为 600");
+        }
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
