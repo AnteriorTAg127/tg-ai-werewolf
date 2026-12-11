@@ -516,6 +516,7 @@ tg-ai-werewolf/
 | **v0.5** | 2026-12-11 | 里程碑开工：**M0** workspace 骨架（6 个 crate、rust-toolchain 1.100.0、CI：fmt/clippy/test/doc/许可证自检）+ **M1** 引擎核心落地（`board`/`role`/`settle`/`vote`/`wolf`/`win`/`phase`/`rng`，纯 `#![forbid(unsafe_code)]`，无 I/O）；`docs/TESTVECTORS.md` §1–§5 共 40 条用例转成 `crates/core/tests/vectors.rs` 并全绿；`cargo clippy -D warnings` 与 `cargo fmt --check` 通过；追加 `view`（`Perspective` 字段私有，2 条 `compile_fail` 用例守住「伪造视角/读私密字段」）与 6 个 JSONL 夹具（55 条，格式见 TESTVECTORS §8） |
 | **v0.6** | 2026-12-11 | **M2 前半落地**：`crates/core/src/state.rs` 状态机（夜晚缓冲→结算→天亮→遗言→发言→投票→PK→猎人/白痴/自爆/`max_days` 平局，动作全部可回放）；`crates/core/src/voice.rs` 发言权矩阵（`trait ChatPort` + `VoiceEngine`，幂等、只动入座玩家、局终还原）；新增 `crates/core/tests/fullgame.rs`（6 例）与 `crates/core/tests/voice_matrix.rs`（7 例）。警长竞选按 `sheriff.enabled=false` 默认后置到 M2 后半 |
 | **v0.7** | 2026-12-11 | **M2 后半（同步层）**：`crates/tg/src/port.rs` 定义 `BotPort`（群文本/私聊/逐人限制/删消息）；`crates/tg/src/table.rs` 把 `GameState` 事件路由到群与私聊、按矩阵幂等调 `restrict_text`、按配额删消息并提醒（R15/R16）；`crates/tg/tests/e2e_table.rs` 5 例跑通 mock Bot API 9 人局。未完成（下一步）：深链入座、Poll/按钮投票、命令解析、teloxide `BotPort` 实现 |
+| **v0.8** | 2026-12-11 | **投票轮询 + 深链**：`crates/tg/src/vote_poll.rs`（`PollPlan` 候选=存活/PK 候选、`PollVotes` 处理改票/撤票/越界/多选、只统计在座）；`Table::open_poll / record_poll_answer / close_poll`（非投票阶段拒绝、关闭先灌票再 `Advance`）；`crates/tg/src/deeplink.rs`（`join_link` + `parse_start` 白名单校验）；`crates/tg/tests/e2e_table.rs` 增至 7 例（含「不能自投」「夜里不能开投票」） |
 
 ---
 

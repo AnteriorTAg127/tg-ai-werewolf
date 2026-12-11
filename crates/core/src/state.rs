@@ -382,6 +382,12 @@ impl GameState {
         &self.history
     }
 
+    /// PK 候选座位（非 PK 阶段为空）。
+    #[must_use]
+    pub fn pk_candidates(&self) -> &[Seat] {
+        &self.pk
+    }
+
     /// 正等待选择开枪的猎人座位。
     #[must_use]
     pub fn pending_hunter(&self) -> Option<Seat> {

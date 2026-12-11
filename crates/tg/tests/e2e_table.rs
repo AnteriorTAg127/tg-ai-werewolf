@@ -12,6 +12,8 @@ enum Call {
     Private(UserId, String),
     Restrict(UserId, bool),
     Delete(ChatId, MessageId),
+    Poll(String),
+    StopPoll(String),
 }
 
 #[derive(Default)]
@@ -31,6 +33,18 @@ impl BotPort for RecordingBot {
     }
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
         self.calls.push(Call::Delete(chat, message_id));
+    }
+    fn create_poll(
+        &mut self,
+        _chat: ChatId,
+        question: &str,
+        _options: &[String],
+    ) -> werewolf_tg::PollId {
+        self.calls.push(Call::Poll(question.to_string()));
+        "poll-1".to_string()
+    }
+    fn stop_poll(&mut self, _chat: ChatId, poll_id: &str) {
+        self.calls.push(Call::StopPoll(poll_id.to_string()));
     }
 }
 
@@ -263,4 +277,61 @@ fn private_events_go_only_to_the_owner() {
             .any(|c| matches!(c, Call::Private(u, t) if *u != user_of(seer) && t.contains("查验"))),
         "查验结果不得发给别人"
     );
+}
+
+#[test]
+fn poll_vote_exiles_top_target_and_stops_poll() {
+    let mut table = table();
+    // 平安夜 → 跳过遗言/发言 → 投票阶段。
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let (poll_id, plan) = table.open_poll().expect("投票阶段能开 Poll");
+    assert!(plan.question().contains("放逐投票"));
+    assert_eq!(plan.seats().len(), 9);
+    let target_index = plan.seats().iter().position(|s| *s == 3).expect("3 号候选");
+    let target = plan.seats()[target_index];
+
+    // 1/2/4 号投给 3 号（不能自投）；5 号撤票；越界选项被拒。
+    for seat in [1, 2, 4] {
+        assert!(table.record_poll_answer(user_of(seat), &[target_index]));
+    }
+    assert!(table.record_poll_answer(user_of(5), &[]));
+    assert!(!table.record_poll_answer(user_of(5), &[99]), "越界选项被拒");
+
+    table.close_poll().expect("结算");
+    assert!(
+        table
+            .port()
+            .calls
+            .contains(&Call::StopPoll(poll_id.clone())),
+        "Poll 必须被关闭"
+    );
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Poll(q) if q.contains("放逐投票"))),
+        "群里能看到 Poll"
+    );
+    let exiled = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.seat == target)
+        .expect("目标玩家");
+    assert!(
+        !exiled.alive || exiled.idiot_revealed,
+        "3 号应被放逐（白痴则翻牌）"
+    );
+}
+
+#[test]
+fn poll_is_rejected_outside_voting_phase() {
+    let mut table = table();
+    assert!(table.state().phase() != Phase::Voting);
+    assert!(table.open_poll().is_none(), "夜里不能开投票");
+    assert!(!table.record_poll_answer(1001, &[0]));
+    assert!(table.close_poll().is_err());
 }

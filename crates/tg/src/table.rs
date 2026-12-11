@@ -14,7 +14,16 @@ use werewolf_core::{
     Visibility, VoiceEngine,
 };
 
-use crate::port::{BotPort, ChatId, MessageId, UserId};
+use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
+use crate::vote_poll::{PollPlan, PollVotes};
+
+/// 正在进行的 Poll 会话（一个投票同一时刻只允许一份）。
+#[derive(Debug)]
+struct PollSession {
+    id: PollId,
+    plan: PollPlan,
+    votes: PollVotes,
+}
 
 /// 一次群消息的处理结论（供 teloxide 层决定是否回删/回复）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +51,7 @@ pub struct Table<P: BotPort> {
     users: BTreeMap<Seat, UserId>,
     port: P,
     warnings: BTreeMap<Seat, u8>,
+    poll: Option<PollSession>,
 }
 
 /// 把座位号映射成 Telegram 用户 id 的端口适配器。
@@ -70,6 +80,7 @@ impl<P: BotPort> Table<P> {
             users: BTreeMap::new(),
             port,
             warnings: BTreeMap::new(),
+            poll: None,
         }
     }
 
@@ -141,6 +152,60 @@ impl<P: BotPort> Table<P> {
         Ok(events)
     }
 
+    /// 在当前阶段发起 Poll 投票；非投票阶段返回 `None`。
+    pub fn open_poll(&mut self) -> Option<(PollId, PollPlan)> {
+        let plan = match self.state.phase() {
+            Phase::Voting => PollPlan::exile(&self.state.alive_seats(), self.state.day()),
+            Phase::PkVoting => PollPlan::pk(self.state.pk_candidates()),
+            _ => return None,
+        };
+        if plan.is_empty() {
+            return None;
+        }
+        let id = self
+            .port
+            .create_poll(self.chat, plan.question(), &plan.labels());
+        self.poll = Some(PollSession {
+            id: id.clone(),
+            plan: plan.clone(),
+            votes: PollVotes::new(),
+        });
+        Some((id, plan))
+    }
+
+    /// 处理一条 `PollAnswer`；返回是否被接受（非法选项/无进行中的投票 → `false`）。
+    pub fn record_poll_answer(&mut self, user: UserId, choices: &[usize]) -> bool {
+        let Some(session) = self.poll.as_mut() else {
+            return false;
+        };
+        session.votes.record(user, choices, &session.plan).is_some()
+    }
+
+    /// 关闭 Poll 并结算：先把票灌进引擎，再 `Advance` 出结果。
+    ///
+    /// # Errors
+    /// 没有进行中的投票，或引擎拒绝某一张票/结算。
+    pub fn close_poll(&mut self) -> Result<Vec<GameEvent>, GameError> {
+        let Some(session) = self.poll.take() else {
+            return Err(GameError::StalePhase {
+                expected: Phase::Voting,
+                actual: self.state.phase(),
+            });
+        };
+        self.port.stop_poll(self.chat, &session.id);
+        let votes = session.votes.to_votes(&self.users);
+        for vote in votes {
+            self.act(
+                None,
+                Action::Vote {
+                    seat: vote.seat,
+                    target: vote.target,
+                },
+            )?;
+        }
+        self.act(None, Action::Advance)
+    }
+
     /// 处理一条群消息：按当前发言权与配额决定放行/删除。
     pub fn on_group_message(&mut self, user: UserId, message: MessageId) -> HandleMessage {
         let seat = self
@@ -187,6 +252,9 @@ impl<P: BotPort> Table<P> {
             }
         }
         let phase = self.state.phase();
+        if !matches!(phase, Phase::Voting | Phase::PkVoting) {
+            self.poll = None;
+        }
         let speaker = self.state.speaker();
         let mut bridge = SeatBridge {
             port: &mut self.port,

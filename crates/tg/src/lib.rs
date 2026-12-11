@@ -9,8 +9,12 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod deeplink;
 pub mod port;
 pub mod table;
+pub mod vote_poll;
 
-pub use port::{BotPort, ChatId, MessageId, UserId};
+pub use deeplink::{StartCommand, join_link, parse_start};
+pub use port::{BotPort, ChatId, MessageId, PollId, UserId};
 pub use table::{HandleMessage, Table};
+pub use vote_poll::{PollPlan, PollVotes};

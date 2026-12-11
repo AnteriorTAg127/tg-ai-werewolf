@@ -13,6 +13,9 @@ pub type UserId = i64;
 /// 一条群内消息的 id。
 pub type MessageId = i64;
 
+/// 一个投票（Poll）的 id。
+pub type PollId = String;
+
 /// 群聊端口。
 pub trait BotPort {
     /// 群里发一条普通文本（公告、指令反馈）。
@@ -24,4 +27,8 @@ pub trait BotPort {
     fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool);
     /// 删除一条消息（R15：禁止阶段发言的清理）。
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId);
+    /// 在群里发起非匿名单选举投票，返回 Poll id。
+    fn create_poll(&mut self, chat: ChatId, question: &str, options: &[String]) -> PollId;
+    /// 关闭投票。
+    fn stop_poll(&mut self, chat: ChatId, poll_id: &str);
 }
