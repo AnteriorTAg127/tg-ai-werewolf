@@ -175,6 +175,8 @@ pub struct Room<P: BotPort> {
     stamp: (Phase, u32, Option<Seat>),
     /// 上一次刷新状态板的时刻。
     board_at: Instant,
+    /// 上一次写入状态板的文本；相同文本不发编辑（避免 TG「message is not modified」）。
+    last_board: Option<String>,
     /// AI 玩家驱动（未配置 AI 时为 `None`）。
     ai: Option<AiRunner>,
     ai_max_fill: usize,
@@ -216,6 +218,7 @@ impl<P: BotPort> Room<P> {
             countdown_announced: false,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
+            last_board: None,
             ai: None,
             ai_max_fill: 0,
             ai_host_narration: false,
@@ -325,8 +328,19 @@ impl<P: BotPort> Room<P> {
             return;
         }
         let window = self.phase_window();
+        let text = self.table.render_board(window);
+        // 倒计时按分钟呈现：每分钟一次编辑即可；相同文本直接跳过，避免 TG 报 not modified。
+        if self.last_board.as_deref() == Some(text.as_str()) {
+            return;
+        }
         self.table.refresh_board(window);
+        self.last_board = Some(text);
         self.board_at = Instant::now();
+    }
+
+    /// 空闲时按节拍刷新状态板（倒计时不掉帧）；阶段变化仍由各动作触发强制刷新。
+    pub fn refresh_board_if_due(&mut self) {
+        self.maybe_refresh_board(false);
     }
 
     /// 用动作历史新建一个已恢复的房间（替换牌桌，不做原地交换）。
@@ -369,6 +383,7 @@ impl<P: BotPort> Room<P> {
             countdown_announced: false,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
+            last_board: None,
             ai: None,
             ai_max_fill: 0,
             ai_host_narration: false,
@@ -403,7 +418,9 @@ impl<P: BotPort> Room<P> {
     /// 立即刷新一次状态板（房间启动时用）。
     pub fn show_board(&mut self) {
         let window = self.phase_window();
+        let text = self.table.render_board(window);
         self.table.refresh_board(window);
+        self.last_board = Some(text);
         self.board_at = Instant::now();
     }
 
@@ -798,12 +815,17 @@ where
 
 /// 最长空转时间（没有计时器的阶段，一觉睡到有消息或关闭）。
 const IDLE_WAIT: Duration = Duration::from_secs(86_400);
+/// 空闲刷新节拍：15s 醒来一次，仅当状态板文本变化时才编辑。
+const BOARD_TICK: Duration = Duration::from_secs(15);
 
 fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
     loop {
-        let wait = room.deadline().map_or(IDLE_WAIT, |deadline| {
-            deadline.saturating_duration_since(Instant::now())
-        });
+        let wait = room
+            .deadline()
+            .map_or(IDLE_WAIT, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            })
+            .min(BOARD_TICK);
         match rx.recv_timeout(wait) {
             Ok(cmd) => {
                 if room.handle(cmd).is_none() {
@@ -812,6 +834,7 @@ fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
             }
             Err(RecvTimeoutError::Timeout) => {
                 room.tick();
+                room.refresh_board_if_due();
             }
             Err(RecvTimeoutError::Disconnected) => {
                 room.handle(RoomCmd::Close);
