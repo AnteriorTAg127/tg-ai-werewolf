@@ -158,6 +158,34 @@ async fn run() -> Result<()> {
         .context("getMe 失败（token 无效或网络不通）")?;
     let username = me.username.clone().unwrap_or_default();
     info!(username = %username, "Bot 已上线");
+    // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
+    // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
+    let commands = vec![
+        teloxide_core::types::BotCommand::new("join", "入座（可带座位号）"),
+        teloxide_core::types::BotCommand::new("leave", "离座"),
+        teloxide_core::types::BotCommand::new("start", "开局"),
+        teloxide_core::types::BotCommand::new("status", "查看阶段与座位"),
+        teloxide_core::types::BotCommand::new("my", "私聊查看自己的身份"),
+        teloxide_core::types::BotCommand::new("vote", "投票（不带座位=弃票）"),
+        teloxide_core::types::BotCommand::new("end", "结束发言"),
+        teloxide_core::types::BotCommand::new("kill", "狼人刀人"),
+        teloxide_core::types::BotCommand::new("check", "预言家查验"),
+        teloxide_core::types::BotCommand::new("save", "女巫解药"),
+        teloxide_core::types::BotCommand::new("poison", "女巫毒药"),
+        teloxide_core::types::BotCommand::new("guard", "守卫守护"),
+        teloxide_core::types::BotCommand::new("shoot", "猎人开枪/放弃"),
+        teloxide_core::types::BotCommand::new("explode", "狼人自爆"),
+        teloxide_core::types::BotCommand::new("pass", "放弃本阶段"),
+        teloxide_core::types::BotCommand::new("kick", "踢人（管理员）"),
+        teloxide_core::types::BotCommand::new("unlock-all", "解除全员禁言（管理员）"),
+        teloxide_core::types::BotCommand::new("doctor", "权限自检（管理员）"),
+        teloxide_core::types::BotCommand::new("sheriff", "上警/退水"),
+        teloxide_core::types::BotCommand::new("badge", "移交警徽/撕毁"),
+        teloxide_core::types::BotCommand::new("help", "命令帮助"),
+    ];
+    if let Err(err) = bot.set_my_commands(commands).await {
+        warn!(%err, "注册命令菜单失败（不影响对局）");
+    }
     if config.telegram.require_privacy_mode_off && !me.can_read_all_group_messages {
         anyhow::bail!(
             "privacy mode 未关闭：Bot 只能收到命令，收不到普通发言。             去 @BotFather → Bot Settings → Group Privacy → Turn off，然后重启。             （确需命令模式可把 telegram.require_privacy_mode_off 设为 false）"
