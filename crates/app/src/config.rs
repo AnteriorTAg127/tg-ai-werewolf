@@ -1,0 +1,694 @@
+//! 配置加载与校验。
+//!
+//! 与 `docs/config.example.toml`（A1–A60）一一对应：该文件的注释是唯一权威说明。
+//! 设计约束：
+//!
+//! - **秘密只从环境变量读**：配置里只放环境变量名（`bot_token_env` / `api_key_env`），
+//!   任何日志、面板、`Debug` 都不会出现 token 明文；
+//! - `deny_unknown_fields`：拼错键（例如 `duratoin_sec`）在启动时就报错，而不是静默用默认值；
+//! - [`Config::default`] 必须与示例文件逐字段一致（有单测守着，防止文档漂移）。
+
+use std::path::Path;
+
+use serde::Deserialize;
+use thiserror::Error;
+use werewolf_core::{Board, BoardError, Role, WinCondition, validate};
+use werewolf_tg::AdminPlayerPolicy;
+
+/// 配置错误。
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// 读文件失败。
+    #[error("读取配置 {path} 失败：{source}")]
+    Io {
+        /// 文件路径。
+        path: String,
+        /// 原始错误。
+        source: std::io::Error,
+    },
+    /// TOML 语法或未知键。
+    #[error("配置文件不合法：{0}")]
+    Parse(#[from] toml::de::Error),
+    /// 取值越界或自相矛盾。
+    #[error("配置校验失败：{0}")]
+    Invalid(String),
+    /// 板子配比非法。
+    #[error("板子配比非法：{0}")]
+    Board(#[from] BoardError),
+    /// 必需的环境变量缺失。
+    #[error("环境变量 {0} 未设置（配置里只放变量名，不放明文秘密）")]
+    MissingSecret(String),
+}
+
+/// 完整配置。
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    /// `[telegram]`
+    pub telegram: Telegram,
+    /// `[net]`
+    pub net: Net,
+    /// `[game]`
+    pub game: Game,
+    /// `[perm]`
+    pub perm: Perm,
+    /// `[speech]`
+    pub speech: Speech,
+    /// `[night]`
+    pub night: Night,
+    /// `[vote]`
+    pub vote: Vote,
+    /// `[last_words]`
+    pub last_words: LastWords,
+    /// `[witch]`
+    pub witch: Witch,
+    /// `[guard]`
+    pub guard: Guard,
+    /// `[hunter]`
+    pub hunter: Hunter,
+    /// `[wolf]`
+    pub wolf: Wolf,
+    /// `[sheriff]`
+    pub sheriff: Sheriff,
+    /// `[idiot]`
+    pub idiot: Idiot,
+    /// `[ai]`
+    pub ai: Ai,
+    /// `[llm]`
+    pub llm: Llm,
+    /// `[monitor]`
+    pub monitor: Monitor,
+    /// `[storage]`
+    pub storage: Storage,
+    /// `[bot]`
+    pub bot: Bot,
+}
+
+/// `[telegram]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Telegram {
+    /// A1 [BOOT] Bot token 所在环境变量名。
+    pub bot_token_env: String,
+    /// A2 允许开局的群白名单；空 = 全拒。
+    pub allowed_chats: Vec<i64>,
+    /// A60 启动自检：要求 privacy mode 已关闭。
+    pub require_privacy_mode_off: bool,
+}
+
+/// `[net]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Net {
+    /// A3 [BOOT] HTTP 代理。
+    pub proxy_url: String,
+}
+
+/// `[game]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Game {
+    /// A4 默认板子 id。
+    pub board: String,
+    /// A5 自定义配比（`board = "custom"` 时生效）。
+    pub custom_roles: Vec<String>,
+    /// A6 天数上限。
+    pub max_days: u32,
+    /// A7 胜负条件。
+    pub win_condition: WinKind,
+}
+
+/// A7 胜负条件。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WinKind {
+    /// 屠边。
+    #[default]
+    Side,
+    /// 屠城。
+    City,
+}
+
+impl From<WinKind> for WinCondition {
+    fn from(value: WinKind) -> Self {
+        match value {
+            WinKind::Side => WinCondition::Side,
+            WinKind::City => WinCondition::City,
+        }
+    }
+}
+
+/// `[perm]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Perm {
+    /// A8 玩家是群管理员时的策略。
+    pub admin_player_policy: AdminPlayerPolicy,
+    /// A9 局终还原方式。
+    pub restore_mode: RestoreMode,
+    /// A10 解禁时授予的权限范围。
+    pub unmute_scope: UnmuteScope,
+}
+
+/// A9 局终还原方式。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreMode {
+    /// 回填群默认权限。
+    #[default]
+    ChatDefault,
+    /// 回填开局快照。
+    Snapshot,
+}
+
+/// A10 解禁权限范围。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmuteScope {
+    /// 仅文字。
+    #[default]
+    TextOnly,
+    /// 文字 + 媒体。
+    TextMedia,
+}
+
+/// `[speech]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Speech {
+    /// A11 单人发言时长（秒）。
+    pub duration_sec: u32,
+    /// A12 单人单轮最多消息条数。
+    pub max_messages_per_turn: u8,
+    /// A13 超限是否删除。
+    pub enforce_delete: bool,
+}
+
+/// `[night]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Night {
+    /// A14 夜间行动超时（秒）。
+    pub action_timeout_sec: u32,
+}
+
+/// `[vote]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Vote {
+    /// A15 投票时长（秒）。
+    pub duration_sec: u32,
+    /// A16 投票介质。
+    pub mode: VoteMode,
+    /// A17 是否允许弃票。
+    pub allow_abstain: bool,
+    /// A18 平票是否 PK。
+    pub pk_enabled: bool,
+    /// A19 PK 再平票处理。
+    pub pk_tie_result: PkResult,
+    /// A20 倒计时提醒秒数。
+    pub announce_countdown_at: u32,
+}
+
+/// A16 投票介质。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VoteMode {
+    /// 存活 ≤10 用 Poll，否则按钮。
+    #[default]
+    Auto,
+    /// 一律 Poll。
+    Poll,
+    /// 一律按钮。
+    Buttons,
+}
+
+/// A19 PK 再平票处理。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PkResult {
+    /// 无人出局。
+    #[default]
+    NoExile,
+    /// 随机出局。
+    Random,
+}
+
+/// `[last_words]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct LastWords {
+    /// A21 是否启用。
+    pub enabled: bool,
+    /// A22 时长（秒）。
+    pub duration_sec: u32,
+    /// A23 首夜死者是否有遗言。
+    pub first_night_death: bool,
+}
+
+/// `[witch]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Witch {
+    /// A24 首夜可自救。
+    pub self_save_first_night: bool,
+    /// A25 任意夜可自救。
+    pub self_save_any: bool,
+    /// A26 同夜可双药。
+    pub both_potions_same_night: bool,
+}
+
+/// `[guard]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Guard {
+    /// A27 允许连守同一人。
+    pub consecutive_same_target: bool,
+    /// A28 同守同救结果。
+    pub same_guard_and_save: SameGuardSave,
+}
+
+/// A28 同守同救结果。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SameGuardSave {
+    /// 死。
+    #[default]
+    Die,
+    /// 活。
+    Alive,
+}
+
+/// `[hunter]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hunter {
+    /// A29 被毒死可开枪。
+    pub can_shoot_when_poisoned: bool,
+}
+
+/// `[wolf]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Wolf {
+    /// A30 允许自爆。
+    pub self_explode_enabled: bool,
+    /// A31 狼队平票裁定。
+    pub tie_break: TieBreak,
+}
+
+/// A31 狼队平票裁定。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TieBreak {
+    /// 最早提名。
+    #[default]
+    Earliest,
+    /// 随机。
+    Random,
+}
+
+/// `[sheriff]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sheriff {
+    /// A32 是否启用警长。
+    pub enabled: bool,
+    /// A33 警长票权。
+    pub vote_weight: f32,
+    /// A34 警徽处理。
+    pub badge_on_death: BadgeOnDeath,
+}
+
+/// A34 警徽处理。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeOnDeath {
+    /// 移交给指定玩家。
+    #[default]
+    Transfer,
+    /// 撕毁。
+    Destroy,
+}
+
+/// `[idiot]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Idiot {
+    /// A35 白痴翻牌。
+    pub reveal_enabled: bool,
+}
+
+/// `[ai]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Ai {
+    /// A36 总开关。
+    pub enabled: bool,
+    /// A37 空位由 AI 补。
+    pub fill_empty_seats: bool,
+    /// A38 单局最多补位。
+    pub max_fill: u8,
+    /// A39 AI 主持播报。
+    pub host_narration: bool,
+    /// A40 局后复盘。
+    pub review: bool,
+    /// A41 `/werewolf demo`。
+    pub demo_mode: bool,
+}
+
+/// `[llm]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Llm {
+    /// A42 [BOOT] 端点。
+    pub base_url: String,
+    /// A43 模型。
+    pub model: String,
+    /// A44 [BOOT] API key 环境变量名。
+    pub api_key_env: String,
+    /// A45 温度。
+    pub temperature: f32,
+    /// A46 单次最大输出 token。
+    pub max_tokens: u32,
+    /// A47 并发上限。
+    pub concurrency: u8,
+    /// A48 单次超时（秒）。
+    pub timeout_sec: u32,
+    /// A49 解析失败重试。
+    pub retry: u8,
+    /// A50 单局 token 预算。
+    pub game_token_budget: u64,
+    /// A51 每座位独立人设。
+    pub persona_per_seat: bool,
+}
+
+/// `[monitor]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Monitor {
+    /// A52 是否启用。
+    pub enabled: bool,
+    /// A53 [BOOT] 监听地址。
+    pub bind: String,
+    /// A54 [BOOT] 面板 token（空表示首次启动生成）。
+    pub token: String,
+    /// A55 面板可见完整 prompt。
+    pub expose_ai_prompts: bool,
+}
+
+/// `[storage]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Storage {
+    /// A56 [BOOT] SQLite 路径。
+    pub path: String,
+    /// A57 保留天数。
+    pub retain_days: u32,
+}
+
+/// `[bot]`
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct BotCfg {
+    /// A58 文案语言。
+    pub language: String,
+    /// A59 状态板合并编辑间隔（毫秒）。
+    pub state_board_edit_interval_ms: u64,
+}
+
+// 允许以 `bot` 为字段名的同时保留同名 re-export。
+pub use BotCfg as Bot;
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            telegram: Telegram {
+                bot_token_env: "TG_BOT_TOKEN".into(),
+                allowed_chats: Vec::new(),
+                require_privacy_mode_off: true,
+            },
+            net: Net {
+                proxy_url: String::new(),
+            },
+            game: Game {
+                board: "nine".into(),
+                custom_roles: Vec::new(),
+                max_days: 99,
+                win_condition: WinKind::Side,
+            },
+            perm: Perm {
+                admin_player_policy: AdminPlayerPolicy::Reject,
+                restore_mode: RestoreMode::ChatDefault,
+                unmute_scope: UnmuteScope::TextOnly,
+            },
+            speech: Speech {
+                duration_sec: 120,
+                max_messages_per_turn: 3,
+                enforce_delete: true,
+            },
+            night: Night {
+                action_timeout_sec: 120,
+            },
+            vote: Vote {
+                duration_sec: 120,
+                mode: VoteMode::Auto,
+                allow_abstain: true,
+                pk_enabled: true,
+                pk_tie_result: PkResult::NoExile,
+                announce_countdown_at: 30,
+            },
+            last_words: LastWords {
+                enabled: true,
+                duration_sec: 120,
+                first_night_death: true,
+            },
+            witch: Witch {
+                self_save_first_night: true,
+                self_save_any: false,
+                both_potions_same_night: false,
+            },
+            guard: Guard {
+                consecutive_same_target: false,
+                same_guard_and_save: SameGuardSave::Die,
+            },
+            hunter: Hunter {
+                can_shoot_when_poisoned: false,
+            },
+            wolf: Wolf {
+                self_explode_enabled: true,
+                tie_break: TieBreak::Earliest,
+            },
+            sheriff: Sheriff {
+                enabled: false,
+                vote_weight: 1.5,
+                badge_on_death: BadgeOnDeath::Transfer,
+            },
+            idiot: Idiot {
+                reveal_enabled: true,
+            },
+            ai: Ai {
+                enabled: true,
+                fill_empty_seats: true,
+                max_fill: 12,
+                host_narration: true,
+                review: true,
+                demo_mode: false,
+            },
+            llm: Llm {
+                base_url: "https://api.deepseek.com/v1".into(),
+                model: "deepseek-chat".into(),
+                api_key_env: "LLM_API_KEY".into(),
+                temperature: 0.8,
+                max_tokens: 400,
+                concurrency: 4,
+                timeout_sec: 45,
+                retry: 1,
+                game_token_budget: 300_000,
+                persona_per_seat: true,
+            },
+            monitor: Monitor {
+                enabled: true,
+                bind: "127.0.0.1:8787".into(),
+                token: String::new(),
+                expose_ai_prompts: true,
+            },
+            storage: Storage {
+                path: "data/werewolf.db".into(),
+                retain_days: 30,
+            },
+            bot: BotCfg {
+                language: "zh-CN".into(),
+                state_board_edit_interval_ms: 3000,
+            },
+        }
+    }
+}
+
+impl Config {
+    /// 从 TOML 文本解析（不读环境变量）。
+    ///
+    /// # Errors
+    /// TOML 语法错误、未知键、类型不符。
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        Ok(toml::from_str(text)?)
+    }
+
+    /// 从文件读取并校验。
+    ///
+    /// # Errors
+    /// 文件读失败、解析失败、校验失败。
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let config = Self::from_toml(&text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// 语义校验（范围、Poll 的 600 秒上限、板子可构造等）。
+    ///
+    /// # Errors
+    /// 任一字段越界，或板子配比非法。
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let mut problems = Vec::new();
+        if self.speech.duration_sec < 5 || self.speech.duration_sec > 3600 {
+            problems.push("speech.duration_sec 需在 5..=3600".to_string());
+        }
+        if !(1..=20).contains(&self.speech.max_messages_per_turn) {
+            problems.push("speech.max_messages_per_turn 需在 1..=20".to_string());
+        }
+        if self.vote.duration_sec < 5 || self.vote.duration_sec > 600 {
+            problems.push("vote.duration_sec 需在 5..=600（Poll 的 open_period 上限）".to_string());
+        }
+        if self.night.action_timeout_sec < 5 || self.night.action_timeout_sec > 3600 {
+            problems.push("night.action_timeout_sec 需在 5..=3600".to_string());
+        }
+        if self.game.max_days == 0 || self.game.max_days > 999 {
+            problems.push("game.max_days 需在 1..=999".to_string());
+        }
+        if !(self.sheriff.vote_weight > 0.0 && self.sheriff.vote_weight <= 2.0) {
+            problems.push("sheriff.vote_weight 需在 (0, 2]".to_string());
+        }
+        if self.ai.max_fill > 12 {
+            problems.push("ai.max_fill 需 ≤ 12".to_string());
+        }
+        if self.llm.concurrency == 0 || self.llm.concurrency > 32 {
+            problems.push("llm.concurrency 需在 1..=32".to_string());
+        }
+        if !(self.llm.temperature >= 0.0 && self.llm.temperature <= 2.0) {
+            problems.push("llm.temperature 需在 [0, 2]".to_string());
+        }
+        if self.telegram.require_privacy_mode_off && self.telegram.allowed_chats.is_empty() {
+            problems.push(
+                "telegram.allowed_chats 为空：没有人能开局（安全默认，明示后放行）".to_string(),
+            );
+        }
+        if problems.is_empty() {
+            self.board()?;
+            return Ok(());
+        }
+        Err(ConfigError::Invalid(problems.join("；")))
+    }
+
+    /// 构造当前配置的板子。
+    ///
+    /// # Errors
+    /// 板子 id 不存在，或 `custom_roles` 非法。
+    pub fn board(&self) -> Result<Board, ConfigError> {
+        let win: WinCondition = self.game.win_condition.into();
+        if self.game.board == "custom" {
+            let roles = self
+                .game
+                .custom_roles
+                .iter()
+                .map(|name| {
+                    Role::from_id(name).ok_or_else(|| {
+                        ConfigError::Invalid(format!("custom_roles: 未知角色 {name}"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut board = Board {
+                id: "custom",
+                name: "自定义",
+                roles,
+                win,
+            };
+            board.roles.shrink_to_fit();
+            validate(&board.roles, win)?;
+            return Ok(board);
+        }
+        let mut board = werewolf_core::board::by_id(&self.game.board)
+            .ok_or_else(|| ConfigError::Invalid(format!("未知板子 {}", self.game.board)))?;
+        board.win = win;
+        Ok(board)
+    }
+
+    /// 读取一个「环境变量名」对应的秘密值。
+    ///
+    /// # Errors
+    /// 变量未设置或为空。
+    pub fn resolve_secret(env_name: &str) -> Result<String, ConfigError> {
+        match std::env::var(env_name) {
+            Ok(value) if !value.trim().is_empty() => Ok(value),
+            _ => Err(ConfigError::MissingSecret(env_name.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../docs/config.example.toml");
+
+    #[test]
+    fn example_matches_defaults() {
+        let parsed = Config::from_toml(EXAMPLE).expect("示例配置必须可解析");
+        assert_eq!(parsed, Config::default(), "示例与实际默认值漂移了");
+        assert!(parsed.validate().is_err(), "空白名单默认应被拒");
+    }
+
+    #[test]
+    fn example_values_and_board() {
+        let mut parsed = Config::from_toml(EXAMPLE).expect("解析");
+        assert_eq!(parsed.telegram.bot_token_env, "TG_BOT_TOKEN");
+        assert_eq!(parsed.vote.duration_sec, 120);
+        assert_eq!(parsed.perm.admin_player_policy, AdminPlayerPolicy::Reject);
+        assert_eq!(parsed.perm.unmute_scope, UnmuteScope::TextOnly);
+        parsed.telegram.allowed_chats = vec![-1001234567890];
+        parsed.validate().expect("补白名单后合法");
+        let board = parsed.board().expect("nine");
+        assert_eq!(board.seats(), 9);
+
+        let mut custom = parsed.clone();
+        custom.game.board = "custom".into();
+        custom.game.custom_roles = vec![
+            "wolf".into(),
+            "wolf".into(),
+            "seer".into(),
+            "witch".into(),
+            "villager".into(),
+            "villager".into(),
+        ];
+        assert_eq!(custom.board().expect("custom 6 人").seats(), 6);
+    }
+
+    #[test]
+    fn unknown_key_and_bad_values_are_rejected() {
+        let err = Config::from_toml("[speech]\nduratoin_sec = 60\n").expect_err("拼错键必须报错");
+        assert!(err.to_string().contains("duratoin_sec"), "{err}");
+
+        let mut config = Config::default();
+        config.telegram.allowed_chats = vec![1];
+        config.vote.duration_sec = 601;
+        let err = config.validate().expect_err("超过 Poll 上限");
+        assert!(err.to_string().contains("vote.duration_sec"), "{err}");
+
+        config.vote.duration_sec = 120;
+        config.game.board = "unknown".into();
+        assert!(config.validate().is_err());
+    }
+}

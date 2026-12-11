@@ -144,7 +144,8 @@ mod tests {
 }
 
 /// 管理员是否允许作为玩家入座（`docs/config.example.toml` 的 `admin_player_policy`）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AdminPlayerPolicy {
     /// 允许（管理员也是普通玩家）。
     Allow,

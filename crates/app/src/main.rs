@@ -1,0 +1,233 @@
+//! 可运行入口：配置 → 房间线程 → teloxide 长轮询。
+//!
+//! 用法：
+//!
+//! ```text
+//! cp docs/config.example.toml config.toml   # 填好 allowed_chats
+//! export TG_BOT_TOKEN=...
+//! cargo run -p werewolf-app -- config.toml
+//! ```
+//!
+//! 架构约束（`docs/PLAN.md` M2）：
+//!
+//! - 每个群一个房间线程，持有同步的 `Table<TeloxidePort>`；
+//! - 本 runtime 只做长轮询、`getChatMember` 判定管理员、以及把 update 投递给房间；
+//! - 收到 Ctrl-C：投递 `RoomCmd::Close`，等房间线程把玩家权限还原后退出。
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, bail};
+use teloxide_core::Bot;
+use teloxide_core::payloads::GetUpdatesSetters;
+use teloxide_core::prelude::Requester;
+use teloxide_core::types::{ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId};
+use tracing::{info, warn};
+
+use werewolf_app::{Config, RoomCmd, RoomHandle, spawn_room};
+use werewolf_tg::{TeloxidePort, join_link, parse_start};
+
+/// 每个群的房间句柄。
+type Rooms = Arc<Mutex<HashMap<i64, RoomHandle>>>;
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("WEREWOLF_LOG")
+                .unwrap_or_else(|_| "info,werewolf=debug".into()),
+        )
+        .init();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "config.toml".to_string());
+    let config = Config::load(Path::new(&path)).with_context(|| format!("加载 {path} 失败"))?;
+    if config.telegram.require_privacy_mode_off {
+        warn!(
+            "已开启启动自检：请确认 BotFather 的 privacy mode 已关闭，\
+             否则 Bot 收不到群里的普通发言（只收命令）。"
+        );
+    }
+    let token = Config::resolve_secret(&config.telegram.bot_token_env)?;
+    let bot = Bot::new(token);
+    let me = bot
+        .get_me()
+        .await
+        .context("getMe 失败（token 无效或网络不通）")?;
+    let username = me.username.clone().unwrap_or_default();
+    info!(username = %username, "Bot 已上线");
+
+    let rt = tokio::runtime::Handle::current();
+    let board = config.board()?;
+    let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+    let mut threads = Vec::new();
+    for chat in &config.telegram.allowed_chats {
+        let port = TeloxidePort::new(bot.clone(), rt.clone());
+        let (handle, join) =
+            spawn_room(board.clone(), *chat, config.perm.admin_player_policy, port);
+        info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
+        rooms.lock().expect("rooms").insert(*chat, handle);
+        threads.push(join);
+    }
+
+    let ctx = Ctx {
+        bot: bot.clone(),
+        rooms: Arc::clone(&rooms),
+        allowed: config.telegram.allowed_chats.clone(),
+        game_id_of: username.clone(),
+    };
+    poll_loop(bot, ctx).await?;
+
+    info!("正在关闭所有房间并还原玩家权限…");
+    for handle in rooms.lock().expect("rooms").values() {
+        handle.close();
+    }
+    for join in threads {
+        let _ = join.join();
+    }
+    info!("已退出");
+    Ok(())
+}
+
+struct Ctx {
+    bot: Bot,
+    rooms: Rooms,
+    allowed: Vec<i64>,
+    game_id_of: String,
+}
+
+async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
+    let mut offset: i32 = 0;
+    loop {
+        let updates: Vec<Update> = tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                info!("收到 Ctrl-C");
+                return Ok(());
+            }
+            updates = bot.get_updates().offset(offset).timeout(30).limit(100) => {
+                updates.context("getUpdates 失败")?
+            }
+        };
+        for update in updates {
+            offset = i32::try_from(update.id.0).unwrap_or(i32::MAX - 1) + 1;
+            if let Err(err) = handle_update(&ctx, update).await {
+                warn!(%err, "处理 update 失败");
+            }
+        }
+    }
+}
+
+async fn handle_update(ctx: &Ctx, update: Update) -> Result<()> {
+    match update.kind {
+        UpdateKind::Message(msg) => handle_message(ctx, msg).await,
+        UpdateKind::PollAnswer(answer) => {
+            let Some(voter) = answer.voter.user() else {
+                return Ok(());
+            };
+            let Ok(voter_id) = i64::try_from(voter.id.0) else {
+                return Ok(());
+            };
+            let choices: Vec<usize> = answer
+                .option_ids
+                .iter()
+                .map(|id| usize::from(*id))
+                .collect();
+            let mut accepted = false;
+            for handle in ctx.rooms.lock().expect("rooms").values() {
+                if handle.send(RoomCmd::PollAnswer {
+                    user: voter_id,
+                    choices: choices.clone(),
+                }) {
+                    accepted = true;
+                    break;
+                }
+            }
+            if !accepted {
+                warn!("收到无主的投票");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn handle_message(ctx: &Ctx, msg: teloxide_core::types::Message) -> Result<()> {
+    let chat = msg.chat.id;
+    let Some(user) = msg.from.as_ref() else {
+        return Ok(());
+    };
+    let Ok(user_id) = i64::try_from(user.id.0) else {
+        return Ok(());
+    };
+    let Some(text) = msg.text() else {
+        return Ok(());
+    };
+    if msg.chat.is_private() {
+        return handle_private(ctx, user_id, chat, text).await;
+    }
+    if !ctx.allowed.contains(&chat.0) {
+        return Ok(());
+    }
+    let is_admin = match ctx.bot.get_chat_member(chat, TgUserId(user.id.0)).await {
+        Ok(member) => member.kind.is_administrator() || member.kind.is_owner(),
+        Err(err) => {
+            warn!(%err, "getChatMember 失败，按非管理员处理");
+            false
+        }
+    };
+    if let Some(room) = ctx.rooms.lock().expect("rooms").get(&chat.0) {
+        let _ = room.send(RoomCmd::Text {
+            user: user_id,
+            is_admin,
+            text: text.to_string(),
+        });
+    }
+    Ok(())
+}
+
+async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Result<()> {
+    let Some(rest) = text.strip_prefix("/start") else {
+        return Ok(());
+    };
+    let Some(start) = parse_start(rest.trim()) else {
+        return Ok(());
+    };
+    let Ok(chat_id) = start.game_id.parse::<i64>() else {
+        bail!("入座链接的 game_id 不是群 id（当前实现：一个群一局，id 形如 -1001234567890）");
+    };
+    if !ctx.allowed.contains(&chat_id) {
+        ctx.bot
+            .send_message(chat, "这个群不在白名单里。")
+            .await
+            .context("回执失败")?;
+        return Ok(());
+    }
+    let sent = ctx
+        .rooms
+        .lock()
+        .expect("rooms")
+        .get(&chat_id)
+        .is_some_and(|room| {
+            room.send(RoomCmd::JoinLink {
+                user,
+                seat: start.seat,
+            })
+        });
+    if !sent {
+        ctx.bot
+            .send_message(chat, "这局游戏不存在或已结束。")
+            .await
+            .context("回执失败")?;
+    }
+    let _ = &ctx.game_id_of;
+    Ok(())
+}

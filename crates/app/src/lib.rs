@@ -1,6 +1,14 @@
 //! 装配层：配置、启动、调度、优雅关闭
 //!
-//! 骨架占位：按 `docs/PLAN.md` 里程碑顺序填充，当前尚无实现。
+//! 当前包含：配置加载与校验（`config`）、房间 actor（`room`）。启动与调度见 `main.rs`（M2 收尾）。
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+
+pub mod config;
+pub mod room;
+
+pub use config::{Config, ConfigError};
+pub use room::{Room, RoomCmd, RoomHandle, RoomReply, spawn_room};
+
+pub use werewolf_tg::AdminPlayerPolicy;

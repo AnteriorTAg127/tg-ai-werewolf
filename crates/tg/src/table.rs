@@ -176,6 +176,36 @@ impl<P: BotPort> Table<P> {
             .map(|(s, _)| *s)
     }
 
+    /// 直接向某用户发一条私聊（大厅播报、深链回执等）。
+    pub fn say_private(&mut self, user: UserId, text: &str) {
+        self.port.send_private(user, text);
+    }
+
+    /// 大厅入座（命令与深链共用的唯一入口）。
+    ///
+    /// # Errors
+    /// 已开局、重复入座、座位越界或被占、大厅满、引擎拒绝时返回人话原因。
+    pub fn join_as_player(&mut self, user: UserId, seat: Option<Seat>) -> Result<Seat, String> {
+        if self.state.phase() != Phase::Lobby {
+            return Err("本局已经开始，等下一局再来。".to_string());
+        }
+        if let Some(existing) = self.seat_of(user) {
+            return Err(format!("你已经在 {existing} 号座位上。"));
+        }
+        let seats = self.state.board().seats();
+        let seat = match seat {
+            Some(0) => return Err(format!("座位号需在 1..={seats}。")),
+            Some(s) if s > seats => return Err(format!("座位号需在 1..={seats}。")),
+            Some(s) if self.users.contains_key(&s) => return Err(format!("{s} 号已被占用。")),
+            Some(s) => s,
+            None => (1..=seats)
+                .find(|s| !self.users.contains_key(s))
+                .ok_or_else(|| format!("大厅已满（{seats} 人）。"))?,
+        };
+        self.seat(seat, user).map_err(|err| err.zh().to_string())?;
+        Ok(seat)
+    }
+
     /// 处理一条群命令；回复一律走私聊。
     ///
     /// 权限：`/start`、`/kick` 仅管理员；管理员能否入座由 [`AdminPlayerPolicy`] 决定。
@@ -232,37 +262,14 @@ impl<P: BotPort> Table<P> {
     }
 
     fn command_join(&mut self, user: UserId, is_admin: bool, seat: Option<Seat>) -> CommandOutcome {
-        if self.state.phase() != Phase::Lobby {
-            return CommandOutcome::Refused("本局已经开始，等下一局再来。".to_string());
-        }
-        if let Some(existing) = self.seat_of(user) {
-            return CommandOutcome::Refused(format!("你已经在 {existing} 号座位上。"));
-        }
         if is_admin && self.admin_policy == AdminPlayerPolicy::Reject {
             return CommandOutcome::Refused(
                 "管理员默认不参与游戏（admin_player_policy = reject）。".to_string(),
             );
         }
-        let seat = match seat {
-            Some(seat) => {
-                if seat > self.state.board().seats() || seat == 0 {
-                    return CommandOutcome::Refused(format!(
-                        "座位号需在 1..={}。",
-                        self.state.board().seats()
-                    ));
-                }
-                if self.users.contains_key(&seat) {
-                    return CommandOutcome::Refused(format!("{seat} 号已被占用。"));
-                }
-                seat
-            }
-            None => (1..=self.state.board().seats())
-                .find(|s| !self.users.contains_key(s))
-                .expect("大厅未满才有空位"),
-        };
-        match self.seat(seat, user) {
-            Ok(()) => CommandOutcome::Ok(format!("已入座 {seat} 号。")),
-            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        match self.join_as_player(user, seat) {
+            Ok(seat) => CommandOutcome::Ok(format!("已入座 {seat} 号。")),
+            Err(reason) => CommandOutcome::Refused(reason),
         }
     }
 
