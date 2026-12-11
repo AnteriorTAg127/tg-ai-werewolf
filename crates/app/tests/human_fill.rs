@@ -47,6 +47,7 @@ fn two_humans_plus_ai_fill_finish_and_humans_get_unmuted() {
             speech_sec: 0,
             last_words_sec: 0,
             board_ms: 0,
+            announce_sec: 0,
         },
     );
     room.attach(Arc::clone(&store));

@@ -88,6 +88,8 @@ pub struct Timings {
     pub last_words_sec: u64,
     /// 状态板最短刷新间隔（毫秒）；0 = 每次阶段变化/命令都刷新。
     pub board_ms: u64,
+    /// 倒计时播报点（秒）：剩余时间到点后群里播报一次「还剩 N 秒」；0 = 关闭。
+    pub announce_sec: u64,
 }
 
 impl Timings {
@@ -101,6 +103,7 @@ impl Timings {
             speech_sec: u64::from(config.speech.duration_sec),
             last_words_sec: u64::from(config.last_words.duration_sec),
             board_ms: config.bot.state_board_edit_interval_ms,
+            announce_sec: u64::from(config.vote.announce_countdown_at),
         }
     }
 
@@ -113,6 +116,7 @@ impl Timings {
             speech_sec: sec,
             last_words_sec: sec,
             board_ms: 0,
+            announce_sec: 0,
         }
     }
 }
@@ -154,6 +158,8 @@ pub struct Room<P: BotPort> {
     timings: Timings,
     /// 当前阶段的起点（阶段签名变化时重置）。
     started: Instant,
+    /// 本阶段是否已播报倒计时（阶段/发言人变化时复位）。
+    countdown_announced: bool,
     /// 阶段签名：阶段 + 天数，用来判断阶段是否变化。
     /// (阶段, 天数, 当前发言者)；任何一项变化都视为新窗口，重置计时。
     stamp: (Phase, u32, Option<Seat>),
@@ -197,6 +203,7 @@ impl<P: BotPort> Room<P> {
             events_persisted: 0,
             timings,
             started: Instant::now(),
+            countdown_announced: false,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             ai: None,
@@ -342,6 +349,7 @@ impl<P: BotPort> Room<P> {
             events_persisted: 0,
             timings,
             started: Instant::now(),
+            countdown_announced: false,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             ai: None,
@@ -462,6 +470,7 @@ impl<P: BotPort> Room<P> {
         if stamp != self.stamp {
             self.stamp = stamp;
             self.started = Instant::now();
+            self.countdown_announced = false;
         }
     }
 
@@ -491,6 +500,7 @@ impl<P: BotPort> Room<P> {
     ///
     /// 返回被推进的阶段名；不设超时的阶段返回 `None`。
     pub fn tick(&mut self) -> Option<RoomReply> {
+        self.announce_countdown();
         let phase = self.table.state().phase();
         let result = match phase {
             Phase::Night
@@ -519,6 +529,26 @@ impl<P: BotPort> Room<P> {
                 tracing::warn!(phase = phase.zh(), error = err.zh(), "计时器推进失败");
                 None
             }
+        }
+    }
+
+    /// 倒计时播报：剩余 ≤ `announce_sec` 时群里提醒一次（不改变任何时长）。
+    fn announce_countdown(&mut self) {
+        if self.timings.announce_sec == 0 || self.countdown_announced {
+            return;
+        }
+        let Some(deadline) = self.deadline() else {
+            return;
+        };
+        let now = Instant::now();
+        if deadline <= now {
+            return;
+        }
+        let remaining = deadline - now;
+        if remaining <= Duration::from_secs(self.timings.announce_sec) {
+            self.countdown_announced = true;
+            let secs = remaining.as_secs().max(1);
+            self.table.say(&format!("⏳ 还剩 {secs} 秒"));
         }
     }
 
@@ -856,6 +886,42 @@ mod tests {
                 .expect("lock")
                 .push(Call::StopPoll(poll_id));
         }
+    }
+
+    #[test]
+    fn countdown_announced_once_per_phase() {
+        let bot = RecordingBot::default();
+        let timings = Timings {
+            night_sec: 1,
+            voting_sec: 0,
+            speech_sec: 0,
+            last_words_sec: 0,
+            board_ms: 0,
+            announce_sec: 30,
+        };
+        let mut room = Room::with_timings(
+            werewolf_core::by_id("nine").expect("nine"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            timings,
+        );
+        for seat in 1..=9 {
+            room.table_mut()
+                .seat(seat, 1000 + i64::from(seat))
+                .expect("入座");
+        }
+        room.table_mut().start(7).expect("开局");
+        let count = |bot: &RecordingBot| {
+            bot.calls()
+                .iter()
+                .filter(|c| matches!(c, Call::Text(_, t) if t.contains("还剩")))
+                .count()
+        };
+        room.tick();
+        assert_eq!(count(&bot), 1, "剩余 1 秒应播报一次");
+        room.tick();
+        assert_eq!(count(&bot), 1, "同一阶段不重复播报");
     }
 
     #[test]

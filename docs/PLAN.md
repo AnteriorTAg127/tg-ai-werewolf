@@ -557,6 +557,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.30** | 2026-12-12 | 接通 `vote.announce_countdown_at`：发言/投票/夜间等计时阶段剩余到点后**群里播报一次**「⏳ 还剩 N 秒」（每阶段一次，不改变时长）；`Timings.announce_sec` + room 单测 |
 | **v0.29** | 2026-12-12 | **配置一致性审计**：60 个键全部存在于 `config.rs`；修复 `vote.allow_abstain`（false 时 `/vote` 空参被拒）与 `llm.timeout_sec`（此前硬编码 60s）接线；§9 附「已解析未接线字段」清单，防止文档幻觉 |
 | **v0.28** | 2026-12-12 | **`speech.enforce_delete` 真正接线上**：此前表里写死撤回，配置项是死字段；现在 `Table::set_enforce_delete` + `RoomSetup.enforce_delete` 透传，false 时非发言/超限只私聊提醒不删消息；e2e 用例覆盖 |
 | **v0.27** | 2026-12-12 | 新增 **`docs/CHEATSHEET.md`**（板子/报名/发言/夜间/投票/警长/死亡结算/管理员/配置/故障排查速查）；README 索引与 SMOKE 互链 |

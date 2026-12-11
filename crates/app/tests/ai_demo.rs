@@ -51,6 +51,7 @@ fn all_ai_game_finishes_and_persists_traces() {
             speech_sec: 0,
             last_words_sec: 0,
             board_ms: 0,
+            announce_sec: 0,
         },
     );
     room.attach(Arc::clone(&store));
@@ -123,6 +124,7 @@ fn demo_mode_starts_all_ai_game() {
             speech_sec: 0,
             last_words_sec: 0,
             board_ms: 0,
+            announce_sec: 0,
         },
     );
     room.enable_ai(AiSetup {
