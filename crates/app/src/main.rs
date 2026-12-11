@@ -85,7 +85,7 @@ async fn run() -> Result<()> {
         } else {
             config.storage.path.clone()
         };
-        let store = Store::open(Path::new(&db_path)).context("打开 SQLite 失败")?;
+        let store = open_store_with_hint(Path::new(&db_path))?;
         let _ = store.purge_finished(config.storage.retain_days);
         tracing::info!(
             board = %board.id,
@@ -231,7 +231,7 @@ async fn run() -> Result<()> {
     } else {
         config.storage.path.clone()
     };
-    let store = Arc::new(Store::open(std::path::Path::new(&db_path)).context("打开 SQLite 失败")?);
+    let store = Arc::new(open_store_with_hint(std::path::Path::new(&db_path))?);
     match store.purge_finished(config.storage.retain_days) {
         Ok(0) => {}
         Ok(n) => info!(removed = n, "已清理过期对局快照"),
@@ -426,6 +426,17 @@ async fn run() -> Result<()> {
     }
     info!("已退出");
     Ok(())
+}
+
+/// 打开快照库；失败时给出“移走库/从备份恢复”的一步操作提示。
+fn open_store_with_hint(path: &Path) -> Result<Store> {
+    Store::open(path).with_context(|| {
+        format!(
+            "打开 SQLite 失败。若库损坏：停进程后把 {} 移走（或从 backups/ 恢复最近备份）再重试；\
+             常见原因是磁盘满或未停进程就拷贝。",
+            path.display()
+        )
+    })
 }
 
 struct Ctx {

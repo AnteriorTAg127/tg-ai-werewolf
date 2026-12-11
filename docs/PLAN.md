@@ -567,6 +567,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.76** | 2026-12-12 | 库损坏可运维性：`--check`/启动打开快照库失败时给出“移走库或从 backups 恢复”的一步提示；实测坏库报 `database disk image is malformed` + 提示，退出码 1 |
 | **v0.75** | 2026-12-12 | `scripts/backup.sh` 安全细节：备份目录 `700`、备份文件 `600`（含身份映射）；本机实测热备份 44K 成功 |
 | **v0.74** | 2026-12-12 | 本机 config 漂移修复：board 六→九；时长 60/45/45→**120/120/120**（与审批默认一致）；`ai.host_narration/review` 恢复 true；`admin_player_policy` 暂保留 allow（群主单人可测，待你确认） |
 | **v0.73** | 2026-12-12 | `/healthz` 每局增加 `board` 字段（板子漂移可直接从探活看到） |
