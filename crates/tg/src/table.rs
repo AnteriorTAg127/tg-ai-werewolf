@@ -454,6 +454,15 @@ impl<P: BotPort> Table<P> {
                     CommandOutcome::Ok("已记录：本轮不行动。".to_string())
                 }
             }
+            Phase::LastWords | Phase::Dawn
+                if self.state.pending_hunter() == Some(seat) =>
+            {
+                // 猎人遗言/天亮窗口被开枪挂起：`/pass` 等价于放弃开枪。
+                match self.act(None, Action::HunterShoot { seat, target: None }) {
+                    Ok(_) => CommandOutcome::Ok("已放弃开枪。".to_string()),
+                    Err(err) => CommandOutcome::Refused(err.zh()),
+                }
+            }
             Phase::Speaking
             | Phase::PkSpeaking
             | Phase::LastWords
@@ -549,6 +558,9 @@ impl<P: BotPort> Table<P> {
         }
         match self.advance() {
             Ok(_) => CommandOutcome::Ok("已结束发言，交给下一位。".to_string()),
+            Err(GameError::PendingHunter(hunter)) => CommandOutcome::Refused(format!(
+                "{hunter} 号猎人还没开枪：先用 /shoot 座位（或 /shoot 放弃），再 /end。"
+            )),
             Err(err) => CommandOutcome::Refused(err.zh()),
         }
     }
