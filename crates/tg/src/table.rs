@@ -350,7 +350,7 @@ impl<P: BotPort> Table<P> {
             .port
             .create_poll(self.chat, plan.question(), &plan.labels());
         self.poll = Some(PollSession {
-            id: id.clone(),
+            id,
             plan: plan.clone(),
             votes: PollVotes::new(),
         });
@@ -376,7 +376,7 @@ impl<P: BotPort> Table<P> {
                 actual: self.state.phase(),
             });
         };
-        self.port.stop_poll(self.chat, &session.id);
+        self.port.stop_poll(self.chat, session.id);
         let votes = session.votes.to_votes(&self.users);
         for vote in votes {
             self.act(

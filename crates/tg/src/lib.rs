@@ -13,10 +13,12 @@ pub mod commands;
 pub mod deeplink;
 pub mod port;
 pub mod table;
+pub mod telegram;
 pub mod vote_poll;
 
 pub use commands::{AdminPlayerPolicy, Command, CommandOutcome};
 pub use deeplink::{StartCommand, join_link, parse_start};
 pub use port::{BotPort, ChatId, MessageId, PollId, UserId};
 pub use table::{HandleMessage, Table};
+pub use telegram::TeloxidePort;
 pub use vote_poll::{PollPlan, PollVotes};

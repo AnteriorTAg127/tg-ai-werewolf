@@ -10,6 +10,10 @@ authors.workspace = true
 
 [dependencies]
 werewolf-core = { path = "../core" }
+teloxide-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

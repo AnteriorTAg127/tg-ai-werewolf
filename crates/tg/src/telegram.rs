@@ -1,0 +1,137 @@
+//! teloxide 的真实 [`BotPort`] 实现：把同步的主持层调用桥接到 tokio 运行时。
+//!
+//! 线程模型（`docs/PLAN.md` M2/M6）：
+//!
+//! - tokio 运行时负责长轮询、HTTP 与定时器；
+//! - 每局游戏跑在**独立的阻塞线程**上（std::thread），持有 `Table<TeloxidePort>`；
+//! - 主持层是同步的，这里用 [`tokio::runtime::Handle::block_on`] 把一次调用同步化。
+//!
+//! # Panics
+//! 不要在 tokio 的 async 任务里直接调用本类型的方法：`block_on` 不能嵌套在 runtime 内。
+//! 本模块的用法始终是「async 任务把消息丢进 channel → 游戏线程阻塞处理」。
+
+use teloxide_core::Bot;
+use teloxide_core::payloads::SendPollSetters;
+use teloxide_core::prelude::Requester;
+use teloxide_core::types::{
+    ChatId as TgChatId, ChatPermissions, InputPollOption, MessageId as TgMessageId, PollType,
+    UserId as TgUserId,
+};
+use tokio::runtime::Handle;
+
+use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
+
+/// 基于 teloxide 的 BotPort 实现。
+pub struct TeloxidePort {
+    bot: Bot,
+    rt: Handle,
+}
+
+impl TeloxidePort {
+    /// 用已构造的 [`Bot`] 和运行时句柄创建端口。
+    #[must_use]
+    pub fn new(bot: Bot, rt: Handle) -> Self {
+        TeloxidePort { bot, rt }
+    }
+
+    /// 只允许发文字时使用的权限位（对应 `perm.unmute_scope = "text_only"`）。
+    fn text_only() -> ChatPermissions {
+        ChatPermissions::SEND_MESSAGES | ChatPermissions::ADD_WEB_PAGE_PREVIEWS
+    }
+}
+
+impl BotPort for TeloxidePort {
+    fn send_text(&mut self, chat: ChatId, text: &str) {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        if let Err(err) = self
+            .rt
+            .block_on(async move { bot.send_message(TgChatId(chat), text).await })
+        {
+            tracing::warn!(%err, chat, "发送群消息失败");
+        }
+    }
+
+    fn send_private(&mut self, user: UserId, text: &str) {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        if let Err(err) = self
+            .rt
+            .block_on(async move { bot.send_message(TgChatId(user), text).await })
+        {
+            tracing::warn!(%err, user, "发送私聊失败");
+        }
+    }
+
+    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) {
+        let Ok(user_id) = u64::try_from(user) else {
+            tracing::warn!(user, "用户 id 非法");
+            return;
+        };
+        let bot = self.bot.clone();
+        let permissions = if can_speak {
+            Self::text_only()
+        } else {
+            ChatPermissions::empty()
+        };
+        if let Err(err) = self.rt.block_on(async move {
+            bot.restrict_chat_member(TgChatId(chat), TgUserId(user_id), permissions)
+                .await
+        }) {
+            tracing::warn!(%err, chat, user, can_speak, "设置发言权限失败");
+        }
+    }
+
+    fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
+        let bot = self.bot.clone();
+        let Ok(message_id) = i32::try_from(message_id) else {
+            tracing::warn!(message_id, "message id 超出 i32");
+            return;
+        };
+        if let Err(err) = self.rt.block_on(async move {
+            bot.delete_message(TgChatId(chat), TgMessageId(message_id))
+                .await
+        }) {
+            tracing::warn!(%err, chat, message_id, "删除消息失败");
+        }
+    }
+
+    fn create_poll(&mut self, chat: ChatId, question: &str, options: &[String]) -> PollId {
+        let bot = self.bot.clone();
+        let question = question.to_string();
+        let options: Vec<InputPollOption> = options
+            .iter()
+            .map(|text| InputPollOption {
+                text: text.clone(),
+                formatting: None,
+            })
+            .collect();
+        let message = self.rt.block_on(async move {
+            bot.send_poll(TgChatId(chat), question, options)
+                .is_anonymous(false)
+                .type_(PollType::Regular)
+                .await
+        });
+        match message {
+            Ok(message) => PollId::from(message.id.0),
+            Err(err) => {
+                tracing::warn!(%err, chat, "发起投票失败");
+                0
+            }
+        }
+    }
+
+    fn stop_poll(&mut self, chat: ChatId, poll_id: PollId) {
+        let bot = self.bot.clone();
+        let Ok(message_id) = i32::try_from(poll_id) else {
+            tracing::warn!(poll_id, "poll id 超出 i32");
+            return;
+        };
+        if let Err(err) = self
+            .rt
+            .block_on(async move { bot.stop_poll(TgChatId(chat), TgMessageId(message_id)).await })
+        {
+            tracing::warn!(%err, chat, poll_id, "关闭投票失败");
+        }
+    }
+}

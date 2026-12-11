@@ -518,6 +518,7 @@ tg-ai-werewolf/
 | **v0.7** | 2026-12-11 | **M2 后半（同步层）**：`crates/tg/src/port.rs` 定义 `BotPort`（群文本/私聊/逐人限制/删消息）；`crates/tg/src/table.rs` 把 `GameState` 事件路由到群与私聊、按矩阵幂等调 `restrict_text`、按配额删消息并提醒（R15/R16）；`crates/tg/tests/e2e_table.rs` 5 例跑通 mock Bot API 9 人局。未完成（下一步）：深链入座、Poll/按钮投票、命令解析、teloxide `BotPort` 实现 |
 | **v0.8** | 2026-12-11 | **投票轮询 + 深链**：`crates/tg/src/vote_poll.rs`（`PollPlan` 候选=存活/PK 候选、`PollVotes` 处理改票/撤票/越界/多选、只统计在座）；`Table::open_poll / record_poll_answer / close_poll`（非投票阶段拒绝、关闭先灌票再 `Advance`）；`crates/tg/src/deeplink.rs`（`join_link` + `parse_start` 白名单校验）；`crates/tg/tests/e2e_table.rs` 增至 7 例（含「不能自投」「夜里不能开投票」） |
 | **v0.9** | 2026-12-11 | **命令层**：`crates/tg/src/commands.rs`（`/join /leave /start /vote /kick /status /help`，支持 `@bot` 后缀与中文别名、座位号 `1..=MAX_SEATS`）；`Table::run_command` 权限（开局/踢人仅管理员、`admin_player_policy=reject` 时管理员不入座、开局后不许离座、命令回复一律私聊）；`Board::seats()` 访问器；e2e 增 1 例覆盖权限矩阵 |
+| **v0.10** | 2026-12-11 | **teloxide 端口**：`crates/tg/src/telegram.rs` 实现 `BotPort`（`sendMessage`/`restrictChatMember`（文字-only 权限位）/`deleteMessage`/`sendPoll` 非匿名 Regular/`stopPoll`），用 `Handle::block_on` 把同步主持层桥到 tokio 运行时；`PollId` 改为 Poll 消息 id（Telegram 按 message id 关票）；`crates/tg` 增加 `teloxide-core`+`tokio`+`tracing` 依赖（`Cargo.lock` 已离线解析） |
 
 ---
 

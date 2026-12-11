@@ -2,7 +2,7 @@
 //! 未入座群友零打扰（`docs/PLAN.md` M2 / `docs/TESTVECTORS.md` §6）。
 
 use werewolf_core::{Action, Phase, Role, Seat, board::by_id};
-use werewolf_tg::{BotPort, ChatId, HandleMessage, MessageId, Table, UserId};
+use werewolf_tg::{BotPort, ChatId, HandleMessage, MessageId, PollId, Table, UserId};
 
 const CHAT: ChatId = -100_777;
 
@@ -13,7 +13,7 @@ enum Call {
     Restrict(UserId, bool),
     Delete(ChatId, MessageId),
     Poll(String),
-    StopPoll(String),
+    StopPoll(PollId),
 }
 
 #[derive(Default)]
@@ -41,10 +41,10 @@ impl BotPort for RecordingBot {
         _options: &[String],
     ) -> werewolf_tg::PollId {
         self.calls.push(Call::Poll(question.to_string()));
-        "poll-1".to_string()
+        1
     }
-    fn stop_poll(&mut self, _chat: ChatId, poll_id: &str) {
-        self.calls.push(Call::StopPoll(poll_id.to_string()));
+    fn stop_poll(&mut self, _chat: ChatId, poll_id: PollId) {
+        self.calls.push(Call::StopPoll(poll_id));
     }
 }
 
@@ -301,10 +301,7 @@ fn poll_vote_exiles_top_target_and_stops_poll() {
 
     table.close_poll().expect("结算");
     assert!(
-        table
-            .port()
-            .calls
-            .contains(&Call::StopPoll(poll_id.clone())),
+        table.port().calls.contains(&Call::StopPoll(poll_id)),
         "Poll 必须被关闭"
     );
     assert!(

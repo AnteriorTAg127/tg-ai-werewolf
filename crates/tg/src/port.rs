@@ -13,8 +13,8 @@ pub type UserId = i64;
 /// 一条群内消息的 id。
 pub type MessageId = i64;
 
-/// 一个投票（Poll）的 id。
-pub type PollId = String;
+/// 一个投票（Poll）的 id：**Poll 消息的 `message_id`**（Telegram 的 `stopPoll` 按消息 id 关闭）。
+pub type PollId = i64;
 
 /// 群聊端口。
 pub trait BotPort {
@@ -30,5 +30,5 @@ pub trait BotPort {
     /// 在群里发起非匿名单选举投票，返回 Poll id。
     fn create_poll(&mut self, chat: ChatId, question: &str, options: &[String]) -> PollId;
     /// 关闭投票。
-    fn stop_poll(&mut self, chat: ChatId, poll_id: &str);
+    fn stop_poll(&mut self, chat: ChatId, poll_id: PollId);
 }
