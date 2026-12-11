@@ -8,7 +8,10 @@
 
 [telegram]
 # A1 [BOOT] Bot token 所在环境变量名（不要在此写明文 token）
-bot_token_env = "TG_BOT_TOKEN"
+bot_token_env = "TG_BOT_TOKEN"  # 只写变量名，token 本身放环境变量
+# 自建 Bot API 反代 / 官方 Bot API Server 的“根”地址（程序自动补 /bot<token>/<method>，
+# 所以这里不要带 /bot 后缀）；留空用官方 api.telegram.org
+api_base = ""
 # A2 允许开局的群 ID 白名单；空数组 = 拒绝一切群（安全默认）
 allowed_chats = []
 # A60 [BOOT] 启动自检：要求已关闭 privacy mode，否则拒绝运行

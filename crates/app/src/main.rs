@@ -103,7 +103,23 @@ async fn run() -> Result<()> {
         );
     }
     let token = Config::resolve_secret(&config.telegram.bot_token_env)?;
-    let bot = Bot::new(token);
+    // 自定义 UA：部分 Bot API 反代会拒绝 reqwest 默认 UA（403 Invalid user agent）。
+    let client = teloxide_core::net::default_reqwest_settings()
+        .user_agent(concat!("tg-ai-werewolf/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("构造 HTTP 客户端失败")?;
+    let bot = Bot::with_client(token, client);
+    let bot = if config.telegram.api_base.is_empty() {
+        bot
+    } else {
+        let url: url::Url = config
+            .telegram
+            .api_base
+            .parse()
+            .with_context(|| format!("telegram.api_base 非法：{}", config.telegram.api_base))?;
+        info!(api_base = %config.telegram.api_base, "使用自定义 Bot API 基址");
+        bot.set_api_url(url)
+    };
     let me = bot
         .get_me()
         .await
@@ -246,8 +262,16 @@ async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
                 info!("收到 Ctrl-C");
                 return Ok(());
             }
-            updates = bot.get_updates().offset(offset).timeout(30).limit(100) => {
-                updates.context("getUpdates 失败")?
+            updates = bot.get_updates().offset(offset).timeout(10).limit(100) => {
+                match updates {
+                    Ok(list) => list,
+                    Err(err) => {
+                        // 网络抖动/代理断线不该让 Bot 退出；退避后继续拉。
+                        warn!(%err, "getUpdates 失败，退避重试");
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        continue;
+                    }
+                }
             }
         };
         for update in updates {

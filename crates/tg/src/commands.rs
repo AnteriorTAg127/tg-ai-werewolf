@@ -49,7 +49,7 @@ pub fn parse(text: &str) -> Option<Command> {
             .filter(|s| (1..=MAX_SEATS).contains(s))
     };
     match name.as_str() {
-        "werewolf" if args.eq_ignore_ascii_case("demo") => Some(Command::Demo),
+        "werewolf" => parse(&format!("/{args}")),
         "demo" | "演示" | "演示局" => Some(Command::Demo),
         "join" | "j" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
             None
@@ -149,6 +149,17 @@ mod tests {
         assert_eq!(parse("/doctor"), Some(Command::Doctor));
         assert_eq!(parse("/自检"), Some(Command::Doctor));
         assert_eq!(parse("/unlock-all"), Some(Command::UnlockAll));
+        // 带 @bot 后缀的两种写法都要能解析（群内多 Bot 共存的标准形式）。
+        assert_eq!(parse("/doctor@ai_werewolf_bot"), Some(Command::Doctor));
+        assert_eq!(
+            parse("/werewolf@ai_werewolf_bot doctor"),
+            Some(Command::Doctor)
+        );
+        assert_eq!(
+            parse("/werewolf@ai_werewolf_bot join 3"),
+            Some(Command::Join(Some(3)))
+        );
+        assert_eq!(parse("/werewolf 帮助"), Some(Command::Help));
         assert_eq!(parse("/werewolf demo"), Some(Command::Demo));
         assert_eq!(parse("/demo"), Some(Command::Demo));
         assert_eq!(parse("/演示局"), Some(Command::Demo));

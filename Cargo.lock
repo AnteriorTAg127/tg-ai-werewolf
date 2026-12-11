@@ -2101,6 +2101,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "url",
  "werewolf-ai",
  "werewolf-core",
  "werewolf-monitor",

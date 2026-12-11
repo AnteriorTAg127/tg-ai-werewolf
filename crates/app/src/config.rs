@@ -94,6 +94,9 @@ pub struct Telegram {
     pub allowed_chats: Vec<i64>,
     /// A60 启动自检：要求 privacy mode 已关闭。
     pub require_privacy_mode_off: bool,
+    /// Bot API 根地址（自建反代 / 官方 Bot API Server）；空 = `https://api.telegram.org`。
+    /// 程序会自动拼成 `{api_base}/bot<token>/<method>`，因此这里**不要**带 `/bot`。
+    pub api_base: String,
 }
 
 /// `[net]`
@@ -427,6 +430,7 @@ impl Default for Config {
                 bot_token_env: "TG_BOT_TOKEN".into(),
                 allowed_chats: Vec::new(),
                 require_privacy_mode_off: true,
+                api_base: String::new(),
             },
             net: Net {
                 proxy_url: String::new(),
@@ -690,5 +694,17 @@ mod tests {
         config.vote.duration_sec = 120;
         config.game.board = "unknown".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn api_base_defaults_empty_and_parses() {
+        let base = Config::from_toml(EXAMPLE).unwrap();
+        assert!(base.telegram.api_base.is_empty());
+        let custom = EXAMPLE.replace(
+            "api_base = \"\"",
+            "api_base = \"https://tg.example.skin/bot\"",
+        );
+        let cfg = Config::from_toml(&custom).unwrap();
+        assert_eq!(cfg.telegram.api_base, "https://tg.example.skin/bot");
     }
 }
