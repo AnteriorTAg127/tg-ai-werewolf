@@ -69,6 +69,10 @@ async fn run() -> Result<()> {
                     path = next;
                 }
             }
+            "--version" | "-V" => {
+                println!("tg-ai-werewolf {}（MIT）", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             other => path = other.to_string(),
         }
     }
