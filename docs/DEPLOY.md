@@ -89,9 +89,9 @@ WantedBy=multi-user.target
 | 方式 | 适用 | 说明 |
 |---|---|---|
 | **长轮询**（默认推荐） | 内网/家宽/无公网 IP | 无需暴露端口，`getUpdates` 拉取；**监看面板仍可只监听 127.0.0.1** |
-| **Webhook** | 有域名与 TLS | `webhooks::axum_to_router()` 返回 `axum::Router`，与面板 Router `.merge()` 同进程同端口；设 `secret_token` 校验 `X-Telegram-Bot-Api-Secret-Token` |
+| **Webhook**（规划中，当前版本仅长轮询） | 有域名与 TLS | 设计为 `webhooks::axum_to_router()` 返回 `axum::Router` 与面板 `.merge()`；`[net].mode` 已解析但**尚未接线**（见 PLAN §9.1） |
 
-Webhook 反向代理样例：
+Webhook 反向代理样例（**规划中，当前版本无 webhook 端点，照抄不会生效**；用长轮询时只需给面板做反向代理/内网访问）：
 
 ```nginx
 location /tg/webhook {
