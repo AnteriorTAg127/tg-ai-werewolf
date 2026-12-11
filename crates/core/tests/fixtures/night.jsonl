@@ -1,0 +1,14 @@
+{"id":"N1","kind":"night","input":{"knife":3,"guard":null,"saved":false,"poison":null},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N2","kind":"night","input":{"knife":3,"guard":null,"saved":true,"poison":null},"expect":{"deaths":[]}}
+{"id":"N3","kind":"night","input":{"knife":3,"guard":3,"saved":false,"poison":null},"expect":{"deaths":[]}}
+{"id":"N4","kind":"night","input":{"knife":3,"guard":3,"saved":true,"poison":null},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N5","kind":"night","input":{"knife":3,"guard":5,"saved":false,"poison":null},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N6","kind":"night","input":{"knife":3,"guard":null,"saved":false,"poison":3},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N7","kind":"night","input":{"knife":3,"guard":null,"saved":false,"poison":4},"expect":{"deaths":[{"seat":3,"cause":"knife"},{"seat":4,"cause":"poison"}]}}
+{"id":"N8","kind":"night","input":{"knife":null,"guard":null,"saved":false,"poison":4},"expect":{"deaths":[{"seat":4,"cause":"poison"}]}}
+{"id":"N9","kind":"night","input":{"knife":null,"guard":null,"saved":false,"poison":null},"expect":{"deaths":[]}}
+{"id":"N10","kind":"night","input":{"knife":3,"guard":3,"saved":true,"poison":3},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N11","kind":"night","input":{"knife":3,"guard":3,"saved":true,"poison":4},"expect":{"deaths":[{"seat":3,"cause":"knife"},{"seat":4,"cause":"poison"}]}}
+{"id":"N12","kind":"night","input":{"knife":3,"guard":5,"saved":true,"poison":null},"expect":{"deaths":[]}}
+{"id":"N13","kind":"night","input":{"knife":3,"guard":null,"saved":false,"poison":null},"expect":{"deaths":[{"seat":3,"cause":"knife"}]}}
+{"id":"N4b","kind":"night_alive_rule","input":{"knife":3,"guard":3,"saved":true,"poison":null},"expect":{"deaths":[]}}

@@ -1,0 +1,7 @@
+{"id":"F1","kind":"win","input":{"alive":["wolf","villager","villager"],"win":"side"},"expect":{"winner":"wolf"}}
+{"id":"F2","kind":"win","input":{"alive":["wolf","seer","witch","hunter"],"win":"side"},"expect":{"winner":"wolf"}}
+{"id":"F3","kind":"win","input":{"alive":["seer"],"win":"side"},"expect":{"winner":"good"}}
+{"id":"F4","kind":"win","input":{"alive":["wolf","wolf"],"win":"city"},"expect":{"winner":"wolf"}}
+{"id":"F5","kind":"win","input":{"alive":["wolf","villager","seer"],"win":"side"},"expect":{"winner":null}}
+{"id":"F6","kind":"win","input":{"alive":["wolf","seer"],"win":"city"},"expect":{"winner":null}}
+{"id":"F7","kind":"win","input":{"alive":["villager","seer"],"win":"side"},"expect":{"winner":"good"}}

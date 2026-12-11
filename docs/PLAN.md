@@ -513,7 +513,7 @@ tg-ai-werewolf/
 | v0.2-draft | 2026-12-11 | 增补 §4.1 夜间结算算法与不变量 I1–I4、§7.3 全流程调用预算表；交付 `NOTICE`/`LICENSES/`/`LICENSE`/`docs/RULES.md`/`docs/UPSTREAM.md`/`docs/config.example.toml`/`docs/TESTVECTORS.md`/`README.md`；§9 键名与 TOML 样例对齐（60/60，A1–A60 无缺号）；审批项新增 B9（规则裁定）、B10（刀毒同人死因） |
 | v0.3-draft | 2026-12-11 | 依赖与运行时可行性**实测**（§20：teloxide 0.17.0 + axum 0.8.9 单版本共存、webhook Router 与面板 `.merge()` 编译通过、sqlite WAL 事件日志 PROBE_OK）；§11 依赖固定为实测版本并补 `url 2.5.9`；§8.2 增加 `/werewolf doctor`、`unlock-all`、`replay`；交付 `docs/DEPLOY.md` |
 | v0.3-draft → **v0.4** | 2026-12-11 | B9 规则裁定、B10 刀毒死因获批准并写入 §18 审批记录；RULES 升 v0.2；本次按授权仅推送文档 |
-| **v0.5** | 2026-12-11 | 里程碑开工：**M0** workspace 骨架（6 个 crate、rust-toolchain 1.100.0、CI：fmt/clippy/test/doc/许可证自检）+ **M1** 引擎核心落地（`board`/`role`/`settle`/`vote`/`wolf`/`win`/`phase`/`rng`，纯 `#![forbid(unsafe_code)]`，无 I/O）；`docs/TESTVECTORS.md` §1–§5 共 40 条用例转成 `crates/core/tests/vectors.rs` 并全绿；`cargo clippy -D warnings` 与 `cargo fmt --check` 通过 |
+| **v0.5** | 2026-12-11 | 里程碑开工：**M0** workspace 骨架（6 个 crate、rust-toolchain 1.100.0、CI：fmt/clippy/test/doc/许可证自检）+ **M1** 引擎核心落地（`board`/`role`/`settle`/`vote`/`wolf`/`win`/`phase`/`rng`，纯 `#![forbid(unsafe_code)]`，无 I/O）；`docs/TESTVECTORS.md` §1–§5 共 40 条用例转成 `crates/core/tests/vectors.rs` 并全绿；`cargo clippy -D warnings` 与 `cargo fmt --check` 通过；追加 `view`（`Perspective` 字段私有，2 条 `compile_fail` 用例守住「伪造视角/读私密字段」）与 6 个 JSONL 夹具（55 条，格式见 TESTVECTORS §8） |
 
 ---
 

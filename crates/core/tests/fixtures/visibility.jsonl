@@ -1,0 +1,7 @@
+{"id":"P1","kind":"visibility","input":{"visibility":"public","perspective":null},"expect":{"visible":true}}
+{"id":"P2","kind":"visibility","input":{"visibility":{"seat":3},"perspective":{"seat":3,"role":"seer"}},"expect":{"visible":true}}
+{"id":"P3","kind":"visibility","input":{"visibility":{"seat":3},"perspective":{"seat":4,"role":"seer"}},"expect":{"visible":false}}
+{"id":"P4","kind":"visibility","input":{"visibility":"wolves","perspective":{"seat":5,"role":"wolf"}},"expect":{"visible":true}}
+{"id":"P5","kind":"visibility","input":{"visibility":"wolves","perspective":{"seat":1,"role":"seer"}},"expect":{"visible":false}}
+{"id":"P6","kind":"visibility","input":{"visibility":"judge","perspective":{"seat":1,"role":"wolf"}},"expect":{"visible":false}}
+{"id":"P7","kind":"visibility","input":{"visibility":"judge","perspective":"judge"},"expect":{"visible":true}}

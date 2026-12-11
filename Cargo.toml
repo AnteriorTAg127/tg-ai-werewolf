@@ -57,4 +57,4 @@ panic = "abort"
 
 [workspace.lints.cargo]
 # 依赖表按 docs/PLAN.md §11 预先声明，里程碑按序启用；未用到之前不报告警
-unused_workspace_dependency = "allow"
+unused_workspace_dependencies = "allow"

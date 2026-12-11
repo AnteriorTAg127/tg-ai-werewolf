@@ -121,3 +121,38 @@
 | P1 | 在 Speaking 阶段 `kill -9`，重启 | 重放事件得到同一阶段；重新应用发言权矩阵；当前发言者计时重置为其 `duration_sec` |
 | P2 | 进程重启后群里权限与内存不一致（有人手动解禁了玩家） | 启动自检发现偏差 → 按矩阵重放纠正，写审计日志 |
 | P3 | 同一 `game_id` 重复启动 | 幂等：只接管，不新建 |
+
+---
+
+## 8. JSONL 回放夹具（`crates/core/tests/fixtures/*.jsonl`）
+
+`§1–§5` 的同一批规则点还有一份**数据驱动**副本：每行一个 JSON 用例，测试用
+`crates/core/tests/replay.rs` 读取并断言。好处是新增用例只改 JSON、不碰 Rust 代码，
+且引擎输出与人写的期望值逐字段比对（`serde_json::Value` 相等）。
+
+格式约定：
+
+- 每行一个对象，空行与 `//` 开头的行忽略；必须有 `id`（与本文 §1–§5 的编号一致，`N4b` 这类后缀表示变体）。
+- `kind` 决定走哪条断言通道：`night` / `night_alive_rule` / `vote` / `classify` / `wolf` / `board` / `win` / `visibility`。
+- 座位号直接写整数；`null` 表示「无目标 / 弃票 / 空刀」。票型写成 `[[投票人, 目标|null], ...]`。
+- 期望值：
+  - night：`{"deaths":[{"seat":3,"cause":"knife"}]}`（顺序即结算顺序，刀在前）
+  - vote：`{"outcome":"exiled|pk|no_exile", "seat":2}` 或 `"seats":[2,3]`；带 `input.pk_rounds_left` 时先按 PK 轮次兜底
+  - wolf：`{"target":5,"tie_broken":false}`、`{"target":null}`（空刀）或 `{"target_any":[5,6]}`（随机策略只校验集合）
+  - board：`{"ok":true}` 或 `{"ok":false,"error":"size|wolves|duplicate_god|no_gods|no_villagers"}`
+  - win：`{"winner":"wolf"|"good"|null}`
+  - visibility：`{"visible":true|false}`
+
+夹具清单（6 个文件 / 55 条）：
+
+| 文件 | 条数 | 覆盖 |
+|---|---|---|
+| `night.jsonl` | 14 | N1–N13 + N4b（同守同救配置为 `alive`） |
+| `vote.jsonl` | 10 | V1–V10（V10 走 `classify`：已出局者投票被拒） |
+| `wolf.jsonl` | 5 | W1–W4 + W2r（random 策略的集合断言） |
+| `board.jsonl` | 12 | B1–B12 |
+| `win.jsonl` | 7 | F1–F7 的 `check_win` 部分（F6 的天数平局属状态机，随 M2 落地） |
+| `visibility.jsonl` | 7 | `Perspective::can_see` 的私密信息矩阵 |
+
+> 整局级回放（`fixtures/*.jsonl` 的事件流 → 终局快照，`PLAN.md` §15.2）在状态机
+> （`GameState`）落地后追加，届时沿用同一格式，`kind` 增加 `event`。

@@ -1,0 +1,10 @@
+{"id":"V1","kind":"vote","input":{"votes":[[1,2],[2,3],[3,2]],"sheriff":null,"weight":1500},"expect":{"outcome":"exiled","seat":2}}
+{"id":"V2","kind":"vote","input":{"votes":[[1,2],[2,3],[3,2]],"sheriff":2,"weight":1500},"expect":{"outcome":"exiled","seat":2}}
+{"id":"V3","kind":"vote","input":{"votes":[[1,2],[2,3],[3,3]],"sheriff":2,"weight":1500},"expect":{"outcome":"exiled","seat":3}}
+{"id":"V4","kind":"vote","input":{"votes":[[1,2],[2,3],[3,null]],"sheriff":null,"weight":1500},"expect":{"outcome":"pk","seats":[2,3]}}
+{"id":"V5","kind":"vote","input":{"votes":[[1,null],[2,null],[3,null]],"sheriff":null,"weight":1500},"expect":{"outcome":"no_exile"}}
+{"id":"V6","kind":"vote","input":{"votes":[[1,2],[2,2],[3,3],[4,3]],"sheriff":1,"weight":1500},"expect":{"outcome":"exiled","seat":2}}
+{"id":"V7","kind":"vote","input":{"votes":[[1,2],[2,3],[3,2],[4,3]],"sheriff":null,"weight":1500},"expect":{"outcome":"pk","seats":[2,3]}}
+{"id":"V8","kind":"vote","input":{"votes":[[1,2],[2,3]],"sheriff":null,"weight":1500,"pk_rounds_left":0},"expect":{"outcome":"no_exile"}}
+{"id":"V9","kind":"vote","input":{"votes":[[1,2],[2,3],[3,2]],"sheriff":null,"weight":1500},"expect":{"outcome":"exiled","seat":2}}
+{"id":"V10","kind":"classify","input":{"votes":[[1,2]],"voters":[2,3],"targets":[2,3]},"expect":{"accepted":0,"rejected":1},"note":"已出局的 1 投票属非法票"}

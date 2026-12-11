@@ -1,0 +1,12 @@
+{"id":"B1","kind":"board","input":{"roles":["wolf","wolf","villager","villager","seer","witch"],"win":"city"},"expect":{"ok":true}}
+{"id":"B2","kind":"board","input":{"roles":["wolf","wolf","wolf","villager","villager","villager","seer","witch","hunter"],"win":"side"},"expect":{"ok":true}}
+{"id":"B3","kind":"board","input":{"roles":["wolf","wolf","wolf","wolf","villager","villager","villager","villager","seer","witch","hunter","idiot"],"win":"side"},"expect":{"ok":true}}
+{"id":"B4","kind":"board","input":{"roles":["wolf","wolf","wolf","wolf","villager","villager","villager","villager","seer","witch","hunter","guard"],"win":"side"},"expect":{"ok":true}}
+{"id":"B5","kind":"board","input":{"roles":["wolf","villager","seer","witch"],"win":"side"},"expect":{"ok":false,"error":"size"}}
+{"id":"B6","kind":"board","input":{"roles":["wolf","wolf","wolf","wolf","wolf","villager","villager","villager","villager","villager","seer","witch","hunter"],"win":"side"},"expect":{"ok":false,"error":"size"}}
+{"id":"B7","kind":"board","input":{"roles":["wolf","wolf","wolf","wolf","wolf"],"win":"side"},"expect":{"ok":false,"error":"wolves"}}
+{"id":"B8","kind":"board","input":{"roles":["wolf","wolf","villager","villager","seer","seer","hunter"],"win":"side"},"expect":{"ok":false,"error":"duplicate_god"}}
+{"id":"B9","kind":"board","input":{"roles":["wolf","wolf","wolf","wolf","wolf","villager","villager","villager"],"win":"side"},"expect":{"ok":false,"error":"no_gods"}}
+{"id":"B10","kind":"board","input":{"roles":["wolf","wolf","wolf","seer","witch","hunter"],"win":"side"},"expect":{"ok":false,"error":"no_villagers"}}
+{"id":"B11","kind":"board","input":{"roles":["wolf","wolf","wolf","villager","villager","villager","seer","witch","hunter"],"win":"city"},"expect":{"ok":true}}
+{"id":"B12","kind":"board","input":{"roles":["wolf","villager","villager","seer","witch"],"win":"side"},"expect":{"ok":true}}

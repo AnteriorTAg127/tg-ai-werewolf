@@ -1,0 +1,5 @@
+{"id":"W1","kind":"wolf","input":{"votes":[[1,5],[2,5]],"tie":"earliest","seed":3735928559,"day":1},"expect":{"target":5,"tie_broken":false}}
+{"id":"W2e","kind":"wolf","input":{"votes":[[1,5],[2,6]],"tie":"earliest","seed":1959362573,"day":1},"expect":{"target":5,"tie_broken":true}}
+{"id":"W2r","kind":"wolf","input":{"votes":[[1,5],[2,6]],"tie":"random","seed":1959362573,"day":1},"expect":{"target_any":[5,6],"tie_broken":true}}
+{"id":"W3","kind":"wolf","input":{"votes":[[1,5],[2,5],[3,6]],"tie":"earliest","seed":1,"day":2},"expect":{"target":5,"tie_broken":false}}
+{"id":"W4","kind":"wolf","input":{"votes":[],"tie":"random","seed":7,"day":1},"expect":{"target":null}}
