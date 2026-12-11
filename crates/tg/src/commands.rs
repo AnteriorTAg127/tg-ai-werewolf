@@ -187,6 +187,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn help_lists_every_parsed_command() {
+        // 帮助里必须能看到每个可解析命令的规范写法，防止命令注册漂移。
+        for token in [
+            "/join",
+            "/leave",
+            "/start",
+            "/vote",
+            "/end",
+            "/kill",
+            "/check",
+            "/save",
+            "/poison",
+            "/guard",
+            "/shoot",
+            "/pass",
+            "/my",
+            "/kick",
+            "/status",
+            "/sheriff",
+            "/badge",
+            "/unlock-all",
+            "/doctor",
+            "/help",
+        ] {
+            assert!(
+                help_text().contains(token),
+                "help 缺少命令 {token}：{}",
+                help_text()
+            );
+        }
+        for sample in [
+            "/join 3",
+            "/my",
+            "/status",
+            "/sheriff",
+            "/badge 2",
+            "/unlock-all",
+            "/doctor",
+            "/help",
+        ] {
+            assert!(parse(sample).is_some(), "无法解析 {sample}");
+        }
+    }
+
+    #[test]
     fn parses_commands_with_and_without_args() {
         assert_eq!(parse("/join"), Some(Command::Join(None)));
         assert_eq!(parse("/join 3"), Some(Command::Join(Some(3))));

@@ -130,6 +130,34 @@ async fn run() -> Result<()> {
         .context("getMe 失败（token 无效或网络不通）")?;
     let username = me.username.clone().unwrap_or_default();
     info!(username = %username, "Bot 已上线");
+    if config.telegram.require_privacy_mode_off && !me.can_read_all_group_messages {
+        anyhow::bail!(
+            "privacy mode 未关闭：Bot 只能收到命令，收不到普通发言。             去 @BotFather → Bot Settings → Group Privacy → Turn off，然后重启。             （确需命令模式可把 telegram.require_privacy_mode_off 设为 false）"
+        );
+    }
+    // 逐个白名单群确认：Bot 在群里、且是管理员（否则禁言/删消息全部失败）。
+    for chat in &config.telegram.allowed_chats {
+        let id = teloxide_core::types::ChatId(*chat);
+        match bot.get_chat(id).await {
+            Ok(_) => {}
+            Err(err) => warn!(chat, error = %err, "白名单群不可访问（Bot 未入群或被踢）"),
+        }
+        match bot.get_chat_member(id, me.id).await {
+            Ok(member) => {
+                let is_admin = matches!(
+                    member.kind,
+                    teloxide_core::types::ChatMemberKind::Administrator(_)
+                        | teloxide_core::types::ChatMemberKind::Owner(_)
+                );
+                if is_admin {
+                    info!(chat, "Bot 在本群是管理员");
+                } else {
+                    warn!(chat, "Bot 不是本群管理员：禁言/删消息/置顶都会失败");
+                }
+            }
+            Err(err) => warn!(chat, error = %err, "getChatMember 失败"),
+        }
+    }
 
     let rt = tokio::runtime::Handle::current();
     let board = config.board()?;
