@@ -73,6 +73,7 @@ fn run_groups(group_count: usize, budget: Duration) {
                 night_rules: werewolf_core::NightRules::default(),
                 pk_tie: werewolf_core::PkTie::default(),
                 max_messages: 3,
+                side_rules: werewolf_core::SideRules::default(),
                 ai: None,
                 sheriff: None,
             },

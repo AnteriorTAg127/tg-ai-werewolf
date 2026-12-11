@@ -118,6 +118,8 @@ pub struct TableRestore {
     pub users: BTreeMap<Seat, UserId>,
     /// 每轮发言条数上限。
     pub max_messages: u8,
+    /// 女巫/猎人细则。
+    pub side_rules: werewolf_core::SideRules,
 }
 
 impl<P: BotPort> Table<P> {
@@ -148,13 +150,14 @@ impl<P: BotPort> Table<P> {
     /// 该解禁的解。`poll` 不恢复——正在进行的投票由计时器重新开。
     #[must_use]
     pub fn restore(restore: TableRestore, actions: &[werewolf_core::Action], port: P) -> Self {
-        let state = GameState::replay_with(
+        let mut state = GameState::replay_with(
             restore.board,
             restore.max_days,
             restore.night_rules,
             restore.pk_tie,
             actions,
         );
+        state.set_side_rules(restore.side_rules);
         let voice = VoiceEngine::new(restore.users.keys().copied().collect())
             .with_max_messages(restore.max_messages);
         let users = restore.users;
@@ -349,6 +352,11 @@ impl<P: BotPort> Table<P> {
     /// PK 再平票处理（`vote.pk_tie_result`）。
     pub fn set_pk_tie(&mut self, pk_tie: werewolf_core::PkTie) {
         self.state.set_pk_tie(pk_tie);
+    }
+
+    /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
+    pub fn set_side_rules(&mut self, rules: werewolf_core::SideRules) {
+        self.state.set_side_rules(rules);
     }
 
     /// 每轮发言条数上限（`speech.max_messages_per_turn`）。

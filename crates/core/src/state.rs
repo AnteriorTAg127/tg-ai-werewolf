@@ -273,6 +273,30 @@ fn random_index(len: usize) -> usize {
     SplitMix64::new(nanos).pick_index(len)
 }
 
+/// 女巫/猎人细则（`witch.*` / `hunter.*`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SideRules {
+    /// 首夜可自救（`witch.self_save_first_night`）。
+    pub self_save_first_night: bool,
+    /// 任意夜可自救（`witch.self_save_any`）。
+    pub self_save_any: bool,
+    /// 同夜双药（`witch.both_potions_same_night`）。
+    pub both_potions_same_night: bool,
+    /// 猎人被毒可开枪（`hunter.can_shoot_when_poisoned`）。
+    pub hunter_poison_shoot: bool,
+}
+
+impl Default for SideRules {
+    fn default() -> Self {
+        Self {
+            self_save_first_night: true,
+            self_save_any: false,
+            both_potions_same_night: false,
+            hunter_poison_shoot: false,
+        }
+    }
+}
+
 /// 一局狼人杀的全部状态。
 #[derive(Clone, Debug)]
 pub struct GameState {
@@ -315,6 +339,14 @@ pub struct GameState {
     night_rules: NightRules,
     /// PK 再平票处理（`vote.pk_tie_result`）。
     pk_tie: PkTie,
+    /// 解药首夜可自救（`witch.self_save_first_night`）。
+    self_save_first_night: bool,
+    /// 解药任意夜可自救（`witch.self_save_any`）。
+    self_save_any: bool,
+    /// 同夜可用双药（`witch.both_potions_same_night`）。
+    both_potions_same_night: bool,
+    /// 猎人被毒可开枪（`hunter.can_shoot_when_poisoned`）。
+    hunter_poison_shoot: bool,
     result: Option<GameResult>,
     started: bool,
     seq: u64,
@@ -355,6 +387,10 @@ impl GameState {
             sheriff_candidates: Vec::new(),
             night_rules: NightRules::default(),
             pk_tie: PkTie::default(),
+            self_save_first_night: true,
+            self_save_any: false,
+            both_potions_same_night: false,
+            hunter_poison_shoot: false,
             pending_badge: None,
             badge_resume: None,
             result: None,
@@ -411,6 +447,42 @@ impl GameState {
     /// 设置 PK 再平票处理。
     pub fn set_pk_tie(&mut self, pk_tie: PkTie) {
         self.pk_tie = pk_tie;
+    }
+
+    /// 设置女巫/猎人细则（`witch.*` / `hunter.*` 配置）。
+    pub fn set_side_rules(&mut self, rules: SideRules) {
+        self.self_save_first_night = rules.self_save_first_night;
+        self.self_save_any = rules.self_save_any;
+        self.both_potions_same_night = rules.both_potions_same_night;
+        self.hunter_poison_shoot = rules.hunter_poison_shoot;
+    }
+
+    /// 当前夜间结算规则。
+    #[must_use]
+    pub fn night_rules(&self) -> NightRules {
+        self.night_rules
+    }
+
+    /// 当前 PK 再平票规则。
+    #[must_use]
+    pub fn pk_tie(&self) -> PkTie {
+        self.pk_tie
+    }
+
+    /// 当前女巫/猎人细则。
+    #[must_use]
+    pub fn side_rules(&self) -> SideRules {
+        SideRules {
+            self_save_first_night: self.self_save_first_night,
+            self_save_any: self.self_save_any,
+            both_potions_same_night: self.both_potions_same_night,
+            hunter_poison_shoot: self.hunter_poison_shoot,
+        }
+    }
+
+    /// 女巫是否可自救（按配置与天数）。
+    fn can_self_save(&self) -> bool {
+        self.self_save_any || (self.self_save_first_night && self.day == 1)
     }
 
     /// 天数上限（用于快照恢复）。
@@ -800,11 +872,11 @@ impl GameState {
         if self.night.saved {
             return Err(GameError::WitchLimit);
         }
-        if self.night.poison.is_some() {
+        if self.night.poison.is_some() && !self.both_potions_same_night {
             return Err(GameError::WitchLimit);
         }
-        // 解药默认仅首夜可自救（`witch.allow_self_save`）。
-        if self.night.knife == Some(seat) && self.day > 1 {
+        // 自救规则：`witch.self_save_first_night`（默认首夜）/ `witch.self_save_any`。
+        if self.night.knife == Some(seat) && !self.can_self_save() {
             return Err(GameError::WitchLimit);
         }
         self.night.saved = true;
@@ -816,7 +888,7 @@ impl GameState {
             return Err(self.fail(Phase::Night));
         }
         self.check_night_seat(seat, Role::Witch)?;
-        if self.poison_used || self.night.saved {
+        if self.poison_used || (self.night.saved && !self.both_potions_same_night) {
             return Err(GameError::WitchLimit);
         }
         let t = self
@@ -987,7 +1059,9 @@ impl GameState {
             );
         }
         for d in &deaths {
-            if d.cause == DeathCause::Knife && self.role_of(d.seat) == Some(Role::Hunter) {
+            let shot_by_knife = d.cause == DeathCause::Knife;
+            let shot_by_poison = d.cause == DeathCause::Poison && self.hunter_poison_shoot;
+            if (shot_by_knife || shot_by_poison) && self.role_of(d.seat) == Some(Role::Hunter) {
                 self.pending_hunter = Some(d.seat);
             }
         }

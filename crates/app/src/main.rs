@@ -264,6 +264,12 @@ async fn run() -> Result<()> {
                 werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
             };
             data.max_messages = config.speech.max_messages_per_turn;
+            data.side_rules = werewolf_core::SideRules {
+                self_save_first_night: config.witch.self_save_first_night,
+                self_save_any: config.witch.self_save_any,
+                both_potions_same_night: config.witch.both_potions_same_night,
+                hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
+            };
             data
         });
         if restore.is_some() {
@@ -329,6 +335,12 @@ async fn run() -> Result<()> {
                     werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
                 },
                 max_messages: config.speech.max_messages_per_turn,
+                side_rules: werewolf_core::SideRules {
+                    self_save_first_night: config.witch.self_save_first_night,
+                    self_save_any: config.witch.self_save_any,
+                    both_potions_same_night: config.witch.both_potions_same_night,
+                    hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
+                },
                 ai,
                 sheriff: Some(sheriff),
             },
