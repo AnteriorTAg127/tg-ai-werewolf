@@ -22,6 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         day: 1,
         actions: "[]".into(),
         users: "{}".into(),
+        deadline_at: None,
     })?;
     for (seq, kind, text) in [
         (1, "GameStarted", "第 1 天"),

@@ -27,6 +27,7 @@
 <header>
   <h1>🐺 狼人杀 · 监看面板</h1>
   <span class="badge" id="status">未连接</span>
+  <span class="badge" id="countdown" title="当前阶段剩余时间">⏳ —</span>
   <div class="row" style="margin:0 0 0 auto">
     <input id="token" placeholder="Bearer token（URL ?token= 会自动填充）" size="34">
     <button id="refresh">刷新</button>
@@ -67,18 +68,34 @@ async function pick(id){
   current = id;
   try{
     const d = await api("/api/games/" + encodeURIComponent(id));
+    const remain = d.remaining_sec;
+    $("#countdown").textContent = remain == null ? "⏳ —" : "⏳ " + fmt(remain);
     $("#detail").innerHTML = `<pre style="white-space:pre-wrap;margin:0">${JSON.stringify(d, null, 2)}</pre>
       <div class="row" style="margin-top:8px">
         <button id="prompts">看 AI 推演</button><button id="replay">只看回放</button>
+        <select id="vis" title="可见性过滤"><option value="all">全部事件</option><option value="public">仅公开</option><option value="seat">仅座位/狼队</option><option value="judge">仅法官</option></select>
+        <input id="from" type="number" min="1" value="1" title="时间轴：从该 seq 回放" style="width:80px">
+        <button id="timeline">回放到此</button>
       </div><div id="promptbox"></div>`;
     $("#prompts").onclick = loadPrompts;
     $("#replay").onclick = () => { if(es) es.close(); connect(id, 1); };
+    $("#vis").onchange = () => { if(current) { $("#events").innerHTML = ""; connect(current, 0); } };
+    $("#timeline").onclick = () => replayFrom(current, Number($("#from").value || 1));
     connect(id, 0);
   }catch(e){ $("#detail").textContent = "加载失败：" + e.message; }
 }
+function fmt(sec){
+  if(sec == null) return "—";
+  const m = Math.floor(sec/60), s = sec % 60;
+  return String(m).padStart(2,"0") + ":" + String(s).padStart(2,"0");
+}
+function visParam(){ const v = $("#vis"); return v ? v.value : "all"; }
 function connect(id, lastEventId){
   if(es) es.close();
-  const url = "/api/games/" + encodeURIComponent(id) + "/stream" + (lastEventId ? "?from=" + lastEventId : "");
+  const q = [];
+  if(lastEventId) q.push("from=" + lastEventId);
+  const v = visParam(); if(v && v !== "all") q.push("vis=" + encodeURIComponent(v));
+  const url = "/api/games/" + encodeURIComponent(id) + "/stream" + (q.length ? "?" + q.join("&") : "");
   es = new EventSource(url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token()));
   es.addEventListener("open", () => badge("事件流已连接", "ok"));
   es.addEventListener("game", ev => {
@@ -90,8 +107,29 @@ function connect(id, lastEventId){
     $("#events").appendChild(div);
     div.scrollIntoView({block:"nearest"});
   });
+  es.addEventListener("tick", ev => {
+    let d = {}; try{ d = JSON.parse(ev.data); }catch(_){ }
+    $("#countdown").textContent = d.remaining_sec == null ? "⏳ —" : "⏳ " + fmt(d.remaining_sec) + " · " + (d.phase || "");
+  });
   es.addEventListener("done", () => { badge("本局已结束", "ok"); es.close(); });
   es.onerror = () => badge("事件流断开（重连中…）", "bad");
+}
+async function replayFrom(id, from){
+  if(!current) return;
+  if(es) es.close();
+  try{
+    const q = ["from=" + from];
+    if(visParam() !== "all") q.push("vis=" + encodeURIComponent(visParam()));
+    const r = await api("/api/games/" + encodeURIComponent(id) + "/replay?" + q.join("&"));
+    $("#events").innerHTML = "";
+    for(const e of r.events){
+      const div = document.createElement("div");
+      div.className = "ev pub";
+      div.innerHTML = `<span class="muted">${e.seq}</span> ${escapeHtml(JSON.stringify(e.payload, null, 2))}`;
+      $("#events").appendChild(div);
+    }
+    badge("已回放 #" + from + " 起 " + r.events.length + " 条", "ok");
+  }catch(e){ badge("回放失败：" + e.message, "bad"); }
 }
 async function loadPrompts(){
   if(!current) return;

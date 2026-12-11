@@ -230,6 +230,15 @@ impl<P: BotPort> Room<P> {
             day: state.day(),
             actions: serde_json::to_string(state.history()).unwrap_or_else(|_| "[]".to_string()),
             users: serde_json::to_string(self.table.users()).unwrap_or_else(|_| "{}".to_string()),
+            deadline_at: self.deadline().map(|d| {
+                let now = std::time::SystemTime::now();
+                let left = d.saturating_duration_since(std::time::Instant::now());
+                let deadline = now + left;
+                deadline
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|v| i64::try_from(v.as_secs()).unwrap_or(i64::MAX))
+                    .unwrap_or(0)
+            }),
         }
     }
 

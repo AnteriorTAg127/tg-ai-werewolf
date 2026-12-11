@@ -128,7 +128,9 @@ async fn detail(
     };
     let events = state.store.max_event_seq(&id).unwrap_or(0);
     let traces = state.store.traces(&id).map(|t| t.len()).unwrap_or(0);
+    let remaining = snap.deadline_at.map(|d| (d - unix_now()).max(0));
     Json(json!({
+        "remaining_sec": remaining,
         "snapshot": snap,
         "events": events,
         "traces": traces,
@@ -151,11 +153,13 @@ async fn replay(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(1);
     let to = q.get("to").and_then(|v| v.parse::<u64>().ok());
+    let vis = q.get("vis").map(String::as_str).filter(|v| *v != "all");
     match state.store.events(&id) {
         Ok(all) => {
             let picked: Vec<Value> = all
                 .into_iter()
                 .filter(|(seq, _)| *seq >= from && to.is_none_or(|t| *seq <= t))
+                .filter(|(_, payload)| vis_allows(&parse_payload(payload), vis))
                 .map(|(seq, payload)| json!({"seq": seq, "payload": parse_payload(&payload)}))
                 .collect();
             Json(json!({"game": id, "from": from, "events": picked})).into_response()
@@ -210,12 +214,15 @@ async fn stream_events(
         .and_then(|v| v.parse::<u64>().ok())
         .or_else(|| q.get("from").and_then(|v| v.parse::<u64>().ok()))
         .unwrap_or(1);
+    let vis = q.get("vis").cloned().filter(|v| v != "all");
     let seed = StreamState {
         store: Arc::clone(&state.store),
         game: id,
         last: since.saturating_sub(1),
         done: false,
         sent_done: false,
+        tick_at: std::time::Instant::now(),
+        vis,
     };
     let out = stream::unfold(seed, |mut st| async move {
         loop {
@@ -230,7 +237,10 @@ async fn stream_events(
                     return Some((Ok::<Event, Infallible>(ev), st));
                 }
             };
-            if let Some((seq, payload)) = events.into_iter().find(|(seq, _)| *seq > st.last) {
+            let next = events.into_iter().find(|(seq, payload)| {
+                *seq > st.last && vis_allows(&parse_payload(payload), st.vis.as_deref())
+            });
+            if let Some((seq, payload)) = next {
                 st.last = seq;
                 let ev = Event::default()
                     .event("game")
@@ -251,6 +261,21 @@ async fn stream_events(
                 let ev = Event::default().event("done").data("finished");
                 return Some((Ok(ev), st));
             }
+            if st.tick_at.elapsed() >= Duration::from_secs(1) {
+                st.tick_at = std::time::Instant::now();
+                let snap = st.store.load(&st.game).ok();
+                let remaining = snap
+                    .as_ref()
+                    .and_then(|s| s.deadline_at)
+                    .map(|d| (d - unix_now()).max(0));
+                let payload = json!({
+                    "phase": snap.as_ref().map(|s| s.phase.clone()),
+                    "day": snap.as_ref().map(|s| s.day),
+                    "remaining_sec": remaining,
+                });
+                let ev = Event::default().event("tick").data(payload.to_string());
+                return Some((Ok(ev), st));
+            }
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
     });
@@ -266,6 +291,29 @@ struct StreamState {
     last: u64,
     done: bool,
     sent_done: bool,
+    tick_at: std::time::Instant,
+    vis: Option<String>,
+}
+
+/// 事件可见性分类过滤：`public` / `seat`（含狼队与单座私密）/ `judge` / `all`。
+fn vis_class(payload: &Value) -> &'static str {
+    match payload.get("visibility") {
+        Some(Value::String(s)) if s == "Public" => "public",
+        Some(Value::String(s)) if s == "Judge" => "judge",
+        Some(_) => "seat",
+        None => "judge",
+    }
+}
+
+fn vis_allows(payload: &Value, want: Option<&str>) -> bool {
+    want.is_none_or(|w| vis_class(payload) == w)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// 生成面板 token（无需 rand 依赖：每进程随机键 + 时间 + pid 的 SipHash）。
@@ -342,6 +390,123 @@ mod tests {
     }
 
     #[test]
+    fn vis_filter_classifies_events() {
+        assert_eq!(vis_class(&json!({"visibility":"Public"})), "public");
+        assert_eq!(vis_class(&json!({"visibility":"Judge"})), "judge");
+        assert_eq!(vis_class(&json!({"visibility":{"Seat":3}})), "seat");
+        assert_eq!(vis_class(&json!({"visibility":"Wolves"})), "seat");
+        assert!(vis_allows(&json!({"visibility":"Public"}), None));
+        assert!(vis_allows(&json!({"visibility":"Public"}), Some("public")));
+        assert!(!vis_allows(&json!({"visibility":"Judge"}), Some("public")));
+    }
+
+    #[tokio::test]
+    async fn replay_filters_by_visibility() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        store
+            .save(&werewolf_store::Snapshot {
+                game_id: "g9".into(),
+                chat: -9,
+                board_id: "six".into(),
+                phase: "night".into(),
+                max_days: 3,
+                day: 1,
+                actions: "[]".into(),
+                users: "{}".into(),
+                deadline_at: Some(unix_now() + 120),
+            })
+            .expect("save");
+        store
+            .append_event(
+                "g9",
+                1,
+                r#"{"seq":1,"visibility":"Public","kind":"night","text":"天黑"}"#,
+            )
+            .expect("e1");
+        store
+            .append_event(
+                "g9",
+                2,
+                r#"{"seq":2,"visibility":"Judge","kind":"knife","text":"刀 3"}"#,
+            )
+            .expect("e2");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        let detail = http_get(addr, "/api/games/g9?token=t", None).await;
+        assert!(detail.contains(r#""remaining_sec""#), "{detail}");
+        let judge_only = http_get(addr, "/api/games/g9/replay?token=t&vis=judge", None).await;
+        assert!(judge_only.contains("刀 3"), "{judge_only}");
+        assert!(
+            !judge_only.contains("天黑"),
+            "公开事件应被过滤：{judge_only}"
+        );
+        let public_only = http_get(addr, "/api/games/g9/replay?token=t&vis=public", None).await;
+        assert!(
+            public_only.contains("天黑") && !public_only.contains("刀 3"),
+            "{public_only}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_pushes_tick_with_countdown() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        store
+            .save(&werewolf_store::Snapshot {
+                game_id: "g8".into(),
+                chat: -8,
+                board_id: "six".into(),
+                phase: "night".into(),
+                max_days: 3,
+                day: 1,
+                actions: "[]".into(),
+                users: "{}".into(),
+                deadline_at: Some(unix_now() + 90),
+            })
+            .expect("save");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(b"GET /api/games/g8/stream?token=t&from=99 HTTP/1.1\r\nHost: test\r\n\r\n")
+            .await
+            .expect("write");
+        let collected = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut buf = String::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = stream.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                if buf.contains("event: tick") && buf.contains("remaining_sec") {
+                    break;
+                }
+            }
+            buf
+        })
+        .await
+        .expect("3 秒内应收到 tick");
+        assert!(collected.contains("event: tick"), "{collected}");
+        assert!(collected.contains("remaining_sec"), "{collected}");
+        server.abort();
+    }
+
+    #[test]
     fn payload_parsing_is_total() {
         assert_eq!(parse_payload("{\"a\":1}"), json!({"a": 1}));
         assert_eq!(parse_payload("not json"), json!({"raw": "not json"}));
@@ -396,6 +561,7 @@ mod tests {
                 day: 2,
                 actions: "[]".into(),
                 users: "{}".into(),
+                deadline_at: None,
             })
             .expect("save");
         store.append_event("g1", 1, "\"GameStarted\"").expect("ev");

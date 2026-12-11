@@ -49,6 +49,9 @@ pub struct Snapshot {
     pub actions: String,
     /// 座位 → 用户 id 的映射 JSON。
     pub users: String,
+    /// 当前阶段截止时刻（unix 秒；面板倒计时用；无则 `None`）。
+    #[serde(default)]
+    pub deadline_at: Option<i64>,
 }
 
 /// 持久化句柄。
@@ -113,6 +116,13 @@ impl Store {
                  payload TEXT NOT NULL
              );",
         )?;
+        // 补列：老库没有 deadline_at 时加上（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
+        let has_deadline: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = 'deadline_at'")?
+            .exists([])?;
+        if !has_deadline {
+            conn.execute_batch("ALTER TABLE games ADD COLUMN deadline_at INTEGER;")?;
+        }
         Ok(())
     }
 
@@ -122,8 +132,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -132,6 +142,7 @@ impl Store {
                  day = excluded.day,
                  actions = excluded.actions,
                  users = excluded.users,
+                 deadline_at = excluded.deadline_at,
                  updated_at = unixepoch()",
             params![
                 snapshot.game_id,
@@ -142,6 +153,7 @@ impl Store {
                 snapshot.day,
                 snapshot.actions,
                 snapshot.users,
+                snapshot.deadline_at,
             ],
         )?;
         Ok(())
@@ -154,7 +166,7 @@ impl Store {
     pub fn load(&self, game_id: &str) -> Result<Snapshot, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at
              FROM games WHERE game_id = ?1",
         )?;
         let snapshot = stmt.query_row([game_id], |row| {
@@ -167,6 +179,7 @@ impl Store {
                 day: row.get(5)?,
                 actions: row.get(6)?,
                 users: row.get(7)?,
+                deadline_at: row.get(8)?,
             })
         })?;
         Ok(snapshot)
@@ -179,7 +192,7 @@ impl Store {
     pub fn unfinished(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at
              FROM games WHERE phase != 'finished' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -192,6 +205,7 @@ impl Store {
                 day: row.get(5)?,
                 actions: row.get(6)?,
                 users: row.get(7)?,
+                deadline_at: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -356,6 +370,7 @@ mod tests {
             day,
             actions: "[]".to_string(),
             users: "{}".to_string(),
+            deadline_at: None,
         }
     }
 

@@ -534,6 +534,8 @@ tg-ai-werewolf/
 | **v0.12** | 2026-12-11 | **AI 接入主持层（M4 下半前段）**：`crates/tg` 引入 AI 座位（`seat_ai`/`fill_with_ai`，无 Telegram 用户、禁言与私聊自动跳过）与按座位记票（`PollVotes` 改为座位键，`record_poll_answer_seat` 供 AI 投票）；`crates/app/src/ai.rs` 新增 `AiRunner`：夜间按角色行动（狼刀/查验/女巫双药/守卫）、轮到自己发言时决策并代发、开票后一次性投票，每次决策落 `ai_traces`（两轮 prompt + 原始响应，面板可回放）；`Room::enable_ai(provider, fill)` + `/start` 时 AI 补满空位；`main` 按 `ai.enabled` + `llm.api_key_env` 装配 `OpenAiProvider`（无 key 只警告不影响真人局）；`ai_demo` 全 AI 六人局整局跑通（LLM 全失败走回退），共 116 项测试 |
 | **v0.13** | 2026-12-11 | **M5 监看面板**：新增 `crates/monitor`（axum 0.8.9 + SSE）——Bearer/`?token=` 双通道鉴权、未结束对局列表、单局快照、按序号回放、AI Trace（受 `expose_ai_prompts` 控制）、400ms 增量 SSE（`Last-Event-ID` 续传、终局补推 + `done`）；内嵌零构建单页（列表/详情/事件流/prompt 推演/回放按钮）；`main` 按 `monitor.enabled` 启动并在 token 为空时生成随机 token 打印；HTTP 级测试（401/200/首页/HTML）；`examples/panel_demo` 一键起假数据面板 |
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
+| **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
+
 
 
 
