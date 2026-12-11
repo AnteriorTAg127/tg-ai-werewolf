@@ -1,4 +1,4 @@
-//! M6 压测：8 个群并发跑完六人局，验证线程隔离、SQLite WAL 并发写与收尾。
+//! M6 压测：8/20 个群并发跑完六人局，验证线程隔离、SQLite WAL 并发写与收尾。
 //!
 //! 计时器全部置 0 → 每个房间按 `tick` 一路推进；玩家从命令入座、管理员 `/start`。
 //! 断言：所有局在超时内 finished、事件都落库、房间线程干净退出。
@@ -41,11 +41,19 @@ impl BotPort for CountingPort {
 
 #[test]
 fn eight_groups_run_concurrently() {
-    const GROUPS: usize = 8;
+    run_groups(8, Duration::from_secs(30));
+}
+
+#[test]
+fn twenty_groups_run_concurrently() {
+    run_groups(20, Duration::from_secs(90));
+}
+
+fn run_groups(group_count: usize, budget: Duration) {
     let store = Arc::new(Store::open_in_memory().expect("store"));
     let board = by_id("six").expect("six");
     let mut handles = Vec::new();
-    for i in 0..GROUPS {
+    for i in 0..group_count {
         let chat: ChatId = -10_000 - i as i64;
         let port = CountingPort::default();
         let (handle, join) = spawn_room(
@@ -81,7 +89,7 @@ fn eight_groups_run_concurrently() {
         handles.push((chat, handle, join, port));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + budget;
     loop {
         let finished = handles
             .iter()
@@ -92,12 +100,12 @@ fn eight_groups_run_concurrently() {
                     .unwrap_or(false)
             })
             .count();
-        if finished == GROUPS {
+        if finished == group_count {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "30 秒内应全部结束（当前 {finished}/{GROUPS}）"
+            "超时未全部结束（当前 {finished}/{group_count}）"
         );
         std::thread::sleep(Duration::from_millis(50));
     }

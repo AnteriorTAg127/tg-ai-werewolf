@@ -3,7 +3,7 @@
 > 手机操作对照：[`docs/CHEATSHEET.md`](CHEATSHEET.md)（各阶段命令一屏速查）。
 
 > 目标：在**真实 Telegram 测试群**里验证「默认禁言、轮到谁才解禁谁」的完整一局。
-> 这是唯一无法在本仓库内自动化的步骤；其余 130 项测试与 CI 已覆盖逻辑层。
+> 这是唯一无法在本仓库内自动化的步骤；其余 154 项测试与 CI 已覆盖逻辑层。
 
 ## 0. 前置（约 5 分钟）
 
@@ -82,7 +82,19 @@ WEREWOLF_LOG=info,werewolf=debug ./target/release/werewolf-app --config config.t
 - [ ] 局结束（或 `/werewolf stop`）后**所有玩家都能正常发言**（无残留禁言）
 - [ ] 直接 Ctrl-C 再重启，也不会有人被卡住（停机自动解禁）
 
-## 7. 出问题时要抓的材料
+## 7. privacy 关闭后的再验证（2026-12-12 实测补充）
+
+启动自检会打印 `Bot 在本群是管理员` / `无法访问白名单群` / privacy 拒绝启动。privacy mode 开着时**命令仍可用**，但 Bot 收不到普通发言，以下功能会退化：条数限制、非发言者提醒/删消息、`/status` 之外的“谁在说话”判断。
+
+关掉 privacy（BotFather → Bot Settings → Group Privacy → Turn off）后，按顺序验证：
+
+1. `require_privacy_mode_off = true` 启动**不再报错**。
+2. 群里发一句普通文本（非命令）：日志出现该消息被路由到房间/被删除的 warn，而不是静默丢弃。
+3. 开局后非发言者发一句 → 收到私聊提醒，群消息被撤回（需删消息权限）。
+4. 发言者第 4 条消息（`max_messages_per_turn=3`）被撤回 + 私聊提醒。
+5. 把 `enforce_delete=false` 重启再试：只提醒不撤回，行为符合配置。
+
+## 8. 出问题时要抓的材料
 
 ```bash
 WEREWOLF_LOG=debug,werewolf=trace ./target/release/werewolf-app --config config.toml 2>&1 | tee smoke.log
