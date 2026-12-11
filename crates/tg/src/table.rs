@@ -58,6 +58,8 @@ pub struct Table<P: BotPort> {
     board: Option<MessageId>,
     /// 是否允许 `/werewolf demo`（`ai.demo_mode`）。
     demo_allowed: bool,
+    /// 豁免禁言的用户（管理员玩家；Telegram 不允许禁言群主/管理员）。
+    exempt: BTreeSet<UserId>,
 }
 
 fn seed_from_clock() -> u64 {
@@ -72,11 +74,18 @@ struct SeatBridge<'a, P: BotPort> {
     port: &'a mut P,
     chat: ChatId,
     users: &'a BTreeMap<Seat, UserId>,
+    /// 豁免禁言的用户（`admin_player_policy = allow` 的管理员玩家）。
+    exempt: &'a BTreeSet<UserId>,
 }
 
 impl<P: BotPort> ChatPort for SeatBridge<'_, P> {
     fn set_text_voice(&mut self, seat: Seat, can_speak: bool) {
         if let Some(user) = self.users.get(&seat) {
+            // 群主/管理员无法被 Bot 禁言（Telegram 会回 "can't remove chat owner"），
+            // 这类座位直接豁免，避免每轮无意义调用与告警。
+            if self.exempt.contains(user) {
+                return;
+            }
             self.port.restrict_text(self.chat, *user, can_speak);
         }
     }
@@ -98,6 +107,7 @@ impl<P: BotPort> Table<P> {
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
             demo_allowed: false,
+            exempt: BTreeSet::new(),
         }
     }
 
@@ -128,6 +138,7 @@ impl<P: BotPort> Table<P> {
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
             demo_allowed: false,
+            exempt: BTreeSet::new(),
         };
         table.flush_after_action(None);
         table
@@ -339,6 +350,25 @@ impl<P: BotPort> Table<P> {
             Command::Join(seat) => self.command_join(user, is_admin, seat),
             Command::Leave => self.command_leave(user),
             Command::Start => self.command_start(user, is_admin),
+            Command::WolfKill(target) => {
+                self.command_night(user, |seat| Action::WolfKill { seat, target })
+            }
+            Command::SeerCheck(target) => {
+                self.command_night(user, |seat| Action::SeerCheck { seat, target })
+            }
+            Command::WitchSave => self.command_night(user, |seat| Action::WitchHeal { seat }),
+            Command::WitchPoison(target) => {
+                self.command_night(user, |seat| Action::WitchPoison { seat, target })
+            }
+            Command::Guard(target) => {
+                self.command_night(user, |seat| Action::GuardProtect { seat, target })
+            }
+            Command::Shoot(target) => {
+                self.command_night(user, |seat| Action::HunterShoot { seat, target })
+            }
+            Command::Pass => self.command_pass(user),
+            Command::End => self.command_end(user, is_admin),
+            Command::MyRole => self.command_my_role(user),
             Command::Kick(seat) => self.command_kick(user, is_admin, seat),
             Command::Vote(target) => self.command_vote(user, target),
             Command::Demo => self.command_demo(user, is_admin),
@@ -378,6 +408,113 @@ impl<P: BotPort> Table<P> {
         lines.join("\n")
     }
 
+    /// 夜间动作的统一入口：先把 Telegram 用户映射到座位，再交给主持层校验角色/阶段。
+    fn command_night(
+        &mut self,
+        user: UserId,
+        action_of: impl FnOnce(Seat) -> Action,
+    ) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        // 错误由 run_command 统一私聊回执，避免重复两条。
+        match self.act(None, action_of(seat)) {
+            Ok(_) => CommandOutcome::Ok(format!("{seat} 号：已记录。")),
+            Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
+    /// `/pass`：放弃本阶段行动（狼空刀 / 女巫不用药 / 守卫空守 / 发言跳过）。
+    fn command_pass(&mut self, user: UserId) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        match self.state.phase() {
+            Phase::Night => {
+                let role = self.state.player(seat).map(|p| p.role);
+                if role == Some(Role::Wolf) {
+                    match self.act(None, Action::WolfKill { seat, target: None }) {
+                        Ok(_) => CommandOutcome::Ok("已记录：狼队空刀。".to_string()),
+                        Err(err) => CommandOutcome::Refused(err.zh()),
+                    }
+                } else {
+                    CommandOutcome::Ok("已记录：本轮不行动。".to_string())
+                }
+            }
+            Phase::Speaking | Phase::PkSpeaking | Phase::LastWords | Phase::Dawn => {
+                self.command_end(user, false)
+            }
+            _ => CommandOutcome::Refused("当前阶段没有可放弃的行动。".to_string()),
+        }
+    }
+
+    /// `/end`：结束自己的发言；投票阶段管理员 = 提前关票。
+    fn command_end(&mut self, user: UserId, is_admin: bool) -> CommandOutcome {
+        let phase = self.state.phase();
+        if matches!(phase, Phase::Voting | Phase::PkVoting) {
+            if !is_admin {
+                return CommandOutcome::Refused("只有管理员能提前结束投票。".to_string());
+            }
+            return if self.poll_open() {
+                match self.close_poll() {
+                    Ok(_) => CommandOutcome::Ok("已提前关票结算。".to_string()),
+                    Err(err) => CommandOutcome::Refused(err.zh()),
+                }
+            } else {
+                CommandOutcome::Refused("现在没有进行中的投票。".to_string())
+            };
+        }
+        if !matches!(
+            phase,
+            Phase::Speaking | Phase::PkSpeaking | Phase::LastWords | Phase::Dawn
+        ) {
+            return CommandOutcome::Refused("现在不是发言阶段。".to_string());
+        }
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        let speaker = self.speaker();
+        if !is_admin && speaker != Some(seat) {
+            return CommandOutcome::Refused(format!(
+                "现在不是你的发言轮次（当前：{}）。",
+                speaker.map_or("无人".to_string(), |s| format!("{s} 号"))
+            ));
+        }
+        match self.advance() {
+            Ok(_) => CommandOutcome::Ok("已结束发言，交给下一位。".to_string()),
+            Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
+    /// `/my`：私聊本人身份卡（不泄漏他人）。
+    fn command_my_role(&mut self, user: UserId) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        let Some(player) = self.state.player(seat) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        let mut text = format!(
+            "你是 {seat} 号，身份：{}（{}），{}。",
+            player.role.zh(),
+            player.role.faction().zh(),
+            if player.alive { "存活" } else { "已出局" }
+        );
+        if player.role == Role::Wolf {
+            let mates: Vec<String> = self
+                .state
+                .players()
+                .iter()
+                .filter(|p| p.role == Role::Wolf && p.seat != seat)
+                .map(|p| format!("{}{}", p.seat, if p.alive { "" } else { "（出局）" }))
+                .collect();
+            if !mates.is_empty() {
+                text.push_str(&format!("\n狼队友：{}", mates.join("、")));
+            }
+        }
+        CommandOutcome::Ok(text)
+    }
+
     fn command_join(&mut self, user: UserId, is_admin: bool, seat: Option<Seat>) -> CommandOutcome {
         if is_admin && self.admin_policy == AdminPlayerPolicy::Reject {
             return CommandOutcome::Refused(
@@ -385,7 +522,12 @@ impl<P: BotPort> Table<P> {
             );
         }
         match self.join_as_player(user, seat) {
-            Ok(seat) => CommandOutcome::Ok(format!("已入座 {seat} 号。")),
+            Ok(seat) => {
+                if is_admin {
+                    self.exempt.insert(user);
+                }
+                CommandOutcome::Ok(format!("已入座 {seat} 号。"))
+            }
             Err(reason) => CommandOutcome::Refused(reason),
         }
     }
@@ -494,6 +636,7 @@ impl<P: BotPort> Table<P> {
             port: &mut self.port,
             chat,
             users,
+            exempt: &self.exempt,
         };
         voice.restore_all(&mut bridge)
     }
@@ -700,6 +843,10 @@ impl<P: BotPort> Table<P> {
             // 未入座的群友：不受任何限制。
             return HandleMessage::Allowed { remaining: None };
         };
+        if self.exempt.contains(&user) {
+            // 管理员玩家：Bot 无权禁言，也不做撤回（否则等于单向处罚）。
+            return HandleMessage::Allowed { remaining: None };
+        }
         match self.voice.on_message(seat) {
             MessageVerdict::Allowed { remaining } => HandleMessage::Allowed { remaining },
             MessageVerdict::Muted => {
@@ -743,6 +890,7 @@ impl<P: BotPort> Table<P> {
             port: &mut self.port,
             chat: self.chat,
             users: &self.users,
+            exempt: &self.exempt,
         };
         self.voice.enter(phase, speaker, &mut bridge);
         if phase == Phase::Finished {

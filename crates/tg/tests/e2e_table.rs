@@ -3,7 +3,9 @@
 
 use werewolf_core::{Action, Phase, Role, Seat, board::by_id};
 use werewolf_tg::commands::CommandOutcome;
-use werewolf_tg::{BotPort, ChatId, HandleMessage, MessageId, PollId, Table, UserId};
+use werewolf_tg::{
+    AdminPlayerPolicy, BotPort, ChatId, HandleMessage, MessageId, PollId, Table, UserId,
+};
 
 const CHAT: ChatId = -100_777;
 
@@ -592,4 +594,96 @@ fn non_admin_can_start_only_when_lobby_full() {
         "满员后非管理员可开：{ok:?}"
     );
     assert_ne!(table.state().phase(), Phase::Lobby, "确实开局了");
+}
+
+#[test]
+fn night_commands_check_role_and_report_reason() {
+    let mut table = table(); // 9 人局，已入夜
+    let wolves = alive_with_role(&table, Role::Wolf);
+    let wolf = wolves[0];
+    let villagers = alive_with_role(&table, Role::Villager);
+    let villager = villagers[0];
+
+    // 平民 /kill → 拒绝（WrongRole）
+    let refused = table.run_command(user_of(villager), false, &format!("/kill {wolf}"));
+    assert!(
+        matches!(&refused, CommandOutcome::Refused(reason) if reason.contains("身份")),
+        "{refused:?}"
+    );
+
+    // 狼 /kill 平民 → 记录
+    let ok = table.run_command(user_of(wolf), false, &format!("/kill {villager}"));
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    let state = table.state();
+    assert_eq!(
+        state.history().last(),
+        Some(&Action::WolfKill {
+            seat: wolf,
+            target: Some(villager)
+        }),
+        "刀口应入库"
+    );
+
+    // 预言家 /check 狼 → 记录
+    let seer = alive_with_role(&table, Role::Seer)[0];
+    let ok = table.run_command(user_of(seer), false, &format!("/check {wolf}"));
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+
+    // 狼空刀：/pass
+    let ok = table.run_command(user_of(wolf), false, "/pass");
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+}
+
+#[test]
+fn my_role_goes_private_and_end_advances_only_current_speaker() {
+    let mut table = table();
+    // 入夜 → 天亮 → 发言；拿到第一位发言者。
+    table.advance().expect("进入白天");
+    assert_eq!(table.state().phase(), Phase::Speaking);
+    let speaker = table.speaker().expect("有发言者");
+    let other = (1..=9).find(|s| *s != speaker).expect("另有其人");
+
+    // 非发言者 /end → 拒绝
+    let refused = table.run_command(user_of(other), false, "/end");
+    assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
+    assert_eq!(table.speaker(), Some(speaker), "未被越权推进");
+
+    // 当前发言者 /end → 交给下一位
+    let ok = table.run_command(user_of(speaker), false, "/end");
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    assert_ne!(table.speaker(), Some(speaker), "已换人");
+
+    // /my 只私聊本人
+    let before = table.port().calls.len();
+    let _ = table.run_command(user_of(speaker), false, "/my");
+    match &table.port().calls[before] {
+        Call::Private(u, text) => {
+            assert_eq!(*u, user_of(speaker));
+            assert!(text.contains("身份"), "{text}");
+        }
+        other => panic!("期望私聊，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn admin_player_under_allow_policy_is_never_restricted() {
+    let port = RecordingBot::default();
+    let mut table = Table::new(werewolf_core::by_id("six").expect("六人板"), 99, -100, port);
+    table.set_admin_policy(AdminPlayerPolicy::Allow);
+    let admin_user = 999_i64;
+    table.run_command(admin_user, true, "/join 1");
+    for seat in 2..=6 {
+        table.run_command(100 + i64::from(seat), false, &format!("/join {seat}"));
+    }
+    let outcome = table.run_command(admin_user, true, "/start");
+    assert!(matches!(outcome, CommandOutcome::Ok(_)), "{outcome:?}");
+    let calls = &table.port().calls;
+    let restricted_admin = calls
+        .iter()
+        .any(|call| matches!(call, Call::Restrict(u, false) if *u == admin_user));
+    assert!(!restricted_admin, "管理员不应被尝试禁言");
+    let restricted_other = calls
+        .iter()
+        .any(|call| matches!(call, Call::Restrict(u, false) if *u != admin_user));
+    assert!(restricted_other, "普通玩家应被禁言");
 }

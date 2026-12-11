@@ -414,7 +414,25 @@ tg-ai-werewolf/
 ### 12.5 可观测
 - 记 tokens_in/out、时延、失败原因；面板可看每次决策的完整 prompt（god view），玩家不可见。
 
-### 12.6 预留（二期）
+### 12.6 玩家指令（一期已实现）
+
+| 指令 | 谁可用 | 作用 |
+|---|---|---|
+| `/join [座位]` | 群内所有人 | 入座（满员前）；`/leave` 大厅期离座 |
+| `/start` | 管理员随时 / 满员后任何人 | 开局（人数=板子人数） |
+| `/end` | 当前发言者；管理员在投票阶段 | 结束自己发言、交给下一位；管理员=提前关票 |
+| `/vote [座位]` | 存活且有投票权 | 投票，不带座位=弃票 |
+| `/kill [座位]` | 狼人（夜间） | 登记刀口，不带座位=空刀 |
+| `/check 座位` | 预言家（夜间） | 查验 |
+| `/save`、`/poison 座位` | 女巫（夜间，各整局一次） | 解药/毒药 |
+| `/guard 座位` | 守卫（夜间） | 守护（不可连守同一人） |
+| `/shoot [座位]` | 猎人（死亡触发时） | 开枪，不带座位=放弃 |
+| `/pass` | 发言中/夜间 | 放弃本阶段（狼空刀、女巫不用药、跳过发言） |
+| `/my` | 入座玩家 | 私聊本人身份卡（狼附队友列表） |
+| `/status`、`/help` | 所有人 | 座位/阶段、指令帮助 |
+| `/doctor`、`/unlock-all`、`/kick`、`/werewolf demo` | 管理员 | 权限自检、全员解禁兜底、踢人、全 AI 演示 |
+
+### 12.7 预留（二期）
 - TTS 语音播报、语音消息转写（把玩家语音当发言内容）、多模型路由（主持/玩家/复盘各用不同模型）。
 
 ---
@@ -537,6 +555,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.18** | 2026-12-11 | **基础指令补全 + 真机首局修正**：①夜间/发言指令 `/kill`（空刀）、`/check`、`/save`、`/poison`、`/guard`、`/shoot`（放弃）、`/pass`、`/end`（发言者结束本轮；投票阶段管理员提前关票）、`/my`（私聊身份卡，狼附队友）；②发言计时改为**按当前发言者**计时（`phase_window: Speaking => speech_sec`，`stamp` 加 `speaker()` 变化即重置），修复「一人说完不推进」导致的整局卡死；③管理员玩家豁免禁言（`admin_player_policy=allow` 入座的管理员不再尝试 restrict / 撤回，避免 `can't remove chat owner` 告警）；测试 130→136 |
 | **v0.17** | 2026-12-11 | **M6 收尾**：`/unlock-all`（仅管理员，`VoiceEngine::restore_all` 幂等解禁全员）、停机收尾 `Room::shutdown` 自动解禁+落最后快照（`run_loop` 退出时调用）、压测断言停机解禁；`DEPLOY.md` §6 更新为「已内置」；测试 129→130 |
 
 

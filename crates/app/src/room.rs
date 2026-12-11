@@ -148,7 +148,8 @@ pub struct Room<P: BotPort> {
     /// 当前阶段的起点（阶段签名变化时重置）。
     started: Instant,
     /// 阶段签名：阶段 + 天数，用来判断阶段是否变化。
-    stamp: (Phase, u32),
+    /// (阶段, 天数, 当前发言者)；任何一项变化都视为新窗口，重置计时。
+    stamp: (Phase, u32, Option<Seat>),
     /// 上一次刷新状态板的时刻。
     board_at: Instant,
     /// AI 玩家驱动（未配置 AI 时为 `None`）。
@@ -182,7 +183,7 @@ impl<P: BotPort> Room<P> {
     ) -> Self {
         let mut table = Table::new(board, 0, chat, port);
         table.set_admin_policy(admin_policy);
-        let stamp = (table.state().phase(), table.state().day());
+        let stamp = (table.state().phase(), table.state().day(), table.speaker());
         Room {
             table,
             persist: None,
@@ -306,7 +307,7 @@ impl<P: BotPort> Room<P> {
             port,
         );
         table.set_admin_policy(admin_policy);
-        let stamp = (table.state().phase(), table.state().day());
+        let stamp = (table.state().phase(), table.state().day(), table.speaker());
         tracing::info!(
             phase = table.state().phase().zh(),
             day = table.state().day(),
@@ -376,7 +377,11 @@ impl<P: BotPort> Room<P> {
                     }
                 }
                 let outcome = self.table.run_command(user, is_admin, &text);
-                let stamp_now = (self.table.state().phase(), self.table.state().day());
+                let stamp_now = (
+                    self.table.state().phase(),
+                    self.table.state().day(),
+                    self.table.speaker(),
+                );
                 if stamp_now != self.stamp {
                     self.progress_hooks();
                 }
@@ -419,7 +424,11 @@ impl<P: BotPort> Room<P> {
 
     /// 阶段签名变化时重置计时起点。
     fn sync_stamp(&mut self) {
-        let stamp = (self.table.state().phase(), self.table.state().day());
+        let stamp = (
+            self.table.state().phase(),
+            self.table.state().day(),
+            self.table.speaker(),
+        );
         if stamp != self.stamp {
             self.stamp = stamp;
             self.started = Instant::now();
@@ -434,13 +443,13 @@ impl<P: BotPort> Room<P> {
     }
 
     fn phase_window(&self) -> Option<u64> {
-        let alive = self.table.state().alive_seats().len() as u64;
         match self.table.state().phase() {
             Phase::Night => Some(self.timings.night_sec),
             Phase::Dawn => Some(self.timings.speech_sec),
             Phase::LastWords => Some(self.timings.last_words_sec),
-            Phase::Speaking => Some(self.timings.speech_sec.saturating_mul(alive)),
-            Phase::PkSpeaking => Some(self.timings.speech_sec.saturating_mul(2)),
+            // 发言计时按“当前发言者”单独计时：换人即换窗口（见 `sync_stamp`）。
+            Phase::Speaking => Some(self.timings.speech_sec),
+            Phase::PkSpeaking => Some(self.timings.speech_sec),
             Phase::Voting | Phase::PkVoting => Some(self.timings.voting_sec),
             Phase::Lobby | Phase::Finished => None,
         }
@@ -946,6 +955,43 @@ mod tests {
                 choices: vec![0]
             }),
             Some(RoomReply::VoteRejected)
+        );
+    }
+
+    #[test]
+    fn speaking_window_is_per_speaker_not_whole_phase() {
+        // 9 人，发言 60s：说话窗口必须是 60s，而不是 60*存活人数。
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            nine_board(),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot,
+            Timings::uniform(60),
+        );
+        for seat in 1..=9 {
+            let _ = room.handle(RoomCmd::JoinLink {
+                user: 100 + i64::from(seat),
+                seat: Some(seat),
+            });
+        }
+        let _ = room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        for _ in 0..12 {
+            if room.table().state().phase() == Phase::Speaking {
+                break;
+            }
+            room.tick();
+        }
+        assert_eq!(room.table().state().phase(), Phase::Speaking);
+        let deadline = room.deadline().expect("发言阶段有时间窗");
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            left <= Duration::from_secs(61),
+            "发言窗口应为单人时长（约 60s），实际剩余 {left:?}"
         );
     }
 }

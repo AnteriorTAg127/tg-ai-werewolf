@@ -14,6 +14,24 @@ pub enum Command {
     Start,
     /// 投票；不带座位号 = 弃票。
     Vote(Option<Seat>),
+    /// 狼人登记刀口（不带座位号 = 空刀）。
+    WolfKill(Option<Seat>),
+    /// 预言家查验。
+    SeerCheck(Seat),
+    /// 女巫用解药。
+    WitchSave,
+    /// 女巫用毒药。
+    WitchPoison(Seat),
+    /// 守卫守护。
+    Guard(Seat),
+    /// 猎人开枪（不带座位号 = 放弃）。
+    Shoot(Option<Seat>),
+    /// 放弃本阶段行动（狼空刀 / 女巫不用药 / 发言跳过）。
+    Pass,
+    /// 结束自己的发言；投票阶段管理员 = 提前关票。
+    End,
+    /// 私聊查看自己的身份。
+    MyRole,
     /// 踢人（仅管理员）。
     Kick(Seat),
     /// 查看当前座位/阶段。
@@ -65,6 +83,23 @@ pub fn parse(text: &str) -> Option<Command> {
                 Some(Command::Vote(Some(seat(args)?)))
             }
         }
+        "kill" | "wolf" | "刀" => Some(Command::WolfKill(if args.is_empty() {
+            None
+        } else {
+            Some(seat(args)?)
+        })),
+        "check" | "查验" | "查" => Some(Command::SeerCheck(seat(args)?)),
+        "save" | "救" | "解药" => Some(Command::WitchSave),
+        "poison" | "毒" => Some(Command::WitchPoison(seat(args)?)),
+        "guard" | "守" => Some(Command::Guard(seat(args)?)),
+        "shoot" | "开枪" => Some(Command::Shoot(if args.is_empty() {
+            None
+        } else {
+            Some(seat(args)?)
+        })),
+        "pass" | "过" | "放弃" => Some(Command::Pass),
+        "end" | "结束发言" | "结束" => Some(Command::End),
+        "my" | "我的身份" | "身份" => Some(Command::MyRole),
         "kick" | "踢" | "踢人" => Some(Command::Kick(seat(args)?)),
         "doctor" | "自检" | "诊断" => Some(Command::Doctor),
         "unlock-all" | "unlockall" | "全员解禁" | "解锁" => Some(Command::UnlockAll),
@@ -124,7 +159,10 @@ pub fn help_text() -> &'static str {
     "可用命令：\n/join [座位] 入座（别名 /加入 /上车）\n/leave 离座\n\
      /start 开局（管理员随时可开；满员后任意玩家可开）\n\
      /vote [座位] 投票，不带座位号=弃票（别名 /投票 /投）\n\
-     /kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
+     /end 结束自己的发言（投票阶段管理员=提前关票）\n\
+     夜间：/kill 座位（狼） /check 座位（预言家） /save 或 /poison 座位（女巫）\n\
+     /guard 座位（守卫） /shoot [座位]（猎人） /pass 放弃本阶段\n\
+     /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/help 本条帮助"
 }
 
