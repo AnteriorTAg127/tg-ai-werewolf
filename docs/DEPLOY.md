@@ -137,6 +137,10 @@ systemd-analyze verify deploy/tg-ai-werewolf.service
 
 ---
 
+## 5.9 停服与信号
+
+`SIGINT` 与 `SIGTERM` 都会触发优雅退出（解禁全员、落最后快照）；只有 `SIGKILL`/`kill -9`、OOM 才会跳过收尾。systemd 默认 `SIGTERM` 即可，无需 `ExecStop`。
+
 ## 6. 禁言残留清理（最重要的运维动作）
 
 Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被限制」的状态。三层兜底：

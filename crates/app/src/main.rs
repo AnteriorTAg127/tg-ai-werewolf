@@ -347,8 +347,7 @@ async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
     let mut backoff: u64 = 2;
     loop {
         let updates: Vec<Update> = tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                info!("收到 Ctrl-C");
+            _ = shutdown_signal() => {
                 return Ok(());
             }
             updates = bot.get_updates().offset(offset).timeout(10).limit(100) => {
@@ -386,6 +385,27 @@ async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
                 warn!(%err, "处理 update 失败");
             }
         }
+    }
+}
+
+/// 等待终止信号：`SIGINT`（Ctrl-C）或 `SIGTERM`（systemd/docker stop）。
+///
+/// 两者都走同一条优雅退出路径：关房间 → 逐人解禁 → 落快照。
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("注册 SIGTERM 失败");
+        let mut int = signal(SignalKind::interrupt()).expect("注册 SIGINT 失败");
+        tokio::select! {
+            _ = term.recv() => info!("收到 SIGTERM（systemd/docker stop）"),
+            _ = int.recv() => info!("收到 SIGINT（Ctrl-C）"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("收到 Ctrl-C");
     }
 }
 
