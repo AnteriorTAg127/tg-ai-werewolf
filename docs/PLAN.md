@@ -557,7 +557,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
-| **v0.32** | 2026-12-12 | **README 宣称审计**：特性拆为「已实现/规划中」——移除未实现的狼人自爆、12 人守卫局、自定义配比、`?start=<nonce>` 深链的表述；修正警徽超时默认（transfer）与测试数（152）；规划项显式标注未接线 |
+| **v0.32** | 2026-12-12 | **README 宣称审计**：特性拆为「已实现/规划中」——移除未实现的狼人自爆、自定义配比、`?start=<nonce>` 深链的表述；修正警徽超时默认（transfer）与测试数（152）；规划项显式标注未接线 |
 | **v0.31** | 2026-12-12 | **宣称审计**：DEPLOY 明确 Webhook 为「规划中、当前仅长轮询」，nginx 样例加醒目提示；README 部署行同步；避免照文档配置却不生效 |
 | **v0.30** | 2026-12-12 | 接通 `vote.announce_countdown_at`：发言/投票/夜间等计时阶段剩余到点后**群里播报一次**「⏳ 还剩 N 秒」（每阶段一次，不改变时长）；`Timings.announce_sec` + room 单测 |
 | **v0.29** | 2026-12-12 | **配置一致性审计**：60 个键全部存在于 `config.rs`；修复 `vote.allow_abstain`（false 时 `/vote` 空参被拒）与 `llm.timeout_sec`（此前硬编码 60s）接线；§9 附「已解析未接线字段」清单，防止文档幻觉 |
