@@ -264,6 +264,7 @@ pub struct GameState {
     votes: Vec<Vote>,
     pk: Vec<Seat>,
     pk_round: u8,
+    pk_enabled: bool,
     speaking: Vec<Seat>,
     speaker: Option<Seat>,
     last_words: Vec<Seat>,
@@ -310,6 +311,7 @@ impl GameState {
             votes: Vec::new(),
             pk: Vec::new(),
             pk_round: 0,
+            pk_enabled: true,
             speaking: Vec::new(),
             speaker: None,
             last_words: Vec::new(),
@@ -502,6 +504,16 @@ impl GameState {
     #[must_use]
     pub fn pk_candidates(&self) -> &[Seat] {
         &self.pk
+    }
+
+    /// 平票是否启用 PK 轮（默认启用；关闭时平票直接无人出局）。
+    pub fn set_pk_enabled(&mut self, enabled: bool) {
+        self.pk_enabled = enabled;
+    }
+
+    /// 平票 PK 是否启用。
+    pub fn pk_enabled(&self) -> bool {
+        self.pk_enabled
     }
 
     /// 正等待选择开枪的猎人座位。
@@ -1343,7 +1355,10 @@ impl GameState {
                 self.exile(seat);
             }
             Outcome::Pk(candidates) => {
-                if self.pk_round == 0 {
+                if self.pk_round == 0 && !self.pk_enabled {
+                    self.emit(Visibility::Public, "vote", "本日平票，无人出局（PK 关闭）");
+                    self.enter_night_after_day();
+                } else if self.pk_round == 0 {
                     self.pk_round = 1;
                     self.enter_pk_speaking(candidates);
                 } else {

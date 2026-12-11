@@ -754,3 +754,44 @@ fn admin_player_under_allow_policy_is_never_restricted() {
         .any(|call| matches!(call, Call::Restrict(u, false) if *u != admin_user));
     assert!(restricted_other, "普通玩家应被禁言");
 }
+
+#[test]
+fn pk_disabled_tie_goes_straight_to_night() {
+    let mut table = table();
+    table.set_pk_enabled(false);
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    for seat in 1..=4 {
+        table
+            .act(
+                None,
+                Action::Vote {
+                    seat,
+                    target: Some(6),
+                },
+            )
+            .expect("投票");
+    }
+    for seat in [5, 6, 8, 9] {
+        table
+            .act(
+                None,
+                Action::Vote {
+                    seat,
+                    target: Some(7),
+                },
+            )
+            .expect("投票");
+    }
+    table.act(None, Action::Advance).expect("开票");
+    assert_eq!(table.state().phase(), Phase::Night, "PK 关闭时平票直接入夜");
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("PK 关闭"))),
+        "群里播报平票无人出局"
+    );
+}

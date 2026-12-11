@@ -708,6 +708,8 @@ pub struct RoomSetup {
     pub enforce_delete: bool,
     /// 是否允许弃票（`vote.allow_abstain`）。
     pub allow_abstain: bool,
+    /// 平票是否 PK（`vote.pk_enabled`）。
+    pub pk_enabled: bool,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -750,6 +752,7 @@ where
                 room.enable_ai(ai);
             }
             room.set_enforce_delete(setup.enforce_delete);
+            room.table.set_pk_enabled(setup.pk_enabled);
             room.set_allow_abstain(setup.allow_abstain);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);

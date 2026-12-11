@@ -315,6 +315,11 @@ impl<P: BotPort> Table<P> {
         self.enforce_delete = enabled;
     }
 
+    /// 平票是否 PK（`vote.pk_enabled`）。
+    pub fn set_pk_enabled(&mut self, enabled: bool) {
+        self.state.set_pk_enabled(enabled);
+    }
+
     /// 设置管理员入座策略（`admin_player_policy`）。
     pub fn set_admin_policy(&mut self, policy: AdminPlayerPolicy) {
         self.admin_policy = policy;

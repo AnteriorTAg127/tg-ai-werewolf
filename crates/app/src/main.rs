@@ -236,6 +236,7 @@ async fn run() -> Result<()> {
             werewolf_app::room::RoomSetup {
                 enforce_delete: config.speech.enforce_delete,
                 allow_abstain: config.vote.allow_abstain,
+                pk_enabled: config.vote.pk_enabled,
                 ai,
                 sheriff: Some(sheriff),
             },

@@ -354,11 +354,11 @@ Night(n) ──结算──▶ …直至 WinCheck / max_days
 
 ### 9.1 已解析、尚未接线的键（预留；引擎当前取固定行为）
 
-`vote.mode`、`vote.pk_enabled`、`vote.pk_tie_result`、`perm.restore_mode`、`wolf.tie_break`、`wolf.self_explode_enabled`、`witch.self_save_first_night`、`witch.self_save_any`、`witch.both_potions_same_night`、`guard.consecutive_same_target`、`hunter.can_shoot_when_poisoned`、`idiot.reveal_enabled`、`llm.retry`、`llm.concurrency`、`llm.game_token_budget`、`ai.persona_per_seat`、`bot.language`。
+`vote.mode`、`vote.pk_tie_result`、`perm.restore_mode`、`wolf.tie_break`、`wolf.self_explode_enabled`、`witch.self_save_first_night`、`witch.self_save_any`、`witch.both_potions_same_night`、`guard.consecutive_same_target`、`hunter.can_shoot_when_poisoned`、`idiot.reveal_enabled`、`llm.retry`、`llm.concurrency`、`llm.game_token_budget`、`ai.persona_per_seat`、`bot.language`。
 
 引擎当前固定行为：平票必 PK、PK 再平无人出局；投票自动选 Poll/按钮（>10 按钮）；崩溃恢复常开；守卫不可连守；猎人被毒可开枪；白痴翻牌不死；女巫首夜可自救、同一夜只能用药一瓶。
 
-**已接线（含更正）**：`game.custom_roles` 与 `game.win_condition`（`Config::board()` 内使用，v0.32 曾误列）、`vote.allow_abstain`、`vote.announce_countdown_at`、`speech.enforce_delete`、`llm.timeout_sec`。
+**已接线（含更正）**：`vote.pk_enabled`（`Table::set_pk_enabled`，关闭时平票直接无人出局）、`game.custom_roles` 与 `game.win_condition`（`Config::board()` 内使用，v0.32 曾误列）、`vote.allow_abstain`、`vote.announce_countdown_at`、`speech.enforce_delete`、`llm.timeout_sec`。
 
 ---
 
@@ -567,6 +567,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.34** | 2026-12-12 | 接线 `vote.pk_enabled`：`GameState.pk_enabled`（默认 true）+ `Table::set_pk_enabled` + `RoomSetup.pk_enabled`；关闭时平票播报「无人出局（PK 关闭）」直接入夜；`e2e_table` 新增 4-4 平票用例；§9.1 清单同步 |
 | **v0.33** | 2026-12-12 | **审计纠错**：逐键复核后重写 §9.1 未接线清单（17 项）与「引擎固定行为」说明；更正 v0.32 关于 `custom_roles`/`twelve_guard` 的误判 |
 | **v0.32** | 2026-12-12 | **README 宣称审计**：特性拆为「已实现/规划中」——移除未实现的狼人自爆与 `?start=<nonce>` 深链表述（自定义配比经复核已实现，见 v0.33）；修正警徽超时默认（transfer）与测试数（152）；规划项显式标注未接线 |
 | **v0.31** | 2026-12-12 | **宣称审计**：DEPLOY 明确 Webhook 为「规划中、当前仅长轮询」，nginx 样例加醒目提示；README 部署行同步；避免照文档配置却不生效 |
