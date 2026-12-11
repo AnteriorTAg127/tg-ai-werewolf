@@ -73,6 +73,21 @@ async fn run() -> Result<()> {
                 println!("tg-ai-werewolf {}（MIT）", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            "--help" | "-h" => {
+                println!(
+                    "tg-ai-werewolf {}（MIT）\n\
+\n\
+用法: werewolf-app [选项] [配置文件]\n\
+\n\
+选项:\n  \
+-c, --config PATH   配置文件（默认 config.toml）\n  \
+--check             加载配置 + 建库 + 恢复体检后退出（退出码 0/1）\n  \
+-V, --version       打印版本\n  \
+-h, --help          本帮助",
+                    env!("CARGO_PKG_VERSION")
+                );
+                std::process::exit(0);
+            }
             other => path = other.to_string(),
         }
     }
