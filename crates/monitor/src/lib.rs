@@ -114,6 +114,7 @@ fn build_healthz(state: &App) -> serde_json::Value {
         .collect();
     serde_json::json!({
         "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
         "uptime_sec": state.started.elapsed().as_secs(),
         "now": now,
         "games": games,
@@ -430,6 +431,7 @@ mod tests {
         };
         let value = build_healthz(&state);
         assert_eq!(value["status"], "ok");
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(value["games"][0]["chat"], 42);
         assert_eq!(value["games"][0]["board"], "six");
         assert_eq!(value["games"][0]["players"], 2);
