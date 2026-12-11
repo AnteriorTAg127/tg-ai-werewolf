@@ -88,6 +88,9 @@ async fn run() -> Result<()> {
                 );
                 std::process::exit(0);
             }
+            other if other.starts_with('-') => {
+                bail!("未知选项 {other}；用 --help 查看用法");
+            }
             other => path = other.to_string(),
         }
     }
