@@ -956,6 +956,18 @@ impl<P: BotPort> Table<P> {
             self.port.stop_poll(self.chat, session.id);
         }
         let votes = session.votes.to_votes();
+        if !votes.is_empty() {
+            // 按钮票没有 Poll 记录，这里补一条公开的小结（R14：投票不保密）。
+            let detail: Vec<String> = votes
+                .iter()
+                .map(|vote| match vote.target {
+                    Some(target) => format!("{}→{target}", vote.seat),
+                    None => format!("{}→弃", vote.seat),
+                })
+                .collect();
+            let text = format!("投票结果：{}", detail.join("、"));
+            self.port.send_text(self.chat, &text);
+        }
         for vote in votes {
             self.act(
                 None,

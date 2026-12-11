@@ -80,6 +80,14 @@ fn twelve_player_vote_falls_back_to_buttons() {
         events.iter().any(|e| e.text.contains("6 号被放逐")),
         "{events:?}"
     );
+    assert!(
+        table
+            .port()
+            .texts
+            .iter()
+            .any(|t| t.contains("投票结果：3→6")),
+        "按钮票补发公开计票小结"
+    );
     // 非法按钮的提示走私聊，不吵群
     assert!(
         table
