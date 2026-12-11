@@ -17,9 +17,9 @@
 
 ```bash
 git clone https://github.com/AnteriorTAg127/tg-ai-werewolf && cd tg-ai-werewolf
-export WEREWOLF_BOT_TOKEN=... WEREWOLF_MONITOR_TOKEN=...
-cp docs/config.example.toml config.toml   # 填 [game].allowed_chats 与 [net].proxy_url（如需要）
-./target/release/tg-ai-werewolf --check config.toml && ./target/release/tg-ai-werewolf config.toml
+export TG_BOT_TOKEN=...        # 配置里只写变量名 bot_token_env = "TG_BOT_TOKEN"
+cp docs/config.example.toml config.toml   # 填 [game].allowed_chats、[net].proxy_url、[monitor].token（如需要）
+./target/release/werewolf-app --check config.toml && ./target/release/werewolf-app config.toml
 ```
 
 详细见 README、SMOKE.md。
