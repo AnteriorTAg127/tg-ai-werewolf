@@ -567,6 +567,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.42** | 2026-12-12 | 面板 `GET /healthz`（**免 token** 只读）：`status/uptime_sec/now/games[chat,phase,day,players,deadline_sec]`，不暴露玩家与身份；新增单测；适合容器健康探针/`curl` 一眼看健康 |
 | **v0.41** | 2026-12-12 | 运维脚本 `scripts/status.sh`（进程 + 最近日志 + 恢复体检一条龙）；DEPLOY §9 升级前自检说明（含 `--check` 四种恢复结论的解读） |
 | **v0.40** | 2026-12-12 | `--check` 增加**恢复体检**：逐白名单群打印「无快照（新局）/将恢复：phase 第 N 天（M 动作）/空报名残留→忽略/已结束→不恢复」，运维一眼知道重启后会发生什么 |
 | **v0.39** | 2026-12-12 | **恢复残留修复**：`restore_from_store` 跳过「lobby + 空动作 + 空名单」快照（演示局残留），恢复时 `max_days` 以当前配置为准（防止快照 max_days=1 污染正式局）；新增单测 |

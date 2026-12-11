@@ -39,6 +39,7 @@ pub struct MonitorConfig {
 
 struct App {
     store: Arc<Store>,
+    started: std::time::Instant,
     token: String,
     expose_ai_prompts: bool,
 }
@@ -58,11 +59,13 @@ pub async fn serve_on(
     assert!(!config.token.trim().is_empty(), "面板 token 不能为空");
     let state = Arc::new(App {
         store,
+        started: std::time::Instant::now(),
         token: config.token.clone(),
         expose_ai_prompts: config.expose_ai_prompts,
     });
     let app = Router::new()
         .route("/", get(index))
+        .route("/healthz", get(healthz))
         .route("/api/games", get(games))
         .route("/api/games/{id}", get(detail))
         .route("/api/games/{id}/stream", get(stream_events))
@@ -76,6 +79,44 @@ pub async fn serve_on(
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("index.html"))
+}
+
+/// 只读健康检查（无需 token，便于 `curl`/健康探针；不暴露玩家与身份）。
+async fn healthz(State(state): State<Arc<App>>) -> Json<serde_json::Value> {
+    Json(build_healthz(&state))
+}
+
+fn build_healthz(state: &App) -> serde_json::Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let games: Vec<serde_json::Value> = state
+        .store
+        .unfinished()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|snapshot| {
+            let players =
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&snapshot.users)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+            let deadline_sec = snapshot.deadline_at.map(|at| (at - now).max(0));
+            serde_json::json!({
+                "chat": snapshot.chat,
+                "phase": snapshot.phase,
+                "day": snapshot.day,
+                "players": players,
+                "deadline_sec": deadline_sec,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "status": "ok",
+        "uptime_sec": state.started.elapsed().as_secs(),
+        "now": now,
+        "games": games,
+    })
 }
 
 /// 从 header 或 query 取 token 并比对（常量时间比对无需：token 是随机 32 hex）。
@@ -350,6 +391,7 @@ mod tests {
     fn app() -> App {
         App {
             store: Arc::new(Store::open_in_memory().expect("store")),
+            started: std::time::Instant::now(),
             token: "secret-token".to_string(),
             expose_ai_prompts: true,
         }
@@ -361,6 +403,35 @@ mod tests {
             h.insert(header::AUTHORIZATION, v.parse().expect("header"));
         }
         h
+    }
+
+    #[test]
+    fn healthz_summarizes_games() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let snapshot = werewolf_store::Snapshot {
+            game_id: "42".to_string(),
+            chat: 42,
+            board_id: "six".to_string(),
+            phase: "day_vote".to_string(),
+            max_days: 99,
+            day: 2,
+            sheriff: None,
+            actions: "[]".to_string(),
+            users: r#"{"1":7,"2":8}"#.to_string(),
+            deadline_at: None,
+        };
+        store.save(&snapshot).expect("save");
+        let state = App {
+            store,
+            started: std::time::Instant::now(),
+            token: "t".to_string(),
+            expose_ai_prompts: false,
+        };
+        let value = build_healthz(&state);
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["games"][0]["chat"], 42);
+        assert_eq!(value["games"][0]["players"], 2);
+        assert_eq!(value["games"][0]["day"], 2);
     }
 
     #[test]
