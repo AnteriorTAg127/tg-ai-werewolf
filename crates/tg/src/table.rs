@@ -332,7 +332,7 @@ impl<P: BotPort> Table<P> {
                     if let Some(user) = self.users.get(&seat) {
                         let text = err.zh();
                         let user = *user;
-                        self.port.send_private(user, &text);
+                        let _ = self.port.send_private(user, &text);
                     }
                 }
                 return Err(err);
@@ -404,7 +404,7 @@ impl<P: BotPort> Table<P> {
 
     /// 直接向某用户发一条私聊（大厅播报、深链回执等）。
     pub fn say_private(&mut self, user: UserId, text: &str) {
-        self.port.send_private(user, text);
+        let _ = self.port.send_private(user, text);
     }
 
     /// 大厅入座（命令与深链共用的唯一入口）。
@@ -439,7 +439,7 @@ impl<P: BotPort> Table<P> {
         let Some(command) = commands::parse(text) else {
             if commands::looks_like_command(text) {
                 let reply = "命令参数不对，/help 查看用法。".to_string();
-                self.port.send_private(user, &reply);
+                let _ = self.port.send_private(user, &reply);
                 return CommandOutcome::Refused(reply);
             }
             return CommandOutcome::Ignore;
@@ -479,7 +479,7 @@ impl<P: BotPort> Table<P> {
             Command::Demo => self.command_demo(user, is_admin),
         };
         if let CommandOutcome::Ok(reply) | CommandOutcome::Refused(reply) = &outcome {
-            self.port.send_private(user, reply);
+            let _ = self.port.send_private(user, reply);
         }
         // `/doctor` 自己会把详细结果私聊出去，这里的 Ok 只是「已发送」回执。
         outcome
@@ -713,6 +713,19 @@ impl<P: BotPort> Table<P> {
                 if is_admin {
                     self.exempt.insert(user);
                 }
+                if !self
+                    .port
+                    .send_private(user, &format!("已入座 {seat} 号，开局后请遵守发言规则。"))
+                {
+                    // 用户还没私聊过 Bot：私聊发不进去，身份卡也会丢——在群里点名提示。
+                    self.port.send_text(
+                        self.chat,
+                        &format!(
+                            "⚠️ {seat} 号座位已入座，但该玩家还没私聊机器人：\
+                             请先私聊 Bot 发送 /start，否则开局收不到身份卡。"
+                        ),
+                    );
+                }
                 CommandOutcome::Ok(format!("已入座 {seat} 号。"))
             }
             Err(reason) => CommandOutcome::Refused(reason),
@@ -866,7 +879,7 @@ impl<P: BotPort> Table<P> {
             .create_poll(self.chat, "🩺 自检投票（立即关闭）", &["OK".to_string()]);
         self.port.stop_poll(self.chat, poll);
         lines.push(format!("✅ 投票创建 + 关闭：已发起（id {poll}）"));
-        self.port.send_private(user, &lines.join("\n"));
+        let _ = self.port.send_private(user, &lines.join("\n"));
         CommandOutcome::Ok("自检结果已私聊发送。".to_string())
     }
 
@@ -1007,11 +1020,11 @@ impl<P: BotPort> Table<P> {
             .find(|(_, u)| **u == user)
             .map(|(s, _)| *s)
         else {
-            self.port.send_private(user, "你还没入座，不能投票。");
+            let _ = self.port.send_private(user, "你还没入座，不能投票。");
             return false;
         };
         let Some(session) = self.poll.as_mut() else {
-            self.port.send_private(user, "现在没有进行中的投票。");
+            let _ = self.port.send_private(user, "现在没有进行中的投票。");
             return false;
         };
         if !session.plan.seats().contains(&target) {
@@ -1027,7 +1040,7 @@ impl<P: BotPort> Table<P> {
             .record(seat, &[index], &session.plan)
             .is_some()
         {
-            self.port.send_private(
+            let _ = self.port.send_private(
                 user,
                 &format!("已记录你的票：{target} 号（可再次点击改票）。"),
             );
@@ -1130,7 +1143,7 @@ impl<P: BotPort> Table<P> {
                 if self.enforce_delete {
                     self.port.delete_message(chat, message);
                 }
-                self.port.send_private(
+                let _ = self.port.send_private(
                     user,
                     if self.enforce_delete {
                         "现在还没轮到你发言，消息已撤回；轮到你会通知你。"
@@ -1145,7 +1158,7 @@ impl<P: BotPort> Table<P> {
                 if self.enforce_delete {
                     self.port.delete_message(chat, message);
                 }
-                self.port.send_private(
+                let _ = self.port.send_private(
                     user,
                     if self.enforce_delete {
                         "本轮发言条数已用完，消息已撤回。"
@@ -1204,7 +1217,7 @@ impl<P: BotPort> Table<P> {
             }
             Visibility::Seat(seat) => {
                 if let Some(user) = self.users.get(&seat).copied() {
-                    self.port.send_private(user, &ev.text);
+                    let _ = self.port.send_private(user, &ev.text);
                 }
             }
             Visibility::Wolves => {
@@ -1216,7 +1229,7 @@ impl<P: BotPort> Table<P> {
                     .filter_map(|p| self.users.get(&p.seat).copied())
                     .collect();
                 for user in wolves {
-                    self.port.send_private(user, &ev.text);
+                    let _ = self.port.send_private(user, &ev.text);
                 }
             }
         }

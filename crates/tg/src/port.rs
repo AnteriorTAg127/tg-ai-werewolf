@@ -21,7 +21,9 @@ pub trait BotPort {
     /// 群里发一条普通文本（公告、指令反馈）；返回消息 id（失败 `None`）。
     fn send_text(&mut self, chat: ChatId, text: &str) -> Option<MessageId>;
     /// 私聊发一条文本（身份、查验、夜间行动提示、禁言提醒）。
-    fn send_private(&mut self, user: UserId, text: &str);
+    ///
+    /// 返回 `false` 表示用户 **还没私聊过 Bot / 屏蔽了 Bot**，调用方应改用群内提示。
+    fn send_private(&mut self, user: UserId, text: &str) -> bool;
     /// 设置某用户能否发文字：`true` = 只允许 `can_send_messages`，其余媒体/贴纸/投票一律禁止；
     /// `false` = 全部禁止。限制**不带到期时间**。
     fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool);

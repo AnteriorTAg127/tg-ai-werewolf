@@ -63,14 +63,18 @@ impl BotPort for TeloxidePort {
         }
     }
 
-    fn send_private(&mut self, user: UserId, text: &str) {
+    fn send_private(&mut self, user: UserId, text: &str) -> bool {
         let bot = self.bot.clone();
         let text = text.to_string();
-        if let Err(err) = self
+        match self
             .rt
             .block_on(async move { bot.send_message(TgChatId(user), text).await })
         {
-            tracing::warn!(%err, user, "发送私聊失败");
+            Ok(_) => true,
+            Err(err) => {
+                tracing::warn!(%err, user, "发送私聊失败（用户可能未 /start 或屏蔽 Bot）");
+                false
+            }
         }
     }
 

@@ -23,8 +23,9 @@ impl BotPort for RecordingBot {
         self.texts.push(text.to_string());
         Some(self.texts.len() as werewolf_tg::MessageId)
     }
-    fn send_private(&mut self, _user: UserId, text: &str) {
+    fn send_private(&mut self, _user: UserId, text: &str) -> bool {
         self.privates.push(text.to_string());
+        true
     }
     fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
         self.restricts.push((user, can_speak));

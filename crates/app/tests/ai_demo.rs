@@ -23,7 +23,9 @@ impl werewolf_tg::BotPort for RecordingBot {
         self.pub_texts.push(text.to_string());
         Some(self.pub_texts.len() as werewolf_tg::MessageId)
     }
-    fn send_private(&mut self, _user: UserId, _text: &str) {}
+    fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+        true
+    }
     fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
     fn delete_message(&mut self, _chat: ChatId, _message_id: werewolf_tg::MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, question: &str, _options: &[String]) -> PollId {

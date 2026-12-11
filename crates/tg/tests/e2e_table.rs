@@ -22,6 +22,7 @@ enum Call {
 #[derive(Default)]
 struct RecordingBot {
     calls: Vec<Call>,
+    fail_private: bool,
 }
 
 impl BotPort for RecordingBot {
@@ -29,8 +30,10 @@ impl BotPort for RecordingBot {
         self.calls.push(Call::Text(chat, text.to_string()));
         Some(self.calls.len() as MessageId)
     }
-    fn send_private(&mut self, user: UserId, text: &str) {
+    fn send_private(&mut self, user: UserId, text: &str) -> bool {
+        let ok = !self.fail_private;
         self.calls.push(Call::Private(user, text.to_string()));
+        ok
     }
     fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
         self.calls.push(Call::Restrict(user, can_speak));
@@ -1029,6 +1032,26 @@ fn explode_stops_open_poll() {
             .iter()
             .any(|c| matches!(c, Call::StopPoll(_))),
         "自爆离场必须关闭仍在进行的原生投票：{:?}",
+        table.port().calls
+    );
+}
+
+#[test]
+fn join_warns_when_private_unreachable() {
+    let bot = RecordingBot {
+        fail_private: true,
+        ..RecordingBot::default()
+    };
+    let mut table = Table::new(by_id("six").expect("six"), 99, CHAT, bot);
+    let joined = table.run_command(user_of(1), false, "/join");
+    assert!(matches!(joined, CommandOutcome::Ok(_)));
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("还没私聊机器人"))),
+        "私聊不可达时必须在群里提示：{:?}",
         table.port().calls
     );
 }

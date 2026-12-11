@@ -886,11 +886,12 @@ mod tests {
             calls.push(Call::Text(chat, text.to_string()));
             Some(calls.len() as MessageId)
         }
-        fn send_private(&mut self, user: UserId, text: &str) {
+        fn send_private(&mut self, user: UserId, text: &str) -> bool {
             self.calls
                 .lock()
                 .expect("lock")
                 .push(Call::Private(user, text.to_string()));
+            true
         }
         fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) {
             self.calls

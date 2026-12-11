@@ -23,7 +23,9 @@ impl BotPort for CountingPort {
         calls.push(text.to_string());
         Some(calls.len() as MessageId)
     }
-    fn send_private(&mut self, _user: UserId, _text: &str) {}
+    fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+        true
+    }
     fn restrict_text(&mut self, _chat: ChatId, _user: UserId, can_speak: bool) {
         self.calls.lock().expect("lock").push(if can_speak {
             "unmute".to_string()

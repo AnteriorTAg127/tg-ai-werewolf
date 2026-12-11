@@ -14,7 +14,9 @@ impl BotPort for Bot {
     fn send_text(&mut self, _chat: ChatId, _text: &str) -> Option<i64> {
         Some(1)
     }
-    fn send_private(&mut self, _user: UserId, _text: &str) {}
+    fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+        true
+    }
     fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
     fn delete_message(&mut self, _chat: ChatId, _message_id: i64) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {

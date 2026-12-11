@@ -21,7 +21,9 @@ impl BotPort for RecordingBot {
     fn send_text(&mut self, _chat: ChatId, _text: &str) -> Option<MessageId> {
         Some(1)
     }
-    fn send_private(&mut self, _user: UserId, _text: &str) {}
+    fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+        true
+    }
     fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
         self.restricts.lock().expect("lock").push((user, can_speak));
     }

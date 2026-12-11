@@ -17,8 +17,9 @@ impl BotPort for RecordingBot {
         self.texts.push(text.to_string());
         Some(1)
     }
-    fn send_private(&mut self, user: UserId, text: &str) {
+    fn send_private(&mut self, user: UserId, text: &str) -> bool {
         self.privates.push((user, text.to_string()));
+        true
     }
     fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
