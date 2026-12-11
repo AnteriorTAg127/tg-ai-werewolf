@@ -132,6 +132,38 @@ impl BotPort for TeloxidePort {
         }
     }
 
+    fn send_board(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        match self
+            .rt
+            .block_on(async move { bot.send_message(TgChatId(chat), text).await })
+        {
+            Ok(message) => Some(i64::from(message.id.0)),
+            Err(err) => {
+                tracing::warn!(%err, chat, "发送状态板失败");
+                None
+            }
+        }
+    }
+
+    fn edit_text(&mut self, chat: ChatId, message_id: MessageId, text: &str) {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        let Ok(message_id) = i32::try_from(message_id) else {
+            tracing::warn!(message_id, "状态板 message id 超出 i32");
+            return;
+        };
+        let edited = self.rt.block_on(async move {
+            bot.edit_message_text(TgChatId(chat), TgMessageId(message_id), text)
+                .await
+        });
+        if let Err(err) = edited {
+            // 内容未变化时 Telegram 会返回 400，属正常抖动。
+            tracing::debug!(%err, chat, "编辑状态板失败");
+        }
+    }
+
     fn stop_poll(&mut self, chat: ChatId, poll_id: PollId) {
         self.polls.lock().expect("poll registry").remove(&poll_id);
         let bot = self.bot.clone();

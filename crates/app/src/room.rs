@@ -73,6 +73,8 @@ pub struct Timings {
     pub speech_sec: u64,
     /// 遗言窗口。
     pub last_words_sec: u64,
+    /// 状态板最短刷新间隔（毫秒）；0 = 每次阶段变化/命令都刷新。
+    pub board_ms: u64,
 }
 
 impl Timings {
@@ -85,6 +87,7 @@ impl Timings {
             voting_sec: u64::from(config.vote.duration_sec),
             speech_sec: u64::from(config.speech.duration_sec),
             last_words_sec: u64::from(config.last_words.duration_sec),
+            board_ms: config.bot.state_board_edit_interval_ms,
         }
     }
 
@@ -96,6 +99,7 @@ impl Timings {
             voting_sec: sec,
             speech_sec: sec,
             last_words_sec: sec,
+            board_ms: 0,
         }
     }
 }
@@ -114,6 +118,8 @@ pub struct Room<P: BotPort> {
     started: Instant,
     /// 阶段签名：阶段 + 天数，用来判断阶段是否变化。
     stamp: (Phase, u32),
+    /// 上一次刷新状态板的时刻。
+    board_at: Instant,
 }
 
 impl<P: BotPort> Room<P> {
@@ -140,14 +146,36 @@ impl<P: BotPort> Room<P> {
             timings,
             started: Instant::now(),
             stamp,
+            board_at: Instant::now() - Duration::from_millis(timings.board_ms),
         }
     }
 
     /// 处理一条消息；返回 `None` 表示该关闭房间。
     pub fn handle(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
+        let before = self.stamp;
         let reply = self.handle_inner(cmd);
         self.sync_stamp();
+        let changed = self.stamp != before;
+        self.maybe_refresh_board(changed);
         reply
+    }
+
+    /// 按最小间隔刷新状态板；`force` 用于阶段变化。
+    fn maybe_refresh_board(&mut self, force: bool) {
+        let due = self.board_at.elapsed() >= Duration::from_millis(self.timings.board_ms);
+        if !(force || due) {
+            return;
+        }
+        let window = self.phase_window();
+        self.table.refresh_board(window);
+        self.board_at = Instant::now();
+    }
+
+    /// 立即刷新一次状态板（房间启动时用）。
+    pub fn show_board(&mut self) {
+        let window = self.phase_window();
+        self.table.refresh_board(window);
+        self.board_at = Instant::now();
     }
 
     fn handle_inner(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
@@ -232,6 +260,7 @@ impl<P: BotPort> Room<P> {
             Ok(_events) => {
                 self.auto_open_poll();
                 self.sync_stamp();
+                self.maybe_refresh_board(true);
                 Some(RoomReply::TimedOut(phase.zh().to_string()))
             }
             Err(err) => {
@@ -317,6 +346,7 @@ where
         .name(format!("room-{chat}"))
         .spawn(move || {
             let mut room = Room::with_timings(board, chat, admin_policy, port, timings);
+            room.show_board();
             run_loop(&mut room, &rx);
         })
         .expect("无法创建房间线程");
@@ -364,6 +394,8 @@ mod tests {
         Delete(ChatId, MessageId),
         Poll(String),
         StopPoll(PollId),
+        Board(String),
+        Edit(MessageId, String),
     }
 
     #[derive(Clone, Default)]
@@ -401,6 +433,19 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .push(Call::Delete(chat, message_id));
+        }
+        fn send_board(&mut self, _chat: ChatId, text: &str) -> Option<MessageId> {
+            self.calls
+                .lock()
+                .expect("lock")
+                .push(Call::Board(text.to_string()));
+            Some(1000)
+        }
+        fn edit_text(&mut self, _chat: ChatId, message_id: MessageId, text: &str) {
+            self.calls
+                .lock()
+                .expect("lock")
+                .push(Call::Edit(message_id, text.to_string()));
         }
         fn create_poll(&mut self, _chat: ChatId, question: &str, _options: &[String]) -> PollId {
             self.calls
@@ -508,6 +553,12 @@ mod tests {
         });
         assert_eq!(room.table().state().phase(), Phase::Night);
         assert!(room.deadline().is_some(), "夜晚应当有时限");
+        assert!(
+            bot.calls()
+                .iter()
+                .any(|call| matches!(call, Call::Board(_))),
+            "开局后应发状态板"
+        );
 
         for _ in 0..12 {
             if room.table().state().phase() == Phase::Voting {
@@ -518,6 +569,16 @@ mod tests {
         assert_eq!(room.table().state().phase(), Phase::Voting);
         assert!(room.table().poll_open(), "进入投票阶段应自动开票");
         assert!(bot.calls().iter().any(|call| matches!(call, Call::Poll(_))));
+        assert!(
+            bot.calls()
+                .iter()
+                .any(|call| matches!(call, Call::Edit(1000, _))),
+            "阶段推进应原地编辑状态板"
+        );
+        let board = room.table().render_board(Some(60));
+        for role in ["预言家", "女巫", "守卫", "村民"] {
+            assert!(!board.contains(role), "状态板泄漏身份：{role}");
+        }
     }
 
     #[test]

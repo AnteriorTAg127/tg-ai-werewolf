@@ -54,6 +54,7 @@ pub struct Table<P: BotPort> {
     warnings: BTreeMap<Seat, u8>,
     poll: Option<PollSession>,
     admin_policy: AdminPlayerPolicy,
+    board: Option<MessageId>,
 }
 
 fn seed_from_clock() -> u64 {
@@ -91,6 +92,7 @@ impl<P: BotPort> Table<P> {
             warnings: BTreeMap::new(),
             poll: None,
             admin_policy: AdminPlayerPolicy::default(),
+            board: None,
         }
     }
 
@@ -360,6 +362,50 @@ impl<P: BotPort> Table<P> {
     /// 往群里发一条主持文本。
     pub fn say(&mut self, text: &str) {
         self.port.send_text(self.chat, text);
+    }
+
+    /// 状态板文本：阶段、天数、存活/出局座位、本阶段限时（不泄漏任何身份）。
+    #[must_use]
+    pub fn render_board(&self, window: Option<u64>) -> String {
+        let state = &self.state;
+        let phase = state.phase();
+        let alive: Vec<String> = state
+            .alive_seats()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let dead: Vec<String> = (1..=state.board().seats())
+            .filter(|seat| !state.alive_seats().contains(seat))
+            .map(|seat| seat.to_string())
+            .collect();
+        let total = state.board().seats();
+        let time = window.map_or_else(|| "—".to_string(), |secs| format!("{secs}s"));
+        format!(
+            "🐺 狼人杀 · 第 {} 天 · {}\n\
+             存活 {}/{}：{}\n\
+             出局：{}\n\
+             本阶段限时：{}",
+            state.day(),
+            phase.zh(),
+            alive.len(),
+            total,
+            alive.join(" "),
+            if dead.is_empty() {
+                "无".to_string()
+            } else {
+                dead.join(" ")
+            },
+            time,
+        )
+    }
+
+    /// 刷新状态板：首次发送并记住 message id，之后原地编辑。
+    pub fn refresh_board(&mut self, window: Option<u64>) {
+        let text = self.render_board(window);
+        match self.board {
+            Some(id) => self.port.edit_text(self.chat, id, &text),
+            None => self.board = self.port.send_board(self.chat, &text),
+        }
     }
 
     /// 在当前阶段发起 Poll 投票；非投票阶段返回 `None`。

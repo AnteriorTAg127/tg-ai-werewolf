@@ -31,4 +31,13 @@ pub trait BotPort {
     fn create_poll(&mut self, chat: ChatId, question: &str, options: &[String]) -> PollId;
     /// 关闭投票。
     fn stop_poll(&mut self, chat: ChatId, poll_id: PollId);
+    /// 发一条可后续编辑的「状态板」消息；返回消息 id（失败返回 `None`）。
+    ///
+    /// 默认实现退化为 [`BotPort::send_text`]（不可编辑）。
+    fn send_board(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
+        self.send_text(chat, text);
+        None
+    }
+    /// 编辑状态板（失败静默：下一轮刷新会重发）。
+    fn edit_text(&mut self, _chat: ChatId, _message_id: MessageId, _text: &str) {}
 }
