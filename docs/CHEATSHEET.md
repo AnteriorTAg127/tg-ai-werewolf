@@ -26,6 +26,7 @@
 - 只有**当前发言者**不会被禁言，其余全员禁言；发言者发 `/end` 结束。
 - 超时 = 自动 `end`；到点前 `[vote].announce_countdown_at` 秒会群里提醒一次「⏳ 还剩 N 秒」；发言者 1 条消息计入「发言条数」，超过 `[speech].max_messages_per_turn` 会被**删消息**（这是唯一会删你消息的地方；`[speech].enforce_delete=false` 时只私聊提醒、不删）。
 - 管理员在发言阶段发 `/end` = 提前结束该发言。
+- **狼人自爆**：白天发言/PK/投票阶段发 `/explode`（别名 `/自爆`）→ 自爆者出局、本日流程立即中止、直接入夜；警长自爆先走警徽移交再入夜（`wolf.self_explode_enabled=false` 时禁用）。
 
 ## 夜间（只有对应角色私聊/群命令有效，其余人 `PermissionDenied`）
 
