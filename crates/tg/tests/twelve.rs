@@ -96,7 +96,10 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     assert!(table.record_button_vote(user_of(4), 10));
     assert!(table.record_button_vote(user_of(5), 10));
     table.close_poll().expect("第一轮放逐");
-    assert!(!table.state().player(10).expect("10 号").alive, "10 号应被放逐");
+    assert!(
+        !table.state().player(10).expect("10 号").alive,
+        "10 号应被放逐"
+    );
     assert!(table.state().player(11).expect("11 号").alive);
 
     // 第二天：放逐警长 → 徽章移交。
@@ -182,7 +185,12 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
         last.insert(user, can);
     }
     for seat in 1..=12 {
-        assert_eq!(last.get(&user_of(seat)), Some(&true), "{} 号赛末应解禁", seat);
+        assert_eq!(
+            last.get(&user_of(seat)),
+            Some(&true),
+            "{} 号赛末应解禁",
+            seat
+        );
     }
 }
 
@@ -217,7 +225,7 @@ fn hunter_pass_skips_shot_at_dawn() {
         table.run_command(user_of(wolf), false, &format!("/kill {hunter}")),
         CommandOutcome::Ok(_)
     ));
-    assert!(matches!(table.advance(), Ok(_)));
+    assert!(table.advance().is_ok());
     assert_eq!(table.state().pending_hunter(), Some(hunter), "猎人应待开枪");
     // `/pass`（不区分发言/开枪）＝放弃开枪，随后 `/end` 完成遗言。
     assert!(matches!(

@@ -454,9 +454,7 @@ impl<P: BotPort> Table<P> {
                     CommandOutcome::Ok("已记录：本轮不行动。".to_string())
                 }
             }
-            Phase::LastWords | Phase::Dawn
-                if self.state.pending_hunter() == Some(seat) =>
-            {
+            Phase::LastWords | Phase::Dawn if self.state.pending_hunter() == Some(seat) => {
                 // 猎人遗言/天亮窗口被开枪挂起：`/pass` 等价于放弃开枪。
                 match self.act(None, Action::HunterShoot { seat, target: None }) {
                     Ok(_) => CommandOutcome::Ok("已放弃开枪。".to_string()),
