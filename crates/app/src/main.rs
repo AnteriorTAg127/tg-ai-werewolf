@@ -161,6 +161,7 @@ async fn run() -> Result<()> {
     // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
     // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
     let commands = vec![
+        teloxide_core::types::BotCommand::new("werewolf", "主命令：/werewolf <子命令>"),
         teloxide_core::types::BotCommand::new("join", "入座（可带座位号）"),
         teloxide_core::types::BotCommand::new("leave", "离座"),
         teloxide_core::types::BotCommand::new("start", "开局"),
@@ -177,7 +178,7 @@ async fn run() -> Result<()> {
         teloxide_core::types::BotCommand::new("explode", "狼人自爆"),
         teloxide_core::types::BotCommand::new("pass", "放弃本阶段"),
         teloxide_core::types::BotCommand::new("kick", "踢人（管理员）"),
-        teloxide_core::types::BotCommand::new("unlock-all", "解除全员禁言（管理员）"),
+        teloxide_core::types::BotCommand::new("unlockall", "解除全员禁言（管理员）"),
         teloxide_core::types::BotCommand::new("doctor", "权限自检（管理员）"),
         teloxide_core::types::BotCommand::new("sheriff", "上警/退水"),
         teloxide_core::types::BotCommand::new("badge", "移交警徽/撕毁"),
