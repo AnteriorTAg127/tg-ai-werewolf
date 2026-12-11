@@ -1172,7 +1172,13 @@ impl<P: BotPort> Table<P> {
         }
         let phase = self.state.phase();
         if !matches!(phase, Phase::Voting | Phase::PkVoting) {
-            self.poll = None;
+            // 阶段被抢跑离开投票（自爆/提前关票等）：先把还在 Telegram 里的
+            // 原生投票关掉，避免群友对着一个「已失效」的投票继续点。
+            if let Some(session) = self.poll.take() {
+                if session.id != 0 {
+                    self.port.stop_poll(self.chat, session.id);
+                }
+            }
         }
         let speaker = self.state.speaker();
         let mut bridge = SeatBridge {

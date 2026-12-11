@@ -986,3 +986,49 @@ fn vote_mode_poll_forces_native_poll() {
         table.port().calls
     );
 }
+
+#[test]
+fn explode_stops_open_poll() {
+    let mut table = Table::new(
+        by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=6 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.start(3).expect("开局");
+    for _ in 0..3 {
+        if table.state().phase() == Phase::Speaking {
+            break;
+        }
+        table.act(None, Action::Advance).expect("推进");
+    }
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let poll = table.open_poll().expect("开投票");
+    assert_eq!(poll.0, 1, "RecordingBot 的 poll id");
+    let wolf = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.alive && p.role == Role::Wolf)
+        .expect("狼")
+        .seat;
+    assert!(matches!(
+        table.run_command(user_of(wolf), false, "/explode"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(table.state().phase(), Phase::Night);
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::StopPoll(_))),
+        "自爆离场必须关闭仍在进行的原生投票：{:?}",
+        table.port().calls
+    );
+}
