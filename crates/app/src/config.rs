@@ -88,7 +88,7 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Telegram {
-    /// A1 [BOOT] Bot token 所在环境变量名。
+    /// A1 `[BOOT]` Bot token 所在环境变量名。
     pub bot_token_env: String,
     /// A2 允许开局的群白名单；空 = 全拒。
     pub allowed_chats: Vec<i64>,
@@ -100,7 +100,7 @@ pub struct Telegram {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Net {
-    /// A3 [BOOT] HTTP 代理。
+    /// A3 `[BOOT]` HTTP 代理。
     pub proxy_url: String,
 }
 
@@ -361,11 +361,11 @@ pub struct Ai {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Llm {
-    /// A42 [BOOT] 端点。
+    /// A42 `[BOOT]` 端点。
     pub base_url: String,
     /// A43 模型。
     pub model: String,
-    /// A44 [BOOT] API key 环境变量名。
+    /// A44 `[BOOT]` API key 环境变量名。
     pub api_key_env: String,
     /// A45 温度。
     pub temperature: f32,
@@ -389,9 +389,9 @@ pub struct Llm {
 pub struct Monitor {
     /// A52 是否启用。
     pub enabled: bool,
-    /// A53 [BOOT] 监听地址。
+    /// A53 `[BOOT]` 监听地址。
     pub bind: String,
-    /// A54 [BOOT] 面板 token（空表示首次启动生成）。
+    /// A54 `[BOOT]` 面板 token（空表示首次启动生成）。
     pub token: String,
     /// A55 面板可见完整 prompt。
     pub expose_ai_prompts: bool,
@@ -401,7 +401,7 @@ pub struct Monitor {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Storage {
-    /// A56 [BOOT] SQLite 路径。
+    /// A56 `[BOOT]` SQLite 路径。
     pub path: String,
     /// A57 保留天数。
     pub retain_days: u32,
