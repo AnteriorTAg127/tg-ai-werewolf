@@ -127,3 +127,17 @@ Error: privacy mode 未关闭：Bot 只能收到命令，收不到普通发言�
 2026-12-11T17:59:10.557677Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
 2026-12-11T17:59:10.557713Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830
 2026-12-11T17:59:10.557903Z  INFO werewolf_app::room: 已从快照恢复对局 phase="报名中" day=0
+2026-12-11T18:08:43.415771Z  INFO werewolf_app: 收到 SIGTERM（systemd/docker stop）
+2026-12-11T18:08:43.415832Z  INFO werewolf_app: 正在关闭所有房间并还原玩家权限…
+2026-12-11T18:08:44.461381Z  INFO werewolf_app: 使用自定义 Bot API 基址 api_base=https://tg.bot.helper.telegram.baifeng.skin
+2026-12-11T18:08:45.974568Z DEBUG werewolf_tg::telegram: 编辑状态板失败 err=A Telegram's error: Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message chat=-1005631116830
+2026-12-11T18:08:45.981428Z  INFO werewolf_app::room: 停机：已解除全部玩家禁言 released=0
+2026-12-11T18:08:45.981760Z  INFO werewolf_app: 已退出
+2026-12-11T18:08:45.987896Z  INFO werewolf_app: Bot 已上线 username=ai_werewolf_bot
+2026-12-11T18:08:47.020039Z  INFO werewolf_app: Bot 在本群是管理员 chat=-1005631116830
+2026-12-11T18:08:47.021930Z  INFO werewolf_app: 快照库就绪 path=data/werewolf.db
+2026-12-11T18:08:47.021969Z  INFO werewolf_app: 监看面板就绪（只读，Bearer 鉴权） url=http://0.0.0.0:8787/?token=smoke-D8SWlanRKRMWemYz
+2026-12-11T18:08:47.021982Z  WARN werewolf_app: AI 已开启但没有读到 API key：AI 补位/对局暂时停用（只影响 AI 玩家） env=LLM_API_KEY
+2026-12-11T18:08:47.021990Z  INFO werewolf_app: AI 装配 ai=false fill=true
+2026-12-11T18:08:47.022164Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
+2026-12-11T18:08:47.022188Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830

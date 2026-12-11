@@ -98,6 +98,34 @@ async fn run() -> Result<()> {
             board.seats(),
             db_path
         );
+        // 恢复体检：把「重启后会发生什么」一句话打给运维。
+        for chat in &config.telegram.allowed_chats {
+            match store.load(&chat.to_string()) {
+                Ok(snapshot) => {
+                    let actions: Vec<serde_json::Value> =
+                        serde_json::from_str(&snapshot.actions).unwrap_or_default();
+                    let status = if snapshot.phase == "finished" {
+                        "已结束 → 不恢复".to_string()
+                    } else if snapshot.phase == "lobby"
+                        && actions.is_empty()
+                        && serde_json::from_str::<serde_json::Value>(&snapshot.users)
+                            .map(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
+                            .unwrap_or(false)
+                    {
+                        "空报名残留 → 启动时忽略".to_string()
+                    } else {
+                        format!(
+                            "将恢复：{} 第 {} 天（{} 个动作）",
+                            snapshot.phase,
+                            snapshot.day,
+                            actions.len()
+                        )
+                    };
+                    println!("恢复体检 chat={chat}：{status}");
+                }
+                Err(_) => println!("恢复体检 chat={chat}：无快照（新局）"),
+            }
+        }
         return Ok(());
     }
     if config.telegram.require_privacy_mode_off {
