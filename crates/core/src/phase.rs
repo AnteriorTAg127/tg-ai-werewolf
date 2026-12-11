@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 一局游戏所处阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// 报名中（未被玩家占用者可按 `/werewolf join` 入座）

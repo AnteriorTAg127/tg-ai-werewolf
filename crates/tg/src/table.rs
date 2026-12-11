@@ -7,7 +7,7 @@
 //! 2. 每次阶段变化后按发言权矩阵调 [`BotPort::restrict_text`]（幂等，见 `werewolf_core::voice`）；
 //! 3. 处理玩家在群里的发言：非发言者删除并私聊提醒（R15），配额用尽删除（R16）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use werewolf_core::{
     Action, Board, ChatPort, GameError, GameEvent, GameState, MessageVerdict, Phase, Role, Seat,
@@ -49,6 +49,7 @@ pub struct Table<P: BotPort> {
     chat: ChatId,
     state: GameState,
     voice: VoiceEngine,
+    ai_seats: BTreeSet<Seat>,
     users: BTreeMap<Seat, UserId>,
     port: P,
     warnings: BTreeMap<Seat, u8>,
@@ -87,6 +88,7 @@ impl<P: BotPort> Table<P> {
             chat,
             state: GameState::new(board, max_days),
             voice: VoiceEngine::new(Vec::new()),
+            ai_seats: BTreeSet::new(),
             users: BTreeMap::new(),
             port,
             warnings: BTreeMap::new(),
@@ -115,6 +117,7 @@ impl<P: BotPort> Table<P> {
             chat,
             state,
             voice,
+            ai_seats: BTreeSet::new(),
             users,
             port,
             warnings: BTreeMap::new(),
@@ -174,6 +177,54 @@ impl<P: BotPort> Table<P> {
         self.voice.join(seat);
         self.flush_after_action(Some(&events));
         Ok(())
+    }
+
+    /// AI 入座：占一个座位但不绑定 Telegram 用户（私聊/禁言对 AI 座位自动跳过）。
+    ///
+    /// # Errors
+    /// 座位已被占用、大厅已开局等返回 [`GameError`]。
+    pub fn seat_ai(&mut self, seat: Seat) -> Result<(), GameError> {
+        if self.users.contains_key(&seat) || self.ai_seats.contains(&seat) {
+            return Err(GameError::InvalidTarget(seat));
+        }
+        let events = self.state.apply(Action::Join { seat })?;
+        self.ai_seats.insert(seat);
+        self.voice.join(seat);
+        self.flush_after_action(Some(&events));
+        Ok(())
+    }
+
+    /// 用 AI 填满剩余空位，返回补位数量。
+    ///
+    /// # Errors
+    /// 大厅已开局等返回 [`GameError`]。
+    pub fn fill_with_ai(&mut self) -> Result<usize, GameError> {
+        let mut filled = 0;
+        for seat in 1..=self.state.board().seats() {
+            if self.users.contains_key(&seat) || self.ai_seats.contains(&seat) {
+                continue;
+            }
+            self.seat_ai(seat)?;
+            filled += 1;
+        }
+        Ok(filled)
+    }
+
+    /// 该座位是否是 AI。
+    #[must_use]
+    pub fn is_ai(&self, seat: Seat) -> bool {
+        self.ai_seats.contains(&seat)
+    }
+
+    /// 全部 AI 座位。
+    #[must_use]
+    pub fn ai_seats(&self) -> &BTreeSet<Seat> {
+        &self.ai_seats
+    }
+
+    /// 以某个座位的身份在群里发言（AI 玩家用；人类发言走群消息）。
+    pub fn say_as(&mut self, seat: Seat, text: &str) {
+        self.say(&format!("💬 {seat} 号：{text}"));
     }
 
     /// 开局。
@@ -479,10 +530,29 @@ impl<P: BotPort> Table<P> {
 
     /// 处理一条 `PollAnswer`；返回是否被接受（非法选项/无进行中的投票 → `false`）。
     pub fn record_poll_answer(&mut self, user: UserId, choices: &[usize]) -> bool {
+        let Some(seat) = self
+            .users
+            .iter()
+            .find(|(_, u)| **u == user)
+            .map(|(s, _)| *s)
+        else {
+            return false;
+        };
+        self.record_poll_answer_seat(seat, choices)
+    }
+
+    /// 当前投票的候选座位（没有进行中的投票 → `None`）。
+    #[must_use]
+    pub fn poll_candidates(&self) -> Option<Vec<Seat>> {
+        self.poll.as_ref().map(|s| s.plan.seats().to_vec())
+    }
+
+    /// 按**座位**记票（AI 座位没有 Telegram 用户，走这条）。
+    pub fn record_poll_answer_seat(&mut self, seat: Seat, choices: &[usize]) -> bool {
         let Some(session) = self.poll.as_mut() else {
             return false;
         };
-        session.votes.record(user, choices, &session.plan).is_some()
+        session.votes.record(seat, choices, &session.plan).is_some()
     }
 
     /// 关闭 Poll 并结算：先把票灌进引擎，再 `Advance` 出结果。
@@ -497,7 +567,7 @@ impl<P: BotPort> Table<P> {
             });
         };
         self.port.stop_poll(self.chat, session.id);
-        let votes = session.votes.to_votes(&self.users);
+        let votes = session.votes.to_votes();
         for vote in votes {
             self.act(
                 None,

@@ -520,6 +520,8 @@ tg-ai-werewolf/
 | **v0.9** | 2026-12-11 | **命令层**：`crates/tg/src/commands.rs`（`/join /leave /start /vote /kick /status /help`，支持 `@bot` 后缀与中文别名、座位号 `1..=MAX_SEATS`）；`Table::run_command` 权限（开局/踢人仅管理员、`admin_player_policy=reject` 时管理员不入座、开局后不许离座、命令回复一律私聊）；`Board::seats()` 访问器；e2e 增 1 例覆盖权限矩阵 |
 | **v0.10** | 2026-12-11 | **teloxide 端口**：`crates/tg/src/telegram.rs` 实现 `BotPort`（`sendMessage`/`restrictChatMember`（文字-only 权限位）/`deleteMessage`/`sendPoll` 非匿名 Regular/`stopPoll`），用 `Handle::block_on` 把同步主持层桥到 tokio 运行时；`PollId` 改为 Poll 消息 id（Telegram 按 message id 关票）；`crates/tg` 增加 `teloxide-core`+`tokio`+`tracing` 依赖（`Cargo.lock` 已离线解析） |
 | **v0.11** | 2026-12-11 | **状态板 + 计时器 + 持久化**：状态板一条消息持续编辑（`send_board`/`edit_text`，节流 `bot.state_board_edit_interval_ms`）；`crates/app/src/room.rs` 计时器超时自动推进、投票阶段自动开 Poll；新增 `crates/store`（rusqlite 0.43 bundled、WAL）：每步 UPSERT `Snapshot{game_id,chat,board_id,phase,max_days,day,actions,users}`，启动时对未结束局按动作历史回放恢复、不重放事件只重新对齐禁言（`crates/app/tests/persistence.rs` 2 例） |
+| **v0.12** | 2026-12-11 | **AI 接入主持层（M4 下半前段）**：`crates/tg` 引入 AI 座位（`seat_ai`/`fill_with_ai`，无 Telegram 用户、禁言与私聊自动跳过）与按座位记票（`PollVotes` 改为座位键，`record_poll_answer_seat` 供 AI 投票）；`crates/app/src/ai.rs` 新增 `AiRunner`：夜间按角色行动（狼刀/查验/女巫双药/守卫）、轮到自己发言时决策并代发、开票后一次性投票，每次决策落 `ai_traces`（两轮 prompt + 原始响应，面板可回放）；`Room::enable_ai(provider, fill)` + `/start` 时 AI 补满空位；`main` 按 `ai.enabled` + `llm.api_key_env` 装配 `OpenAiProvider`（无 key 只警告不影响真人局）；`ai_demo` 全 AI 六人局整局跑通（LLM 全失败走回退），共 116 项测试 |
+
 
 ---
 

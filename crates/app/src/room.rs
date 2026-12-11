@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 use werewolf_core::{Action, Board, Phase, Seat};
 use werewolf_store::{Snapshot, Store};
 use werewolf_tg::{
-    AdminPlayerPolicy, BotPort, ChatId, CommandOutcome, PollId, PollPlan, Table, UserId,
+    AdminPlayerPolicy, BotPort, ChatId, Command, CommandOutcome, PollId, PollPlan, Table, UserId,
+    commands,
 };
+
+use crate::ai::AiRunner;
 
 /// 投递给房间的消息。
 #[derive(Clone, Debug)]
@@ -148,6 +151,12 @@ pub struct Room<P: BotPort> {
     stamp: (Phase, u32),
     /// 上一次刷新状态板的时刻。
     board_at: Instant,
+    /// AI 玩家驱动（未配置 AI 时为 `None`）。
+    ai: Option<AiRunner>,
+    /// 是否在开局时用 AI 补满空位。
+    ai_fill: bool,
+    /// 本局发言文本（AI 的公开上下文；人类发言与 AI 代发都记在这里）。
+    speech_log: Vec<String>,
 }
 
 impl<P: BotPort> Room<P> {
@@ -177,6 +186,9 @@ impl<P: BotPort> Room<P> {
             started: Instant::now(),
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
+            ai: None,
+            ai_fill: false,
+            speech_log: Vec::new(),
         }
     }
 
@@ -184,6 +196,7 @@ impl<P: BotPort> Room<P> {
     pub fn handle(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
         let before = self.stamp;
         let reply = self.handle_inner(cmd);
+        self.drive_ai();
         self.sync_stamp();
         let changed = self.stamp != before;
         self.maybe_refresh_board(changed);
@@ -288,7 +301,21 @@ impl<P: BotPort> Room<P> {
             started: Instant::now(),
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
+            ai: None,
+            ai_fill: false,
+            speech_log: Vec::new(),
         }
+    }
+
+    /// 装配 AI：provider + 是否自动用 AI 补空位（`ai.fill_empty_seats`）。
+    pub fn enable_ai(&mut self, provider: Box<dyn werewolf_ai::Provider + Send>, fill: bool) {
+        tracing::info!(
+            provider = provider.name(),
+            fill,
+            "AI 已启用（AI 座位无 Telegram 用户，禁言与私聊自动跳过）"
+        );
+        self.ai = Some(AiRunner::new(provider));
+        self.ai_fill = fill;
     }
 
     /// 立即刷新一次状态板（房间启动时用）。
@@ -304,9 +331,26 @@ impl<P: BotPort> Room<P> {
                 user,
                 is_admin,
                 text,
-            } => Some(RoomReply::Command(
-                self.table.run_command(user, is_admin, &text),
-            )),
+            } => {
+                if self.ai_fill
+                    && self.table.state().phase() == Phase::Lobby
+                    && matches!(commands::parse(&text), Some(Command::Start))
+                {
+                    match self.table.fill_with_ai() {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!(filled = n, "已用 AI 补满空位"),
+                        Err(err) => tracing::warn!(error = err.zh(), "AI 补位失败"),
+                    }
+                }
+                let outcome = self.table.run_command(user, is_admin, &text);
+                if matches!(outcome, CommandOutcome::Ignore) {
+                    if let Some(speaker) = self.table.speaker() {
+                        self.speech_log
+                            .push(format!("{speaker} 号：{}", text.trim()));
+                    }
+                }
+                Some(RoomReply::Command(outcome))
+            }
             RoomCmd::PollAnswer { user, choices } => {
                 Some(if self.table.record_poll_answer(user, &choices) {
                     RoomReply::VoteAccepted
@@ -379,6 +423,7 @@ impl<P: BotPort> Room<P> {
         match result {
             Ok(_events) => {
                 self.auto_open_poll();
+                self.drive_ai();
                 self.sync_stamp();
                 self.maybe_refresh_board(true);
                 self.persist();
@@ -389,6 +434,25 @@ impl<P: BotPort> Room<P> {
                 None
             }
         }
+    }
+
+    /// 让 AI 走一步；返回实际动作数。
+    fn drive_ai(&mut self) -> usize {
+        let Some(ai) = self.ai.as_mut() else {
+            return 0;
+        };
+        let store = self.persist.as_ref().map(|p| p.store.clone());
+        let game_id = self.table.chat_id().to_string();
+        let acted = ai.drive(
+            &mut self.table,
+            store.as_deref(),
+            &game_id,
+            &self.speech_log,
+        );
+        if acted > 0 {
+            tracing::debug!(acted, "AI 已行动");
+        }
+        acted
     }
 
     /// 进入投票阶段后自动开票（含平票后的 PK 轮）。
@@ -449,6 +513,14 @@ impl RoomHandle {
     }
 }
 
+/// AI 装配参数（`main` 构造 provider 后随房间一起传入）。
+pub struct AiSetup {
+    /// LLM provider。
+    pub provider: Box<dyn werewolf_ai::Provider + Send>,
+    /// 开局时是否用 AI 补满空位。
+    pub fill: bool,
+}
+
 /// 在独立线程上启动房间循环。
 ///
 /// 线程在收到 [`RoomCmd::Close`] 或全部发送端释放后退出。
@@ -459,6 +531,7 @@ pub fn spawn_room<P>(
     timings: Timings,
     port: P,
     persist: Option<Persist>,
+    ai: Option<AiSetup>,
 ) -> (RoomHandle, JoinHandle<()>)
 where
     P: BotPort + Send + 'static,
@@ -473,6 +546,9 @@ where
                 None => Room::with_timings(board, chat, admin_policy, port, timings),
             };
             room.persist = persist;
+            if let Some(setup) = ai {
+                room.enable_ai(setup.provider, setup.fill);
+            }
             room.show_board();
             run_loop(&mut room, &rx);
         })

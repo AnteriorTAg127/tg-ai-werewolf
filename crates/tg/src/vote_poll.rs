@@ -8,8 +8,6 @@ use std::collections::BTreeMap;
 
 use werewolf_core::{Seat, Vote};
 
-use crate::port::UserId;
-
 /// 一次投票的选项表：**选项下标 ↔ 座位**的唯一映射。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollPlan {
@@ -77,10 +75,13 @@ impl PollPlan {
     }
 }
 
-/// 一次 Poll 的累计投票状态：`用户 → 当前选择`（Telegram 允许多次改票/撤票，后者覆盖前者）。
+/// 一次 Poll 的累计投票状态：`投票座位 → 当前选择`。
+///
+/// 以**座位**为键而不是用户 id：AI 座位没有 Telegram 用户，人类玩家和 AI 用同一套票箱
+/// （人类玩家在 `Table` 层先把用户映射成座位）。Telegram 允许多次改票/撤票，后者覆盖前者。
 #[derive(Clone, Debug, Default)]
 pub struct PollVotes {
-    votes: BTreeMap<UserId, Seat>,
+    votes: BTreeMap<Seat, Seat>,
 }
 
 impl PollVotes {
@@ -90,25 +91,25 @@ impl PollVotes {
         Self::default()
     }
 
-    /// 记录一次 `PollAnswer`。
+    /// 记录一次 `PollAnswer`（按投票座位）。
     ///
-    /// - `choices` 为空：Telegram 的「撤票」语义，移除该用户的票，返回 `Some(None)`；
+    /// - `choices` 为空：Telegram 的「撤票」语义，移除该座位的票，返回 `Some(None)`；
     /// - 多选或越界：视为非法回答，不改动状态并返回 `None`；
     /// - 单选：记票（覆盖旧票），返回 `Some(Some(座位))`。
     pub fn record(
         &mut self,
-        user: UserId,
+        voter: Seat,
         choices: &[usize],
         plan: &PollPlan,
     ) -> Option<Option<Seat>> {
         match choices {
             [] => {
-                self.votes.remove(&user);
+                self.votes.remove(&voter);
                 Some(None)
             }
             [index] => {
                 let seat = plan.seat_at(*index)?;
-                self.votes.insert(user, seat);
+                self.votes.insert(voter, seat);
                 Some(Some(seat))
             }
             _ => None,
@@ -127,14 +128,14 @@ impl PollVotes {
         self.votes.is_empty()
     }
 
-    /// 把票箱翻译成引擎票；`users` 是座位→用户的当前映射（只统计在座的）。
+    /// 把票箱翻译成引擎票。
     ///
     /// 没投的人不出现在结果里（等价弃票，`Vote::abstain` 不参与计票）。
     #[must_use]
-    pub fn to_votes(&self, users: &BTreeMap<Seat, UserId>) -> Vec<Vote> {
-        users
+    pub fn to_votes(&self) -> Vec<Vote> {
+        self.votes
             .iter()
-            .filter_map(|(seat, user)| self.votes.get(user).map(|target| Vote::new(*seat, *target)))
+            .map(|(seat, target)| Vote::new(*seat, *target))
             .collect()
     }
 }
@@ -142,10 +143,6 @@ impl PollVotes {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn users(spec: &[(Seat, UserId)]) -> BTreeMap<Seat, UserId> {
-        spec.iter().copied().collect()
-    }
 
     #[test]
     fn plan_maps_labels_and_seats() {
@@ -164,32 +161,28 @@ mod tests {
     fn record_overwrites_and_retracts() {
         let plan = PollPlan::exile(&[1, 2, 3], 1);
         let mut votes = PollVotes::new();
-        assert_eq!(votes.record(900, &[1], &plan), Some(Some(2)));
-        assert_eq!(votes.record(900, &[2], &plan), Some(Some(3)), "改票覆盖");
+        assert_eq!(votes.record(2, &[1], &plan), Some(Some(2)));
+        assert_eq!(votes.record(2, &[2], &plan), Some(Some(3)), "改票覆盖");
         assert_eq!(votes.len(), 1);
-        assert_eq!(votes.record(900, &[], &plan), Some(None), "撤票");
+        assert_eq!(votes.record(2, &[], &plan), Some(None), "撤票");
         assert!(votes.is_empty());
-        assert_eq!(votes.record(900, &[9], &plan), None, "越界非法");
+        assert_eq!(votes.record(2, &[9], &plan), None, "越界非法");
         assert_eq!(
-            votes.record(900, &[0, 1], &plan),
+            votes.record(2, &[0, 1], &plan),
             None,
             "单选 Poll 不允许多选"
         );
-        assert_eq!(votes.record(900, &[0, 1], &plan), None);
+        assert_eq!(votes.record(2, &[0, 1], &plan), None);
     }
 
     #[test]
-    fn to_votes_only_counts_seated_voters() {
+    fn to_votes_maps_voter_seats() {
         let plan = PollPlan::exile(&[1, 2, 3], 1);
         let mut votes = PollVotes::new();
-        votes.record(101, &[0], &plan); // 1 号
-        votes.record(103, &[2], &plan); // 3 号
-        votes.record(404, &[1], &plan); // 未入座的人
-        let mut map = users(&[(1, 101), (2, 102), (3, 103)]);
-        let result = votes.to_votes(&map);
-        assert_eq!(result, vec![Vote::new(1, 1), Vote::new(3, 3)]);
-
-        map.remove(&3);
-        assert_eq!(votes.to_votes(&map), vec![Vote::new(1, 1)], "退群者不计票");
+        votes.record(1, &[0], &plan);
+        votes.record(3, &[2], &plan);
+        assert_eq!(votes.to_votes(), vec![Vote::new(1, 1), Vote::new(3, 3)]);
+        votes.record(3, &[], &plan);
+        assert_eq!(votes.to_votes(), vec![Vote::new(1, 1)], "撤票后不计");
     }
 }

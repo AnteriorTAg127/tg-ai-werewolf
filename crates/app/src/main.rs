@@ -27,7 +27,11 @@ use teloxide_core::prelude::Requester;
 use teloxide_core::types::{ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId};
 use tracing::{info, warn};
 
-use werewolf_app::{Config, RoomCmd, RoomHandle, Timings, room::Persist, spawn_room};
+use werewolf_app::{
+    Config, RoomCmd, RoomHandle, Timings,
+    room::{AiSetup, Persist},
+    spawn_room,
+};
 use werewolf_store::Store;
 use werewolf_tg::telegram::PollRegistry;
 use werewolf_tg::{TeloxidePort, join_link, parse_start};
@@ -85,6 +89,16 @@ async fn run() -> Result<()> {
         Err(err) => warn!(%err, "清理过期快照失败"),
     }
     info!(path = %db_path, "快照库就绪");
+    // AI 补位：需要 LLM key（`llm.api_key_env` 指定的环境变量）；没有 key 就只跑真人对局。
+    let ai_key = std::env::var(&config.llm.api_key_env).unwrap_or_default();
+    let ai_ready = config.ai.enabled && !ai_key.trim().is_empty();
+    if config.ai.enabled && !ai_ready {
+        warn!(
+            env = %config.llm.api_key_env,
+            "AI 已开启但没有读到 API key：AI 补位/对局暂时停用（只影响 AI 玩家）"
+        );
+    }
+    info!(ai = ai_ready, fill = config.ai.fill_empty_seats, "AI 装配");
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
@@ -96,6 +110,21 @@ async fn run() -> Result<()> {
             store: Arc::clone(&store),
             restore,
         };
+        let ai = ai_ready.then(|| {
+            let mut provider = werewolf_ai::OpenAiProvider::new(
+                &config.llm.base_url,
+                &config.llm.model,
+                ai_key.trim(),
+                60,
+            );
+            if !config.net.proxy_url.is_empty() {
+                provider = provider.with_proxy(Some(&config.net.proxy_url));
+            }
+            AiSetup {
+                provider: Box::new(provider),
+                fill: config.ai.fill_empty_seats,
+            }
+        });
         let (handle, join) = spawn_room(
             board.clone(),
             *chat,
@@ -103,6 +132,7 @@ async fn run() -> Result<()> {
             timings,
             port,
             Some(persist),
+            ai,
         );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
         rooms.lock().expect("rooms").insert(*chat, handle);

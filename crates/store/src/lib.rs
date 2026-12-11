@@ -101,6 +101,12 @@ impl Store {
                  game_id TEXT NOT NULL,
                  payload TEXT NOT NULL,
                  PRIMARY KEY (game_id, seq)
+             );
+             CREATE TABLE IF NOT EXISTS ai_traces (
+                 seq     INTEGER NOT NULL,
+                 game_id TEXT NOT NULL,
+                 payload TEXT NOT NULL,
+                 PRIMARY KEY (game_id, seq)
              );",
         )?;
         Ok(())
@@ -215,6 +221,28 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 追加一条 AI 决策轨迹（`docs/PLAN.md` M4；供监看面板查看 prompt 与原始响应）。
+    pub fn append_trace(&self, game_id: &str, seq: u64, payload: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        conn.execute(
+            "INSERT OR REPLACE INTO ai_traces (seq, game_id, payload) VALUES (?1, ?2, ?3)",
+            rusqlite::params![i64::try_from(seq).unwrap_or(i64::MAX), game_id, payload],
+        )?;
+        Ok(())
+    }
+
+    /// 某局全部 AI 决策轨迹，按 seq 升序。
+    pub fn traces(&self, game_id: &str) -> Result<Vec<(u64, String)>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt =
+            conn.prepare("SELECT seq, payload FROM ai_traces WHERE game_id = ?1 ORDER BY seq ASC")?;
+        let rows = stmt.query_map([game_id], |row| {
+            let seq: i64 = row.get(0)?;
+            Ok((u64::try_from(seq).unwrap_or(0), row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 某局已落库的最大事件 seq（没有则 0）。
     ///
     /// # Errors
@@ -241,6 +269,13 @@ impl Store {
         }
         let cutoff = i64::from(retain_days) * 86_400;
         let conn = self.conn.lock().expect("store lock");
+        conn.execute(
+            "DELETE FROM ai_traces WHERE game_id IN (
+                 SELECT game_id FROM games
+                 WHERE phase = 'finished' AND updated_at < unixepoch() - ?1
+             )",
+            [cutoff],
+        )?;
         conn.execute(
             "DELETE FROM events WHERE game_id IN (
                  SELECT game_id FROM games
@@ -304,6 +339,21 @@ mod tests {
         let list = store.unfinished().expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].game_id, "g1");
+    }
+
+    #[test]
+    fn traces_roundtrip_and_purge() {
+        let store = Store::open_in_memory().expect("store");
+        store
+            .append_trace("g1", 1, "{\"raw\":\"a\"}")
+            .expect("trace");
+        store
+            .append_trace("g1", 2, "{\"raw\":\"b\"}")
+            .expect("trace");
+        let traces = store.traces("g1").expect("traces");
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[1].0, 2);
+        assert!(store.traces("g2").expect("none").is_empty());
     }
 
     #[test]

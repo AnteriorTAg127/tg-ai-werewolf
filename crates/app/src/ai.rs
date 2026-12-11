@@ -1,0 +1,408 @@
+//! AI 玩家驱动：把 `werewolf-ai` 的决策接进主持层（`docs/PLAN.md` M4）。
+//!
+//! - AI 座位没有 Telegram 用户：私聊/禁言自动跳过，发言由 Bot 以「N 号：…」代发；
+//! - 决策时机：夜间各自行动、轮到自己发言、投票阶段开 Poll 后一次性投票；
+//! - 每个决策都留 `Trace`（两轮 prompt + 原始响应），有库就落 `ai_traces` 表。
+
+use std::collections::BTreeSet;
+
+use werewolf_ai::{AiContext, DecisionOutcome, Engine, Provider, Trace};
+use werewolf_core::{Action, Faction, Phase, Role, Seat};
+use werewolf_store::Store;
+use werewolf_tg::port::BotPort;
+use werewolf_tg::table::Table;
+
+/// 一次驱动最多产生的决策数（防御死循环）。
+const MAX_DECISIONS_PER_DRIVE: usize = 12;
+
+/// AI 玩家集合与它们的决策引擎。
+pub struct AiRunner {
+    engine: Engine<Box<dyn Provider + Send>>,
+    /// 已行动标记：`(天, 阶段, 座位)`，避免同一夜/同一轮重复行动。
+    acted: BTreeSet<(u32, Phase, Seat)>,
+    /// 已发言标记。
+    spoke: BTreeSet<(u32, Phase, Seat)>,
+    /// 已投票标记。
+    voted: BTreeSet<(u32, Phase, Seat)>,
+    trace_seq: u64,
+}
+
+impl AiRunner {
+    /// 用给定 provider 建一个 AI 驱动。
+    #[must_use]
+    pub fn new(provider: Box<dyn Provider + Send>) -> Self {
+        Self {
+            engine: Engine::new(provider),
+            acted: BTreeSet::new(),
+            spoke: BTreeSet::new(),
+            voted: BTreeSet::new(),
+            trace_seq: 0,
+        }
+    }
+
+    /// provider 名称（日志/状态用）。
+    #[must_use]
+    pub fn provider_name(&self) -> &str {
+        self.engine.provider_name()
+    }
+
+    /// 驱动一步：按当前阶段让该行动的 AI 行动，返回动作数量。
+    pub fn drive<P: BotPort>(
+        &mut self,
+        table: &mut Table<P>,
+        store: Option<&Store>,
+        game_id: &str,
+        speech_log: &[String],
+    ) -> usize {
+        let mut count = 0;
+        for _ in 0..MAX_DECISIONS_PER_DRIVE {
+            let did = match table.state().phase() {
+                Phase::Night => self.night_action(table, store, game_id, speech_log),
+                Phase::Dawn | Phase::Speaking | Phase::PkSpeaking | Phase::LastWords => {
+                    self.speech(table, store, game_id, speech_log)
+                }
+                Phase::Voting | Phase::PkVoting => self.vote(table, store, game_id, speech_log),
+                Phase::Lobby | Phase::Finished => false,
+            };
+            if !did {
+                break;
+            }
+            count += 1;
+        }
+        count
+    }
+
+    fn night_action<P: BotPort>(
+        &mut self,
+        table: &mut Table<P>,
+        store: Option<&Store>,
+        game_id: &str,
+        speech_log: &[String],
+    ) -> bool {
+        let state = table.state();
+        let day = state.day();
+        let phase = state.phase();
+        let alive = state.alive_seats();
+        let ai_seats: Vec<Seat> = table
+            .ai_seats()
+            .iter()
+            .copied()
+            .filter(|s| alive.contains(s))
+            .collect();
+        let Some(seat) = ai_seats
+            .into_iter()
+            .find(|s| !self.acted.contains(&(day, phase, *s)))
+        else {
+            return false;
+        };
+        let Some(player) = table.state().player(seat) else {
+            return false;
+        };
+        let role = player.role;
+        let ctx = build_context(table, seat, speech_log, &alive);
+        let (outcome, trace) = self.engine.decide(&ctx);
+        let action = self.pick_action(table, seat, role, &outcome);
+        self.record_trace(store, game_id, seat, &trace, &outcome);
+        self.acted.insert((day, phase, seat));
+        match action {
+            Some(action) => {
+                tracing::info!(seat, ?role, "AI 夜间行动");
+                let _ = table.act(Some(seat), action);
+            }
+            None => tracing::debug!(seat, ?role, "AI 夜间不行动"),
+        }
+        true
+    }
+
+    fn speech<P: BotPort>(
+        &mut self,
+        table: &mut Table<P>,
+        store: Option<&Store>,
+        game_id: &str,
+        speech_log: &[String],
+    ) -> bool {
+        let state = table.state();
+        let day = state.day();
+        let phase = state.phase();
+        let Some(speaker) = state.speaker() else {
+            return false;
+        };
+        if !table.is_ai(speaker) || self.spoke.contains(&(day, phase, speaker)) {
+            return false;
+        }
+        let alive = state.alive_seats();
+        let ctx = build_context(table, speaker, speech_log, &alive);
+        let (outcome, trace) = self.engine.decide(&ctx);
+        let text = outcome
+            .decision
+            .speech
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{} 号发言：本轮先过。", speaker));
+        self.record_trace(store, game_id, speaker, &trace, &outcome);
+        self.spoke.insert((day, phase, speaker));
+        table.say_as(speaker, &text);
+        // 说完立即把发言权交给下一位（AI 不需等满时长）。
+        let _ = table.advance();
+        true
+    }
+
+    fn vote<P: BotPort>(
+        &mut self,
+        table: &mut Table<P>,
+        store: Option<&Store>,
+        game_id: &str,
+        speech_log: &[String],
+    ) -> bool {
+        if !table.poll_open() {
+            return false;
+        }
+        let Some(candidates) = table.poll_candidates() else {
+            return false;
+        };
+        let state = table.state();
+        let day = state.day();
+        let phase = state.phase();
+        let alive = state.alive_seats();
+        let voters: Vec<Seat> = table
+            .ai_seats()
+            .iter()
+            .copied()
+            .filter(|s| alive.contains(s))
+            .filter(|s| !self.voted.contains(&(day, phase, *s)))
+            .collect();
+        let Some(seat) = voters.into_iter().next() else {
+            return false;
+        };
+        let ctx = build_context(table, seat, speech_log, &alive);
+        let (outcome, trace) = self.engine.decide(&ctx);
+        let target = outcome
+            .decision
+            .vote
+            .or(outcome.decision.target)
+            .or_else(|| {
+                outcome
+                    .decision
+                    .action
+                    .as_ref()
+                    .and_then(|a| a.parse().ok())
+            })
+            .filter(|t| candidates.contains(t) && *t != seat);
+        self.record_trace(store, game_id, seat, &trace, &outcome);
+        self.voted.insert((day, phase, seat));
+        if let Some(target) = target {
+            if let Some(index) = candidates.iter().position(|c| *c == target) {
+                table.record_poll_answer_seat(seat, &[index]);
+                tracing::info!(seat, target, "AI 投票");
+                return true;
+            }
+        }
+        // 不投 = 弃票，也视为已决定。
+        tracing::info!(seat, "AI 弃票");
+        true
+    }
+
+    fn pick_action<P: BotPort>(
+        &self,
+        table: &Table<P>,
+        seat: Seat,
+        role: Role,
+        outcome: &DecisionOutcome,
+    ) -> Option<Action> {
+        let alive = table.state().alive_seats();
+        let target = outcome
+            .decision
+            .target
+            .or(outcome.decision.vote)
+            .filter(|t| alive.contains(t));
+        match role {
+            Role::Wolf => Some(Action::WolfKill {
+                seat,
+                target: target.or_else(|| {
+                    alive
+                        .iter()
+                        .copied()
+                        .find(|t| !is_teammate(table, seat, *t))
+                }),
+            }),
+            Role::Seer => {
+                let t = target.filter(|t| *t != seat).or_else(|| {
+                    alive.iter().copied().find(|t| {
+                        *t != seat
+                            && !table
+                                .state()
+                                .night()
+                                .seer_checks
+                                .iter()
+                                .any(|(_, x, _)| x == t)
+                    })
+                })?;
+                Some(Action::SeerCheck { seat, target: t })
+            }
+            Role::Witch => {
+                let action = outcome.decision.action.as_deref().unwrap_or("skip");
+                if action == "heal" && !table.state().heal_used() {
+                    Some(Action::WitchHeal { seat })
+                } else if action == "poison" && !table.state().poison_used() {
+                    target.map(|t| Action::WitchPoison { seat, target: t })
+                } else {
+                    None
+                }
+            }
+            Role::Guard => {
+                let t = target
+                    .filter(|t| Some(*t) != table.state().last_guard())
+                    .or_else(|| {
+                        alive
+                            .iter()
+                            .copied()
+                            .find(|t| Some(*t) != table.state().last_guard())
+                    })?;
+                Some(Action::GuardProtect { seat, target: t })
+            }
+            Role::Villager | Role::Hunter | Role::Idiot => None,
+        }
+    }
+
+    fn record_trace(
+        &mut self,
+        store: Option<&Store>,
+        game_id: &str,
+        seat: Seat,
+        trace: &Trace,
+        outcome: &DecisionOutcome,
+    ) {
+        self.trace_seq += 1;
+        let Some(store) = store else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "seat": seat,
+            "source": format!("{:?}", outcome.source).to_lowercase(),
+            "request": {"system": trace.request.system, "user": trace.request.user},
+            "raw_response": trace.raw_response,
+            "retry_request": trace.retry_request.as_ref().map(|r| serde_json::json!({"system": r.system, "user": r.user})),
+            "retry_response": trace.retry_response,
+            "decision": {
+                "speech": outcome.decision.speech,
+                "vote": outcome.decision.vote,
+                "target": outcome.decision.target,
+                "action": outcome.decision.action,
+                "confidence": outcome.decision.confidence,
+            },
+        });
+        if let Err(err) = store.append_trace(game_id, self.trace_seq, &payload.to_string()) {
+            tracing::warn!(%err, "AI 轨迹落库失败");
+        }
+    }
+}
+
+fn is_teammate<P: BotPort>(table: &Table<P>, seat: Seat, other: Seat) -> bool {
+    let state = table.state();
+    match (state.player(seat), state.player(other)) {
+        (Some(a), Some(b)) => {
+            a.role.faction() == Faction::Wolf && b.role.faction() == Faction::Wolf
+        }
+        _ => false,
+    }
+}
+
+/// 按视角构建 AI 上下文：只包含这一座位该知道的私密信息。
+fn build_context<P: BotPort>(
+    table: &Table<P>,
+    seat: Seat,
+    speech_log: &[String],
+    alive: &[Seat],
+) -> AiContext {
+    let state = table.state();
+    let Some(player) = state.player(seat) else {
+        return AiContext {
+            seat,
+            role: Role::Villager,
+            side: "好人阵营".to_string(),
+            teammates: Vec::new(),
+            private_notes: Vec::new(),
+            public_log: Vec::new(),
+            phase: state.phase(),
+            day: state.day(),
+            alive: alive.to_vec(),
+            legal_targets: alive.to_vec(),
+        };
+    };
+    let mut private_notes = Vec::new();
+    let mut teammates = Vec::new();
+    match player.role {
+        Role::Wolf => {
+            for other in state.alive_seats() {
+                if other != seat && is_teammate(table, seat, other) {
+                    teammates.push(other);
+                }
+            }
+            let votes: Vec<String> = state
+                .night()
+                .wolf_votes
+                .iter()
+                .map(|(w, t)| format!("{w} 号想刀 {t} 号"))
+                .collect();
+            if !votes.is_empty() {
+                private_notes.push(format!("今晚狼队提刀：{}", votes.join("，")));
+            }
+        }
+        Role::Seer => {
+            for (_, target, is_wolf) in &state.night().seer_checks {
+                private_notes.push(format!(
+                    "查验记录：{target} 号是{}",
+                    if *is_wolf { "狼人" } else { "好人" }
+                ));
+            }
+        }
+        Role::Witch => {
+            private_notes.push(format!(
+                "解药：{}；毒药：{}",
+                if state.heal_used() {
+                    "已用"
+                } else {
+                    "未用"
+                },
+                if state.poison_used() {
+                    "已用"
+                } else {
+                    "未用"
+                },
+            ));
+            if let Some(knife) = state.night().knife {
+                private_notes.push(format!("今晚刀口：{knife} 号"));
+            }
+        }
+        Role::Guard => {
+            if let Some(last) = state.last_guard() {
+                private_notes.push(format!("上一夜守了 {last} 号（不能连守）"));
+            }
+        }
+        _ => {}
+    }
+    let mut public_log: Vec<String> = state.events().iter().map(|ev| ev.text.clone()).collect();
+    public_log.extend(speech_log.iter().cloned());
+    let legal_targets = match player.role {
+        Role::Wolf => alive.iter().copied().filter(|t| *t != seat).collect(),
+        Role::Seer | Role::Guard => alive.iter().copied().filter(|t| *t != seat).collect(),
+        Role::Witch => alive.to_vec(),
+        _ => alive.to_vec(),
+    };
+    AiContext {
+        seat,
+        role: player.role,
+        side: match player.role.faction() {
+            Faction::Wolf => "狼人阵营",
+            Faction::Good => "好人阵营",
+        }
+        .to_string(),
+        teammates,
+        private_notes,
+        public_log,
+        phase: state.phase(),
+        day: state.day(),
+        alive: alive.to_vec(),
+        legal_targets,
+    }
+}

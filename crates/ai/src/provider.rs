@@ -132,3 +132,13 @@ impl Provider for MockProvider {
         }
     }
 }
+
+impl Provider for Box<dyn Provider + Send> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn complete(&mut self, request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
+        (**self).complete(request)
+    }
+}

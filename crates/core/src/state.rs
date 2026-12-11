@@ -365,11 +365,34 @@ impl GameState {
         v
     }
 
+    /// 夜间缓冲（AI 决策与监看用）。
+    #[must_use]
+    pub fn night(&self) -> &NightBuffer {
+        &self.night
+    }
+
+    /// 女巫解药是否已用。
+    #[must_use]
+    pub fn heal_used(&self) -> bool {
+        self.heal_used
+    }
+
+    /// 女巫毒药是否已用。
+    #[must_use]
+    pub fn poison_used(&self) -> bool {
+        self.poison_used
+    }
+
+    /// 上一夜守卫守的座位。
+    #[must_use]
+    pub fn last_guard(&self) -> Option<Seat> {
+        self.last_guard
+    }
+
     /// 当前唯一允许发文字的人（`None` = 全员禁言）。
     ///
     /// 只有遗言 / 轮流发言 / PK 发言阶段且轮到某人时返回 `Some`；
     /// 夜晚、天亮播报、投票、局终一律 `None`（`docs/RULES.md` §7）。
-    #[must_use]
     pub fn speaker(&self) -> Option<Seat> {
         match self.phase {
             Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => self.speaker,

@@ -2023,6 +2023,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "werewolf-ai",
  "werewolf-core",
  "werewolf-store",
  "werewolf-tg",

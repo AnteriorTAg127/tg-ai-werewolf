@@ -5,9 +5,11 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod ai;
 pub mod config;
 pub mod room;
 
+pub use ai::AiRunner;
 pub use config::{Config, ConfigError};
 pub use room::{Room, RoomCmd, RoomHandle, RoomReply, Timings, spawn_room};
 
