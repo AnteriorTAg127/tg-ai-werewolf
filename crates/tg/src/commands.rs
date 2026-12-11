@@ -182,7 +182,8 @@ pub fn help_text() -> &'static str {
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
      /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
-     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/help 本条帮助"
+     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n\
+     /demo 全 AI 演示局（仅管理员，ai.demo_mode=true）\n/help 本条帮助"
 }
 
 #[cfg(test)]
@@ -213,6 +214,7 @@ mod tests {
             "/badge",
             "/unlock-all",
             "/doctor",
+            "/demo",
             "/help",
         ] {
             assert!(
@@ -229,6 +231,7 @@ mod tests {
             "/badge 2",
             "/unlock-all",
             "/doctor",
+            "/demo",
             "/help",
         ] {
             assert!(parse(sample).is_some(), "无法解析 {sample}");
