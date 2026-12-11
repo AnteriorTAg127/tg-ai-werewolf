@@ -146,6 +146,8 @@ pub struct RestoreData {
     pub max_messages: u8,
     /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
     pub side_rules: werewolf_core::SideRules,
+    /// 投票介质（`vote.mode`）。
+    pub vote_mode: werewolf_tg::VoteMode,
 }
 
 /// 持久化配置：一个共享的 store + 可选的恢复数据。
@@ -346,6 +348,7 @@ impl<P: BotPort> Room<P> {
                 users: data.users,
                 max_messages: data.max_messages,
                 side_rules: data.side_rules,
+                vote_mode: data.vote_mode,
             },
             &data.actions,
             port,
@@ -732,6 +735,8 @@ pub struct RoomSetup {
     pub max_messages: u8,
     /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
     pub side_rules: werewolf_core::SideRules,
+    /// 投票介质（`vote.mode`）。
+    pub vote_mode: werewolf_tg::VoteMode,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -780,6 +785,7 @@ where
             room.table.set_pk_tie(setup.pk_tie);
             room.table.set_max_messages(setup.max_messages);
             room.table.set_side_rules(setup.side_rules);
+            room.table.set_vote_mode(setup.vote_mode);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }
@@ -839,6 +845,7 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
         pk_tie: werewolf_core::PkTie::default(),
         max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
         side_rules: werewolf_core::SideRules::default(),
+        vote_mode: werewolf_tg::VoteMode::default(),
     })
 }
 

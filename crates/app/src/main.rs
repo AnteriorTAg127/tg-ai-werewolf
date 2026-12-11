@@ -264,6 +264,11 @@ async fn run() -> Result<()> {
                 werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
             };
             data.max_messages = config.speech.max_messages_per_turn;
+            data.vote_mode = match config.vote.mode {
+                werewolf_app::config::VoteMode::Auto => werewolf_tg::VoteMode::Auto,
+                werewolf_app::config::VoteMode::Poll => werewolf_tg::VoteMode::Poll,
+                werewolf_app::config::VoteMode::Buttons => werewolf_tg::VoteMode::Buttons,
+            };
             data.side_rules = werewolf_core::SideRules {
                 self_save_first_night: config.witch.self_save_first_night,
                 self_save_any: config.witch.self_save_any,
@@ -335,6 +340,11 @@ async fn run() -> Result<()> {
                     werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
                 },
                 max_messages: config.speech.max_messages_per_turn,
+                vote_mode: match config.vote.mode {
+                    werewolf_app::config::VoteMode::Auto => werewolf_tg::VoteMode::Auto,
+                    werewolf_app::config::VoteMode::Poll => werewolf_tg::VoteMode::Poll,
+                    werewolf_app::config::VoteMode::Buttons => werewolf_tg::VoteMode::Buttons,
+                },
                 side_rules: werewolf_core::SideRules {
                     self_save_first_night: config.witch.self_save_first_night,
                     self_save_any: config.witch.self_save_any,

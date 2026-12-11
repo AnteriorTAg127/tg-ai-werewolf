@@ -74,6 +74,7 @@ fn run_groups(group_count: usize, budget: Duration) {
                 pk_tie: werewolf_core::PkTie::default(),
                 max_messages: 3,
                 side_rules: werewolf_core::SideRules::default(),
+                vote_mode: werewolf_tg::VoteMode::default(),
                 ai: None,
                 sheriff: None,
             },

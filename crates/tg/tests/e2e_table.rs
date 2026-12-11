@@ -861,3 +861,46 @@ fn guard_rules_from_config_are_applied() {
         guard_no_repeat: true,
     }));
 }
+
+#[test]
+fn vote_mode_buttons_forces_buttons_even_when_poll_fits() {
+    use werewolf_tg::VoteMode;
+
+    fn table_with_mode(mode: VoteMode) -> Table<RecordingBot> {
+        let mut table = Table::new(
+            by_id("six").expect("six"),
+            99,
+            CHAT,
+            RecordingBot::default(),
+        );
+        for seat in 1..=6 {
+            table.seat(seat, user_of(seat)).expect("入座");
+        }
+        table.start(11).expect("开局");
+        table.set_vote_mode(mode);
+        // 推进到投票：夜→天亮→发言×6。
+        for _ in 0..20 {
+            if table.state().phase() == Phase::Voting {
+                break;
+            }
+            table.act(None, Action::Advance).expect("推进");
+        }
+        assert_eq!(table.state().phase(), Phase::Voting);
+        table
+    }
+
+    let mut auto = table_with_mode(VoteMode::Auto);
+    let (id, _) = auto.open_poll().expect("应发起投票");
+    assert_ne!(id, 0, "Auto：6 人时应使用原生 Poll");
+
+    let mut buttons = table_with_mode(VoteMode::Buttons);
+    let (id, _) = buttons.open_poll().expect("应发起投票");
+    assert_eq!(id, 0, "Buttons：强制按钮，不应创建 Poll");
+    assert!(
+        buttons.port().calls.iter().any(|c| matches!(
+            c,
+            Call::Text(_, t) if t.contains("vote.mode=buttons")
+        )),
+        "按钮消息应说明按配置强制按钮"
+    );
+}

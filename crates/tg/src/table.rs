@@ -49,6 +49,18 @@ pub enum HandleMessage {
     QuotaExhausted,
 }
 
+/// 投票介质（`vote.mode`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoteMode {
+    /// 存活 ≤10 用原生 Poll，否则按钮。
+    #[default]
+    Auto,
+    /// 一律 Poll（选项 >10 时 API 不支持，自动回退按钮并提示）。
+    Poll,
+    /// 一律按钮。
+    Buttons,
+}
+
 /// 一张桌子（一个群的一局游戏）。
 #[derive(Debug)]
 pub struct Table<P: BotPort> {
@@ -60,6 +72,7 @@ pub struct Table<P: BotPort> {
     port: P,
     warnings: BTreeMap<Seat, u8>,
     poll: Option<PollSession>,
+    vote_mode: VoteMode,
     admin_policy: AdminPlayerPolicy,
     board: Option<MessageId>,
     /// 是否允许 `/werewolf demo`（`ai.demo_mode`）。
@@ -120,6 +133,8 @@ pub struct TableRestore {
     pub max_messages: u8,
     /// 女巫/猎人细则。
     pub side_rules: werewolf_core::SideRules,
+    /// 投票介质。
+    pub vote_mode: VoteMode,
 }
 
 impl<P: BotPort> Table<P> {
@@ -135,6 +150,7 @@ impl<P: BotPort> Table<P> {
             port,
             warnings: BTreeMap::new(),
             poll: None,
+            vote_mode: VoteMode::Auto,
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
             demo_allowed: false,
@@ -158,6 +174,7 @@ impl<P: BotPort> Table<P> {
             actions,
         );
         state.set_side_rules(restore.side_rules);
+        let vote_mode = restore.vote_mode;
         let voice = VoiceEngine::new(restore.users.keys().copied().collect())
             .with_max_messages(restore.max_messages);
         let users = restore.users;
@@ -171,6 +188,7 @@ impl<P: BotPort> Table<P> {
             port,
             warnings: BTreeMap::new(),
             poll: None,
+            vote_mode,
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
             demo_allowed: false,
@@ -357,6 +375,11 @@ impl<P: BotPort> Table<P> {
     /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
     pub fn set_side_rules(&mut self, rules: werewolf_core::SideRules) {
         self.state.set_side_rules(rules);
+    }
+
+    /// 投票介质（`vote.mode`）。
+    pub fn set_vote_mode(&mut self, mode: VoteMode) {
+        self.vote_mode = mode;
     }
 
     /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
@@ -928,8 +951,9 @@ impl<P: BotPort> Table<P> {
         if plan.is_empty() {
             return None;
         }
-        // 原生 Poll 最多 10 个选项；11+ 改用内联按钮，计票走同一条 vote 路径。
-        let id = if plan.len() <= POLL_OPTION_LIMIT {
+        // 原生 Poll 最多 10 个选项；11+ 或强制按钮时改用内联按钮，计票走同一条 vote 路径。
+        let use_poll = self.vote_mode != VoteMode::Buttons && plan.len() <= POLL_OPTION_LIMIT;
+        let id = if use_poll {
             self.port
                 .create_poll(self.chat, plan.question(), &plan.labels())
         } else {
@@ -943,11 +967,12 @@ impl<P: BotPort> Table<P> {
                     )
                 })
                 .collect();
-            let text = format!(
-                "{}（候选 {} 人，超过原生 Poll 上限，改用按钮；可重复点击改票）",
-                plan.question(),
-                plan.len()
-            );
+            let why = if self.vote_mode == VoteMode::Buttons {
+                "按 vote.mode=buttons 配置"
+            } else {
+                "候选超过原生 Poll 上限（10）"
+            };
+            let text = format!("{}（{why}，改用按钮；可重复点击改票）", plan.question());
             self.port.send_buttons(self.chat, &text, &buttons);
             0
         };
