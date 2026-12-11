@@ -378,6 +378,7 @@ impl<P: BotPort> Table<P> {
     }
 
     /// 投票介质（`vote.mode`）。
+    /// 设置投票介质（`vote.mode`）。
     pub fn set_vote_mode(&mut self, mode: VoteMode) {
         self.vote_mode = mode;
     }

@@ -950,3 +950,39 @@ fn explode_command_is_wolf_only() {
     ));
     assert_eq!(table.state().phase(), Phase::Night);
 }
+
+#[test]
+fn vote_mode_poll_forces_native_poll() {
+    let mut table = Table::new(
+        by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    table.set_vote_mode(werewolf_tg::VoteMode::Poll);
+    for seat in 1..=6 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.start(3).expect("开局");
+    for _ in 0..3 {
+        if table.state().phase() == Phase::Speaking {
+            break;
+        }
+        table.act(None, Action::Advance).expect("推进");
+    }
+    assert_eq!(table.state().phase(), Phase::Speaking);
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let poll = table.open_poll().expect("投票阶段应能开投票");
+    assert_eq!(poll.1.len(), 6);
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Poll(_))),
+        "vote.mode=poll 时必须发起原生投票：{:?}",
+        table.port().calls
+    );
+}
