@@ -22,12 +22,13 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use teloxide_core::Bot;
+use teloxide_core::errors::{ApiError, RequestError};
 use teloxide_core::payloads::{AnswerCallbackQuerySetters, GetUpdatesSetters};
 use teloxide_core::prelude::Requester;
 use teloxide_core::types::{
     CallbackQuery, ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId,
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use werewolf_app::{
     Config, RoomCmd, RoomHandle, Timings,
@@ -305,8 +306,14 @@ async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
     let _ = answer.text(text).await;
 }
 
+/// 失败后的下一次退避秒数（从 2 秒起翻倍，封顶 60 秒）。
+fn next_backoff(current: u64) -> u64 {
+    current.saturating_mul(2).min(60)
+}
+
 async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
     let mut offset: i32 = 0;
+    let mut backoff: u64 = 2;
     loop {
         let updates: Vec<Update> = tokio::select! {
             _ = tokio::signal::ctrl_c() => {
@@ -315,11 +322,28 @@ async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
             }
             updates = bot.get_updates().offset(offset).timeout(10).limit(100) => {
                 match updates {
-                    Ok(list) => list,
+                    Ok(list) => {
+                        backoff = 2;
+                        list
+                    }
                     Err(err) => {
-                        // 网络抖动/代理断线不该让 Bot 退出；退避后继续拉。
-                        warn!(%err, "getUpdates 失败，退避重试");
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        // 网络抖动/代理断线不该让 Bot 退出；指数退避后继续拉。
+                        if matches!(
+                            err,
+                            RequestError::Api(ApiError::TerminatedByOtherGetUpdates)
+                                | RequestError::Api(ApiError::CantGetUpdates)
+                        ) {
+                            error!(
+                                %err,
+                                "拉取更新被拒绝：多半是旧实例还在轮询或群组还挂着 webhook —— \
+                                 先停掉旧进程，或 curl https://api.telegram.org/bot<TOKEN>/deleteWebhook；\
+                                 {backoff}s 后重试"
+                            );
+                        } else {
+                            warn!(%err, backoff, "getUpdates 失败，退避重试");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
+                        backoff = next_backoff(backoff);
                         continue;
                     }
                 }
@@ -457,4 +481,18 @@ async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Res
     }
     let _ = &ctx.game_id_of;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_backoff;
+
+    #[test]
+    fn backoff_doubles_and_caps_at_one_minute() {
+        assert_eq!(next_backoff(2), 4);
+        assert_eq!(next_backoff(4), 8);
+        assert_eq!(next_backoff(32), 60);
+        assert_eq!(next_backoff(60), 60);
+        assert_eq!(next_backoff(u64::MAX), 60);
+    }
 }
