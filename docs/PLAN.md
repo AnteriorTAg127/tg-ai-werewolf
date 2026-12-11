@@ -567,6 +567,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.66** | 2026-12-12 | **新增 FAQ.md**：入座禁言语义、privacy mode/管理员缺失的排查链、重启回填、AI key、面板 token、升级流程、未实现清单 |
 | **v0.65** | 2026-12-12 | **快照库权限收紧**：`Store::open` 在 Unix 上自动把库文件设为 `0600`（含身份与 AI 轨迹，原为默认 644）；单测断言权限；DEPLOY 建议 `data/` 用 700 |
 | **v0.64** | 2026-12-12 | **可调 fuzz 种子**：`WEREWOLF_FUZZ_SEEDS=N` 控制随机动作浸泡规模（CI 默认 48）；本机 20000 种子 × 400 步（≈800 万动作）全部通过，无 panic |
 | **v0.63** | 2026-12-12 | **开箱即用修复**：全新 checkout 下 `data/` 目录不存在，`--check`/启动直接报 `unable to open database file`；`Store::open` 现在自动补建父目录（含单测），实测全新目录 `--check` 通过 |
