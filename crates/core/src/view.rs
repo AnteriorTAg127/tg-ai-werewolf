@@ -38,7 +38,7 @@ pub enum Visibility {
 }
 
 /// 视角。**字段私有**，只能由 [`Perspective::public`] / [`Perspective::player`] /
-/// [`Perspective::judge`] / [`Perspective::panel`] 构造。
+/// [`Perspective::judge`] / [`Perspective::panel_as`] 构造。
 #[derive(Debug, Clone, Copy)]
 pub struct Perspective {
     seat: Option<Seat>,
