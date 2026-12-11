@@ -1055,3 +1055,27 @@ fn join_warns_when_private_unreachable() {
         table.port().calls
     );
 }
+
+#[test]
+fn start_warns_when_role_cards_undeliverable() {
+    let mut table = Table::new(
+        by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=6 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.port_mut().fail_private = true;
+    table.start(3).expect("开局");
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("收不到私聊消息"))),
+        "私聊不可达时开局必须提示哪些座位收不到身份卡：{:?}",
+        table.port().calls
+    );
+}

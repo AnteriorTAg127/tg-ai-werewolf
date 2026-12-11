@@ -1178,10 +1178,27 @@ impl<P: BotPort> Table<P> {
     }
 
     fn flush_after_action(&mut self, events: Option<&[GameEvent]>) {
+        let mut unreachable: Vec<Seat> = Vec::new();
         if let Some(events) = events {
             for ev in events {
-                self.route(ev);
+                if !self.route(ev) {
+                    if let Visibility::Seat(seat) = ev.visibility {
+                        unreachable.push(seat);
+                    }
+                }
             }
+        }
+        if !unreachable.is_empty() {
+            unreachable.sort_unstable();
+            unreachable.dedup();
+            let seats: Vec<String> = unreachable.iter().map(ToString::to_string).collect();
+            let _ = self.port.send_text(
+                self.chat,
+                &format!(
+                    "⚠️ {} 号收不到私聊消息（身份卡/查验/夜间提示）：请对应玩家私聊机器人发送 /start。",
+                    seats.join("、")
+                ),
+            );
         }
         let phase = self.state.phase();
         if !matches!(phase, Phase::Voting | Phase::PkVoting) {
@@ -1206,19 +1223,23 @@ impl<P: BotPort> Table<P> {
         }
     }
 
-    fn route(&mut self, ev: &GameEvent) {
+    /// 路由一条事件，返回是否送达（私聊失败可用于提示“该玩家没 /start”）。
+    fn route(&mut self, ev: &GameEvent) -> bool {
         let chat = self.chat;
         match ev.visibility {
             Visibility::Public => {
                 let _ = self.port.send_text(chat, &ev.text);
+                true
             }
             Visibility::Judge => {
                 let _ = self.port.send_text(chat, &ev.text);
+                true
             }
             Visibility::Seat(seat) => {
                 if let Some(user) = self.users.get(&seat).copied() {
-                    let _ = self.port.send_private(user, &ev.text);
+                    return self.port.send_private(user, &ev.text);
                 }
+                false
             }
             Visibility::Wolves => {
                 let wolves: Vec<UserId> = self
@@ -1228,9 +1249,11 @@ impl<P: BotPort> Table<P> {
                     .filter(|p| p.role == Role::Wolf)
                     .filter_map(|p| self.users.get(&p.seat).copied())
                     .collect();
+                let mut delivered = false;
                 for user in wolves {
-                    let _ = self.port.send_private(user, &ev.text);
+                    delivered |= self.port.send_private(user, &ev.text);
                 }
+                delivered
             }
         }
     }
