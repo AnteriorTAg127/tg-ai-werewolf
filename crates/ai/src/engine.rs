@@ -67,6 +67,11 @@ impl<P: Provider> Engine<P> {
         self.provider.name()
     }
 
+    /// 可变借用 provider（法官播报/复盘等非对局决策用）。
+    pub fn provider_mut(&mut self) -> &mut P {
+        &mut self.provider
+    }
+
     /// 做一次决策。**永不返回错误**：最差走规则回退，保证对局不卡死。
     ///
     /// # Panics

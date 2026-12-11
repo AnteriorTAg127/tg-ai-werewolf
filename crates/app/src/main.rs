@@ -151,6 +151,10 @@ async fn run() -> Result<()> {
             AiSetup {
                 provider: Box::new(provider),
                 fill: config.ai.fill_empty_seats,
+                max_fill: config.ai.max_fill,
+                host_narration: config.ai.host_narration,
+                review: config.ai.review,
+                demo: config.ai.demo_mode,
             }
         });
         let (handle, join) = spawn_room(

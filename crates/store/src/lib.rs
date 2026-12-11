@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 /// 存储错误。
@@ -107,6 +107,10 @@ impl Store {
                  game_id TEXT NOT NULL,
                  payload TEXT NOT NULL,
                  PRIMARY KEY (game_id, seq)
+             );
+             CREATE TABLE IF NOT EXISTS reviews (
+                 game_id TEXT PRIMARY KEY,
+                 payload TEXT NOT NULL
              );",
         )?;
         Ok(())
@@ -243,6 +247,35 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 保存/覆盖某局复盘（`ai.review` 生成，面板与私聊复用）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn append_review(&self, game_id: &str, payload: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        conn.execute(
+            "INSERT OR REPLACE INTO reviews (game_id, payload) VALUES (?1, ?2)",
+            rusqlite::params![game_id, payload],
+        )?;
+        Ok(())
+    }
+
+    /// 读取某局复盘；没有则 `None`。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn review(&self, game_id: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM reviews WHERE game_id = ?1",
+                [game_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     /// 某局已落库的最大事件 seq（没有则 0）。
     ///
     /// # Errors
@@ -269,6 +302,13 @@ impl Store {
         }
         let cutoff = i64::from(retain_days) * 86_400;
         let conn = self.conn.lock().expect("store lock");
+        conn.execute(
+            "DELETE FROM reviews WHERE game_id IN (
+                 SELECT game_id FROM games
+                 WHERE phase = 'finished' AND updated_at < unixepoch() - ?1
+             )",
+            [cutoff],
+        )?;
         conn.execute(
             "DELETE FROM ai_traces WHERE game_id IN (
                  SELECT game_id FROM games

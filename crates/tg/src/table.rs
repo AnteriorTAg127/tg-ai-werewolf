@@ -56,6 +56,8 @@ pub struct Table<P: BotPort> {
     poll: Option<PollSession>,
     admin_policy: AdminPlayerPolicy,
     board: Option<MessageId>,
+    /// 是否允许 `/werewolf demo`（`ai.demo_mode`）。
+    demo_allowed: bool,
 }
 
 fn seed_from_clock() -> u64 {
@@ -95,6 +97,7 @@ impl<P: BotPort> Table<P> {
             poll: None,
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
+            demo_allowed: false,
         }
     }
 
@@ -124,6 +127,7 @@ impl<P: BotPort> Table<P> {
             poll: None,
             admin_policy: AdminPlayerPolicy::default(),
             board: None,
+            demo_allowed: false,
         };
         table.flush_after_action(None);
         table
@@ -194,13 +198,16 @@ impl<P: BotPort> Table<P> {
         Ok(())
     }
 
-    /// 用 AI 填满剩余空位，返回补位数量。
+    /// 用 AI 补最多 `max` 个空位，返回补位数量（`usize::MAX` = 补满）。
     ///
     /// # Errors
     /// 大厅已开局等返回 [`GameError`]。
-    pub fn fill_with_ai(&mut self) -> Result<usize, GameError> {
+    pub fn fill_with_ai(&mut self, max: usize) -> Result<usize, GameError> {
         let mut filled = 0;
         for seat in 1..=self.state.board().seats() {
+            if filled >= max {
+                break;
+            }
             if self.users.contains_key(&seat) || self.ai_seats.contains(&seat) {
                 continue;
             }
@@ -208,6 +215,11 @@ impl<P: BotPort> Table<P> {
             filled += 1;
         }
         Ok(filled)
+    }
+
+    /// 是否允许演示局。
+    pub fn set_demo_allowed(&mut self, allowed: bool) {
+        self.demo_allowed = allowed;
     }
 
     /// 该座位是否是 AI。
@@ -327,6 +339,7 @@ impl<P: BotPort> Table<P> {
             Command::Start => self.command_start(user, is_admin),
             Command::Kick(seat) => self.command_kick(user, is_admin, seat),
             Command::Vote(target) => self.command_vote(user, target),
+            Command::Demo => self.command_demo(user, is_admin),
         };
         if let CommandOutcome::Ok(reply) | CommandOutcome::Refused(reply) = &outcome {
             self.port.send_private(user, reply);
@@ -426,6 +439,35 @@ impl<P: BotPort> Table<P> {
                 self.port
                     .send_private(user, &format!("你已被移出 {seat} 号座位。"));
                 CommandOutcome::Ok(format!("已移出 {seat} 号。"))
+            }
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    fn command_demo(&mut self, _user: UserId, is_admin: bool) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("演示局仅管理员可用。".to_string());
+        }
+        if !self.demo_allowed {
+            return CommandOutcome::Refused("演示局未开启（ai.demo_mode = false）。".to_string());
+        }
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("当前不是大厅阶段。".to_string());
+        }
+        let filled = match self.fill_with_ai(usize::MAX) {
+            Ok(n) => n,
+            Err(err) => return CommandOutcome::Refused(err.zh().to_string()),
+        };
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1);
+        match self.start(seed) {
+            Ok(()) => {
+                let msg =
+                    format!("🤖 演示局开始：{filled} 个空位由 AI 补位（全 AI 对局可在面板看推演）");
+                self.say(&msg);
+                CommandOutcome::Ok(format!("演示局已开始（AI 补位 {filled}）"))
             }
             Err(err) => CommandOutcome::Refused(err.zh().to_string()),
         }

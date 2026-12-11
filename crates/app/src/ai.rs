@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use werewolf_ai::{AiContext, DecisionOutcome, Engine, Provider, Trace};
+use werewolf_ai::{AiContext, ChatRequest, DecisionOutcome, Engine, Provider, Trace, decision};
 use werewolf_core::{Action, Faction, Phase, Role, Seat};
 use werewolf_store::Store;
 use werewolf_tg::port::BotPort;
@@ -44,6 +44,121 @@ impl AiRunner {
     #[must_use]
     pub fn provider_name(&self) -> &str {
         self.engine.provider_name()
+    }
+
+    /// 法官阶段播报（`ai.host_narration`）：LLM 润色一句播报；失败返回 `None`
+    /// （模板文案照常由主持层发出，面板不受影响）。
+    pub fn narrate(
+        &mut self,
+        day: u32,
+        phase: Phase,
+        public: &[String],
+        store: Option<&Store>,
+        game_id: &str,
+    ) -> Option<String> {
+        let system = "你是 Telegram 狼人杀群的法官。用不超过 60 个汉字做一句阶段播报：\
+                      冷静、有仪式感、信息克制；绝不泄露任何角色身份或夜间行动。\
+                      只输出 JSON：{\"speech\":\"播报内容\"}。"
+            .to_string();
+        let recent = public.iter().rev().take(6).cloned().collect::<Vec<_>>();
+        let recent: Vec<String> = recent.into_iter().rev().collect();
+        let user = format!(
+            "第 {day} 天 · {} 阶段。\n最近的公开记录：\n{}\n请给出一句播报。",
+            phase.zh(),
+            if recent.is_empty() {
+                "（暂无）".to_string()
+            } else {
+                recent.join("\n")
+            }
+        );
+        self.plain_chat(system, user, store, game_id, "narration")
+    }
+
+    /// 局后复盘（`ai.review`）：按全场角色与结果生成复盘短文；入库供面板查看。
+    ///
+    /// 返回 `None` 表示 LLM 不可用（不阻塞对局收尾）。
+    pub fn review<P: BotPort>(
+        &mut self,
+        table: &Table<P>,
+        store: Option<&Store>,
+        game_id: &str,
+    ) -> Option<String> {
+        let state = table.state();
+        let mut lines = vec![format!(
+            "胜负：{}（第 {} 天结束）",
+            state
+                .result()
+                .map_or("未结束".to_string(), |r| r.zh().to_string()),
+            state.day()
+        )];
+        for seat in 1..=state.board().seats() {
+            if let Some(p) = state.player(seat) {
+                lines.push(format!(
+                    "{seat} 号：{}，{}",
+                    p.role.zh(),
+                    if p.alive { "存活" } else { "出局" }
+                ));
+            }
+        }
+        let system = "你是狼人杀复盘的讲评人。根据全场身份与胜负，写 120 字以内的复盘：\
+                      点出胜负手、最关键的误判，语气克制、不人身攻击。只输出 JSON：\
+                      {\"speech\":\"复盘内容\"}。"
+            .to_string();
+        let user = lines.join("\n");
+        let text = self.plain_chat(system.clone(), user.clone(), store, game_id, "review")?;
+        if let Some(store) = store {
+            let payload =
+                serde_json::json!({"text": text, "request": {"system": system, "user": user}});
+            if let Err(err) = store.append_review(game_id, &payload.to_string()) {
+                tracing::warn!(%err, "复盘落库失败");
+            }
+        }
+        Some(text)
+    }
+
+    /// 非对局决策的单轮补全：解析 `speech` 字段，失败退化为纯文本。
+    fn plain_chat(
+        &mut self,
+        system: String,
+        user: String,
+        store: Option<&Store>,
+        game_id: &str,
+        source: &str,
+    ) -> Option<String> {
+        let request = ChatRequest {
+            system,
+            user,
+            temperature: 0.5,
+            max_tokens: 320,
+        };
+        let response = match self.engine.provider_mut().as_mut().complete(&request) {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::warn!(%err, source, "AI 主持人调用失败，回退模板");
+                return None;
+            }
+        };
+        let text = decision::parse_decision(&response.text)
+            .and_then(|d| d.speech)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| response.text.trim().trim_matches('"').to_string());
+        if text.trim().is_empty() {
+            return None;
+        }
+        if let Some(store) = store {
+            self.trace_seq += 1;
+            let payload = serde_json::json!({
+                "seat": null,
+                "source": source,
+                "request": {"system": request.system, "user": request.user},
+                "raw_response": response.text,
+                "decision": {"speech": text},
+            });
+            if let Err(err) = store.append_trace(game_id, self.trace_seq, &payload.to_string()) {
+                tracing::warn!(%err, "AI 轨迹落库失败");
+            }
+        }
+        Some(text)
     }
 
     /// 驱动一步：按当前阶段让该行动的 AI 行动，返回动作数量。

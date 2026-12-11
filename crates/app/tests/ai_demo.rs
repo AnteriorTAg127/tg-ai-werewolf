@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use werewolf_ai::MockProvider;
-use werewolf_app::room::{Room, Timings};
+use werewolf_app::room::{AiSetup, Room, Timings};
 use werewolf_app::{RoomCmd, RoomReply};
 use werewolf_core::Phase;
 use werewolf_store::Store;
@@ -53,10 +53,14 @@ fn all_ai_game_finishes_and_persists_traces() {
         },
     );
     room.attach(Arc::clone(&store));
-    room.enable_ai(
-        Box::new(MockProvider::new(std::iter::empty::<&'static str>())),
-        true,
-    );
+    room.enable_ai(AiSetup {
+        provider: Box::new(MockProvider::new(std::iter::empty::<&'static str>())),
+        fill: true,
+        max_fill: 6,
+        host_narration: false,
+        review: true,
+        demo: false,
+    });
 
     // 管理员开局：AI 补满空位后开始。
     let reply = room.handle(RoomCmd::Text {
@@ -103,4 +107,78 @@ fn all_ai_game_finishes_and_persists_traces() {
     let joined = room.table().port().pub_texts.join("\n");
     assert!(!joined.contains("狼队友"), "公开消息不泄露狼队友");
     assert!(!joined.contains("system_persona"), "不泄露 prompt 分层");
+}
+
+#[test]
+fn demo_mode_starts_all_ai_game() {
+    let mut room = Room::with_timings(
+        board_six(),
+        -200,
+        werewolf_app::AdminPlayerPolicy::Reject,
+        RecordingBot::default(),
+        Timings {
+            night_sec: 0,
+            voting_sec: 0,
+            speech_sec: 0,
+            last_words_sec: 0,
+            board_ms: 0,
+        },
+    );
+    room.enable_ai(AiSetup {
+        provider: Box::new(MockProvider::new(std::iter::empty::<&'static str>())),
+        fill: true,
+        max_fill: 6,
+        host_narration: false,
+        review: false,
+        demo: true,
+    });
+    let reply = room.handle(RoomCmd::Text {
+        user: 42,
+        is_admin: true,
+        text: "/werewolf demo".to_string(),
+    });
+    assert!(
+        matches!(
+            reply,
+            Some(RoomReply::Command(
+                werewolf_tg::commands::CommandOutcome::Ok(_)
+            ))
+        ),
+        "演示局应有成功回执：{reply:?}"
+    );
+    assert_eq!(room.table().state().phase(), Phase::Night);
+    assert_eq!(room.table().ai_seats().len(), 6);
+}
+
+#[test]
+fn narration_uses_llm_text_and_falls_back_on_failure() {
+    use werewolf_app::ai::AiRunner;
+    let store = Store::open_in_memory().expect("store");
+    // 成功：模型返回 JSON speech。
+    let mut runner = AiRunner::new(Box::new(MockProvider::new([
+        r#"{"speech":"夜幕降临，请闭眼。"}"#,
+    ])));
+    let text = runner
+        .narrate(
+            1,
+            Phase::Night,
+            &["1 号：晚上好".to_string()],
+            Some(&store),
+            "g-narrate",
+        )
+        .expect("播报");
+    assert_eq!(text, "夜幕降临，请闭眼。");
+    let traces = store.traces("g-narrate").expect("traces");
+    assert_eq!(traces.len(), 1);
+    assert!(traces[0].1.contains("narration"));
+
+    // 失败：provider 报错 → None（主持层照发模板）。
+    let mut broken = AiRunner::new(Box::new(MockProvider::new(
+        std::iter::empty::<&'static str>(),
+    )));
+    assert!(
+        broken
+            .narrate(1, Phase::Night, &[], Some(&store), "g-none")
+            .is_none()
+    );
 }

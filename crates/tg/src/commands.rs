@@ -20,6 +20,8 @@ pub enum Command {
     Status,
     /// 命令帮助。
     Help,
+    /// 全 AI 演示局（仅管理员；`ai.demo_mode`）。
+    Demo,
 }
 
 use werewolf_core::{MAX_SEATS, Seat};
@@ -43,6 +45,8 @@ pub fn parse(text: &str) -> Option<Command> {
             .filter(|s| (1..=MAX_SEATS).contains(s))
     };
     match name.as_str() {
+        "werewolf" if args.eq_ignore_ascii_case("demo") => Some(Command::Demo),
+        "demo" | "演示" | "演示局" => Some(Command::Demo),
         "join" | "j" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
             None
         } else {
@@ -91,6 +95,10 @@ pub fn looks_like_command(text: &str) -> bool {
             | "kick"
             | "踢"
             | "踢人"
+            | "werewolf"
+            | "demo"
+            | "演示"
+            | "演示局"
             | "status"
             | "状态"
             | "板子"
@@ -125,6 +133,11 @@ mod tests {
         assert_eq!(parse("/start"), Some(Command::Start));
         assert_eq!(parse("/status"), Some(Command::Status));
         assert_eq!(parse("/help"), Some(Command::Help));
+        assert_eq!(parse("/werewolf demo"), Some(Command::Demo));
+        assert_eq!(parse("/demo"), Some(Command::Demo));
+        assert_eq!(parse("/演示局"), Some(Command::Demo));
+        assert!(looks_like_command("/werewolf demo"));
+        assert_eq!(parse("/demo 3"), Some(Command::Demo));
     }
 
     #[test]

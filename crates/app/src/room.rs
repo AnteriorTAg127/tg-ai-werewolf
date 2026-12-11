@@ -4,7 +4,7 @@
 //! 把 [`RoomCmd`] 投递进来、把 [`Table`] 的输出发出去（`Table` 内部通过 [`BotPort`] 同步发）。
 //! 这样「同步主持层」与「async IO」彻底分离，见 `crates/tg/src/telegram.rs` 的模块注释。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -153,6 +153,11 @@ pub struct Room<P: BotPort> {
     board_at: Instant,
     /// AI 玩家驱动（未配置 AI 时为 `None`）。
     ai: Option<AiRunner>,
+    ai_max_fill: usize,
+    ai_host_narration: bool,
+    ai_review: bool,
+    narrated: BTreeSet<(u32, Phase)>,
+    reviewed: bool,
     /// 是否在开局时用 AI 补满空位。
     ai_fill: bool,
     /// 本局发言文本（AI 的公开上下文；人类发言与 AI 代发都记在这里）。
@@ -187,6 +192,11 @@ impl<P: BotPort> Room<P> {
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             ai: None,
+            ai_max_fill: 0,
+            ai_host_narration: false,
+            ai_review: false,
+            narrated: BTreeSet::new(),
+            reviewed: false,
             ai_fill: false,
             speech_log: Vec::new(),
         }
@@ -302,20 +312,34 @@ impl<P: BotPort> Room<P> {
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             ai: None,
+            ai_max_fill: 0,
+            ai_host_narration: false,
+            ai_review: false,
+            narrated: BTreeSet::new(),
+            reviewed: false,
             ai_fill: false,
             speech_log: Vec::new(),
         }
     }
 
-    /// 装配 AI：provider + 是否自动用 AI 补空位（`ai.fill_empty_seats`）。
-    pub fn enable_ai(&mut self, provider: Box<dyn werewolf_ai::Provider + Send>, fill: bool) {
+    /// 装配 AI：provider、补位上限（`ai.fill_empty_seats` / `ai.max_fill`）、
+    /// 法官播报（`ai.host_narration`）、复盘（`ai.review`）与演示局开关（`ai.demo_mode`）。
+    pub fn enable_ai(&mut self, setup: AiSetup) {
         tracing::info!(
-            provider = provider.name(),
-            fill,
+            provider = setup.provider.name(),
+            fill = setup.fill,
+            max_fill = setup.max_fill,
+            narration = setup.host_narration,
+            review = setup.review,
+            demo = setup.demo,
             "AI 已启用（AI 座位无 Telegram 用户，禁言与私聊自动跳过）"
         );
-        self.ai = Some(AiRunner::new(provider));
-        self.ai_fill = fill;
+        self.ai = Some(AiRunner::new(setup.provider));
+        self.ai_fill = setup.fill;
+        self.ai_max_fill = usize::from(setup.max_fill.max(1));
+        self.ai_host_narration = setup.host_narration;
+        self.ai_review = setup.review;
+        self.table.set_demo_allowed(setup.demo);
     }
 
     /// 立即刷新一次状态板（房间启动时用）。
@@ -336,13 +360,17 @@ impl<P: BotPort> Room<P> {
                     && self.table.state().phase() == Phase::Lobby
                     && matches!(commands::parse(&text), Some(Command::Start))
                 {
-                    match self.table.fill_with_ai() {
+                    match self.table.fill_with_ai(self.ai_max_fill) {
                         Ok(0) => {}
                         Ok(n) => tracing::info!(filled = n, "已用 AI 补满空位"),
                         Err(err) => tracing::warn!(error = err.zh(), "AI 补位失败"),
                     }
                 }
                 let outcome = self.table.run_command(user, is_admin, &text);
+                let stamp_now = (self.table.state().phase(), self.table.state().day());
+                if stamp_now != self.stamp {
+                    self.progress_hooks();
+                }
                 if matches!(outcome, CommandOutcome::Ignore) {
                     if let Some(speaker) = self.table.speaker() {
                         self.speech_log
@@ -422,17 +450,64 @@ impl<P: BotPort> Room<P> {
         };
         match result {
             Ok(_events) => {
-                self.auto_open_poll();
-                self.drive_ai();
-                self.sync_stamp();
-                self.maybe_refresh_board(true);
-                self.persist();
+                self.progress_hooks();
                 Some(RoomReply::TimedOut(phase.zh().to_string()))
             }
             Err(err) => {
                 tracing::warn!(phase = phase.zh(), error = err.zh(), "计时器推进失败");
                 None
             }
+        }
+    }
+
+    /// 阶段推进后的统一挂钩：自动开票、AI 行动、法官播报/复盘、状态板与持久化。
+    fn progress_hooks(&mut self) {
+        self.auto_open_poll();
+        self.drive_ai();
+        self.narrate();
+        self.review_if_finished();
+        self.sync_stamp();
+        self.maybe_refresh_board(true);
+        self.persist();
+    }
+
+    /// 法官播报（`ai.host_narration`）：每个 (天,阶段) 只播一次；LLM 失败自动跳过。
+    fn narrate(&mut self) {
+        if !self.ai_host_narration {
+            return;
+        }
+        let stamp = (self.table.state().day(), self.table.state().phase());
+        if !self.narrated.insert(stamp) {
+            return;
+        }
+        let Some(ai) = self.ai.as_mut() else {
+            return;
+        };
+        let store = self.persist.as_ref().map(|p| p.store.clone());
+        let game_id = self.table.chat_id().to_string();
+        let lines = self.speech_log.clone();
+        if let Some(text) = ai.narrate(stamp.0, stamp.1, &lines, store.as_deref(), &game_id) {
+            self.table.say(&format!("🎙 {text}"));
+        }
+    }
+
+    /// 终局复盘（`ai.review`）：只做一次，结果入库（面板可读），并作为法官消息发出。
+    fn review_if_finished(&mut self) {
+        if self.reviewed || self.table.state().phase() != Phase::Finished {
+            return;
+        }
+        if !self.ai_review {
+            self.reviewed = true;
+            return;
+        }
+        self.reviewed = true;
+        let Some(ai) = self.ai.as_mut() else {
+            return;
+        };
+        let store = self.persist.as_ref().map(|p| p.store.clone());
+        let game_id = self.table.chat_id().to_string();
+        if let Some(text) = ai.review(&self.table, store.as_deref(), &game_id) {
+            self.table.say(&format!("🧠 复盘：{text}"));
         }
     }
 
@@ -517,8 +592,16 @@ impl RoomHandle {
 pub struct AiSetup {
     /// LLM provider。
     pub provider: Box<dyn werewolf_ai::Provider + Send>,
-    /// 开局时是否用 AI 补满空位。
+    /// 开局时是否用 AI 补空位。
     pub fill: bool,
+    /// 单局最多补位。
+    pub max_fill: u8,
+    /// 法官播报。
+    pub host_narration: bool,
+    /// 局后复盘。
+    pub review: bool,
+    /// `/werewolf demo` 演示局。
+    pub demo: bool,
 }
 
 /// 在独立线程上启动房间循环。
@@ -547,7 +630,7 @@ where
             };
             room.persist = persist;
             if let Some(setup) = ai {
-                room.enable_ai(setup.provider, setup.fill);
+                room.enable_ai(setup);
             }
             room.show_board();
             run_loop(&mut room, &rx);

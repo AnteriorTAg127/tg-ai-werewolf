@@ -2,6 +2,7 @@
 //! 未入座群友零打扰（`docs/PLAN.md` M2 / `docs/TESTVECTORS.md` §6）。
 
 use werewolf_core::{Action, Phase, Role, Seat, board::by_id};
+use werewolf_tg::commands::CommandOutcome;
 use werewolf_tg::{BotPort, ChatId, HandleMessage, MessageId, PollId, Table, UserId};
 
 const CHAT: ChatId = -100_777;
@@ -420,4 +421,54 @@ fn commands_respect_permissions_and_reply_in_private() {
         .filter(|c| matches!(c, Call::Text(_, t) if t.contains("已入座") || t.contains("可用命令")))
         .count();
     assert_eq!(public_replies, 0);
+}
+
+#[test]
+fn demo_command_seats_ai_and_starts() {
+    let mut table = Table::new(
+        by_id("nine").expect("nine"),
+        3,
+        -600,
+        RecordingBot::default(),
+    );
+    // 默认关闭演示局。
+    assert!(matches!(
+        table.run_command(1, true, "/werewolf demo"),
+        CommandOutcome::Refused(_)
+    ));
+    table.set_demo_allowed(true);
+    // 非管理员不行。
+    assert!(matches!(
+        table.run_command(2, false, "/demo"),
+        CommandOutcome::Refused(_)
+    ));
+    assert!(matches!(
+        table.run_command(1, true, "/werewolf demo"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(
+        table.state().phase(),
+        Phase::Night,
+        "演示局应直接开局（进入第一夜）"
+    );
+    assert_eq!(table.ai_seats().len(), 9, "九个空位全部由 AI 补");
+    // 大厅之外再开演示局被拒。
+    assert!(matches!(
+        table.run_command(1, true, "/demo"),
+        CommandOutcome::Refused(_)
+    ));
+}
+
+#[test]
+fn fill_with_ai_respects_max_fill() {
+    let mut table = Table::new(
+        by_id("nine").expect("nine"),
+        3,
+        -601,
+        RecordingBot::default(),
+    );
+    assert_eq!(table.fill_with_ai(4).expect("fill"), 4);
+    assert_eq!(table.ai_seats().len(), 4);
+    assert_eq!(table.fill_with_ai(0).expect("fill"), 0);
+    assert!(table.fill_with_ai(usize::MAX).expect("fill") >= 5);
 }
