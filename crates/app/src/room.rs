@@ -4,10 +4,11 @@
 //! 把 [`RoomCmd`] 投递进来、把 [`Table`] 的输出发出去（`Table` 内部通过 [`BotPort`] 同步发）。
 //! 这样「同步主持层」与「async IO」彻底分离，见 `crates/tg/src/telegram.rs` 的模块注释。
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use werewolf_core::{Board, Seat};
+use werewolf_core::{Board, Phase, Seat};
 use werewolf_tg::{
     AdminPlayerPolicy, BotPort, ChatId, CommandOutcome, PollId, PollPlan, Table, UserId,
 };
@@ -57,24 +58,99 @@ pub enum RoomReply {
     VoteRejected,
     /// 房间关闭。
     Closed,
+    /// 计时器到点、自动推进了一个阶段。
+    TimedOut(String),
+}
+
+/// 各阶段的时长（秒）；由 `Config` 派生，测试里可以整体调小。
+#[derive(Clone, Copy, Debug)]
+pub struct Timings {
+    /// 夜晚行动窗口。
+    pub night_sec: u64,
+    /// 投票窗口。
+    pub voting_sec: u64,
+    /// 白天每名存活玩家的讨论时长（整段 = 该值 × 存活人数）。
+    pub speech_sec: u64,
+    /// 遗言窗口。
+    pub last_words_sec: u64,
+}
+
+impl Timings {
+    /// 从配置构造：`night.action_timeout_sec`、`vote.duration_sec`、
+    /// `speech.duration_sec`、`last_words.duration_sec`。
+    #[must_use]
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Timings {
+            night_sec: u64::from(config.night.action_timeout_sec),
+            voting_sec: u64::from(config.vote.duration_sec),
+            speech_sec: u64::from(config.speech.duration_sec),
+            last_words_sec: u64::from(config.last_words.duration_sec),
+        }
+    }
+
+    /// 所有阶段都用同一个时长（测试、压测用）。
+    #[must_use]
+    pub const fn uniform(sec: u64) -> Self {
+        Timings {
+            night_sec: sec,
+            voting_sec: sec,
+            speech_sec: sec,
+            last_words_sec: sec,
+        }
+    }
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Timings::uniform(120)
+    }
 }
 
 /// 一场对局。
 pub struct Room<P: BotPort> {
     table: Table<P>,
+    timings: Timings,
+    /// 当前阶段的起点（阶段签名变化时重置）。
+    started: Instant,
+    /// 阶段签名：阶段 + 天数，用来判断阶段是否变化。
+    stamp: (Phase, u32),
 }
 
 impl<P: BotPort> Room<P> {
     /// 用板子、群、端口创建大厅（尚未开局）。
     #[must_use]
     pub fn new(board: Board, chat: ChatId, admin_policy: AdminPlayerPolicy, port: P) -> Self {
+        Room::with_timings(board, chat, admin_policy, port, Timings::default())
+    }
+
+    /// 同 [`Room::new`]，但指定各阶段时长。
+    #[must_use]
+    pub fn with_timings(
+        board: Board,
+        chat: ChatId,
+        admin_policy: AdminPlayerPolicy,
+        port: P,
+        timings: Timings,
+    ) -> Self {
         let mut table = Table::new(board, 0, chat, port);
         table.set_admin_policy(admin_policy);
-        Room { table }
+        let stamp = (table.state().phase(), table.state().day());
+        Room {
+            table,
+            timings,
+            started: Instant::now(),
+            stamp,
+        }
     }
 
     /// 处理一条消息；返回 `None` 表示该关闭房间。
     pub fn handle(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
+        let reply = self.handle_inner(cmd);
+        self.sync_stamp();
+        reply
+    }
+
+    fn handle_inner(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
         match cmd {
             RoomCmd::Text {
                 user,
@@ -102,6 +178,78 @@ impl<P: BotPort> Room<P> {
                 }
             }),
             RoomCmd::Close => None,
+        }
+    }
+
+    /// 阶段签名变化时重置计时起点。
+    fn sync_stamp(&mut self) {
+        let stamp = (self.table.state().phase(), self.table.state().day());
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.started = Instant::now();
+        }
+    }
+
+    /// 当前阶段自动结束的时刻；`None` 表示该阶段不设超时（大厅/结算/结束）。
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        self.phase_window()
+            .map(|secs| self.started + Duration::from_secs(secs))
+    }
+
+    fn phase_window(&self) -> Option<u64> {
+        let alive = self.table.state().alive_seats().len() as u64;
+        match self.table.state().phase() {
+            Phase::Night => Some(self.timings.night_sec),
+            Phase::Dawn => Some(self.timings.speech_sec),
+            Phase::LastWords => Some(self.timings.last_words_sec),
+            Phase::Speaking => Some(self.timings.speech_sec.saturating_mul(alive)),
+            Phase::PkSpeaking => Some(self.timings.speech_sec.saturating_mul(2)),
+            Phase::Voting | Phase::PkVoting => Some(self.timings.voting_sec),
+            Phase::Lobby | Phase::Finished => None,
+        }
+    }
+
+    /// 计时器到点：自动推进当前阶段（投票阶段先关票结算）。
+    ///
+    /// 返回被推进的阶段名；不设超时的阶段返回 `None`。
+    pub fn tick(&mut self) -> Option<RoomReply> {
+        let phase = self.table.state().phase();
+        let result = match phase {
+            Phase::Night | Phase::Dawn | Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => {
+                self.table.advance()
+            }
+            Phase::Voting | Phase::PkVoting => {
+                if self.table.poll_open() {
+                    self.table.close_poll()
+                } else {
+                    self.table.advance()
+                }
+            }
+            Phase::Lobby | Phase::Finished => return None,
+        };
+        match result {
+            Ok(_events) => {
+                self.auto_open_poll();
+                self.sync_stamp();
+                Some(RoomReply::TimedOut(phase.zh().to_string()))
+            }
+            Err(err) => {
+                tracing::warn!(phase = phase.zh(), error = err.zh(), "计时器推进失败");
+                None
+            }
+        }
+    }
+
+    /// 进入投票阶段后自动开票（含平票后的 PK 轮）。
+    fn auto_open_poll(&mut self) {
+        if !matches!(self.table.state().phase(), Phase::Voting | Phase::PkVoting)
+            || self.table.poll_open()
+        {
+            return;
+        }
+        if let Some((_id, plan)) = self.table.open_poll() {
+            self.table.say(plan.question());
         }
     }
 
@@ -158,6 +306,7 @@ pub fn spawn_room<P>(
     board: Board,
     chat: ChatId,
     admin_policy: AdminPlayerPolicy,
+    timings: Timings,
     port: P,
 ) -> (RoomHandle, JoinHandle<()>)
 where
@@ -167,17 +316,34 @@ where
     let handle = std::thread::Builder::new()
         .name(format!("room-{chat}"))
         .spawn(move || {
-            let mut room = Room::new(board, chat, admin_policy, port);
+            let mut room = Room::with_timings(board, chat, admin_policy, port, timings);
             run_loop(&mut room, &rx);
         })
         .expect("无法创建房间线程");
     (RoomHandle { tx }, handle)
 }
 
+/// 最长空转时间（没有计时器的阶段，一觉睡到有消息或关闭）。
+const IDLE_WAIT: Duration = Duration::from_secs(86_400);
+
 fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
-    while let Ok(cmd) = rx.recv() {
-        if room.handle(cmd).is_none() {
-            break;
+    loop {
+        let wait = room.deadline().map_or(IDLE_WAIT, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        match rx.recv_timeout(wait) {
+            Ok(cmd) => {
+                if room.handle(cmd).is_none() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                room.tick();
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                room.handle(RoomCmd::Close);
+                break;
+            }
         }
     }
 }
@@ -309,6 +475,49 @@ mod tests {
             .filter(|c| matches!(c, Call::Private(user, _) if *user == 501))
             .count();
         assert_eq!(private, 2, "入座回执 + 重复入座原因都应私聊");
+    }
+
+    fn nine_board() -> Board {
+        werewolf_core::by_id("nine").expect("九人板")
+    }
+
+    const CHAT: ChatId = -100;
+    const ADMIN: UserId = 999;
+
+    #[test]
+    fn timers_advance_to_voting_and_open_poll() {
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            nine_board(),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(60),
+        );
+        for seat in 1..=9 {
+            let reply = room.handle(RoomCmd::JoinLink {
+                user: 100 + i64::from(seat),
+                seat: Some(seat),
+            });
+            assert!(matches!(reply, Some(RoomReply::Seated(_))), "seat {seat}");
+        }
+        room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table().state().phase(), Phase::Night);
+        assert!(room.deadline().is_some(), "夜晚应当有时限");
+
+        for _ in 0..12 {
+            if room.table().state().phase() == Phase::Voting {
+                break;
+            }
+            room.tick();
+        }
+        assert_eq!(room.table().state().phase(), Phase::Voting);
+        assert!(room.table().poll_open(), "进入投票阶段应自动开票");
+        assert!(bot.calls().iter().any(|call| matches!(call, Call::Poll(_))));
     }
 
     #[test]

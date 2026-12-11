@@ -10,6 +10,8 @@
 //! 不要在 tokio 的 async 任务里直接调用本类型的方法：`block_on` 不能嵌套在 runtime 内。
 //! 本模块的用法始终是「async 任务把消息丢进 channel → 游戏线程阻塞处理」。
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use teloxide_core::Bot;
 use teloxide_core::payloads::SendPollSetters;
 use teloxide_core::prelude::Requester;
@@ -17,21 +19,26 @@ use teloxide_core::types::{
     ChatId as TgChatId, ChatPermissions, InputPollOption, MessageId as TgMessageId, PollType,
     UserId as TgUserId,
 };
+
 use tokio::runtime::Handle;
 
 use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
+
+/// Poll id → 群 id 的登记表；`PollAnswer` 不带群，靠它把票路由回房间。
+pub type PollRegistry = Arc<Mutex<HashMap<PollId, ChatId>>>;
 
 /// 基于 teloxide 的 BotPort 实现。
 pub struct TeloxidePort {
     bot: Bot,
     rt: Handle,
+    polls: PollRegistry,
 }
 
 impl TeloxidePort {
-    /// 用已构造的 [`Bot`] 和运行时句柄创建端口。
+    /// 用已构造的 [`Bot`]、运行时句柄和 Poll 登记表创建端口。
     #[must_use]
-    pub fn new(bot: Bot, rt: Handle) -> Self {
-        TeloxidePort { bot, rt }
+    pub fn new(bot: Bot, rt: Handle, polls: PollRegistry) -> Self {
+        TeloxidePort { bot, rt, polls }
     }
 
     /// 只允许发文字时使用的权限位（对应 `perm.unmute_scope = "text_only"`）。
@@ -113,7 +120,11 @@ impl BotPort for TeloxidePort {
                 .await
         });
         match message {
-            Ok(message) => PollId::from(message.id.0),
+            Ok(message) => {
+                let id = PollId::from(message.id.0);
+                self.polls.lock().expect("poll registry").insert(id, chat);
+                id
+            }
             Err(err) => {
                 tracing::warn!(%err, chat, "发起投票失败");
                 0
@@ -122,6 +133,7 @@ impl BotPort for TeloxidePort {
     }
 
     fn stop_poll(&mut self, chat: ChatId, poll_id: PollId) {
+        self.polls.lock().expect("poll registry").remove(&poll_id);
         let bot = self.bot.clone();
         let Ok(message_id) = i32::try_from(poll_id) else {
             tracing::warn!(poll_id, "poll id 超出 i32");

@@ -9,6 +9,6 @@ pub mod config;
 pub mod room;
 
 pub use config::{Config, ConfigError};
-pub use room::{Room, RoomCmd, RoomHandle, RoomReply, spawn_room};
+pub use room::{Room, RoomCmd, RoomHandle, RoomReply, Timings, spawn_room};
 
 pub use werewolf_tg::AdminPlayerPolicy;

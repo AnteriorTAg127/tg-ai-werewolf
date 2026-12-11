@@ -27,7 +27,8 @@ use teloxide_core::prelude::Requester;
 use teloxide_core::types::{ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId};
 use tracing::{info, warn};
 
-use werewolf_app::{Config, RoomCmd, RoomHandle, spawn_room};
+use werewolf_app::{Config, RoomCmd, RoomHandle, Timings, spawn_room};
+use werewolf_tg::telegram::PollRegistry;
 use werewolf_tg::{TeloxidePort, join_link, parse_start};
 
 /// 每个群的房间句柄。
@@ -68,12 +69,19 @@ async fn run() -> Result<()> {
 
     let rt = tokio::runtime::Handle::current();
     let board = config.board()?;
+    let timings = Timings::from_config(&config);
+    let polls: PollRegistry = Arc::new(Mutex::new(HashMap::new()));
     let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
-        let port = TeloxidePort::new(bot.clone(), rt.clone());
-        let (handle, join) =
-            spawn_room(board.clone(), *chat, config.perm.admin_player_policy, port);
+        let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
+        let (handle, join) = spawn_room(
+            board.clone(),
+            *chat,
+            config.perm.admin_player_policy,
+            timings,
+            port,
+        );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
         rooms.lock().expect("rooms").insert(*chat, handle);
         threads.push(join);
@@ -83,6 +91,7 @@ async fn run() -> Result<()> {
         bot: bot.clone(),
         rooms: Arc::clone(&rooms),
         allowed: config.telegram.allowed_chats.clone(),
+        polls,
         game_id_of: username.clone(),
     };
     poll_loop(bot, ctx).await?;
@@ -102,6 +111,7 @@ struct Ctx {
     bot: Bot,
     rooms: Rooms,
     allowed: Vec<i64>,
+    polls: PollRegistry,
     game_id_of: String,
 }
 
@@ -136,23 +146,38 @@ async fn handle_update(ctx: &Ctx, update: Update) -> Result<()> {
             let Ok(voter_id) = i64::try_from(voter.id.0) else {
                 return Ok(());
             };
+            let Some(poll_id) = answer.poll_id.0.parse::<i64>().ok() else {
+                warn!(poll = %answer.poll_id.0, "poll_id 不是整数");
+                return Ok(());
+            };
+            let chat = ctx
+                .polls
+                .lock()
+                .expect("poll registry")
+                .get(&poll_id)
+                .copied();
+            let Some(chat) = chat else {
+                info!(poll_id, "收到已关闭投票的答案，忽略");
+                return Ok(());
+            };
             let choices: Vec<usize> = answer
                 .option_ids
                 .iter()
                 .map(|id| usize::from(*id))
                 .collect();
-            let mut accepted = false;
-            for handle in ctx.rooms.lock().expect("rooms").values() {
-                if handle.send(RoomCmd::PollAnswer {
-                    user: voter_id,
-                    choices: choices.clone(),
-                }) {
-                    accepted = true;
-                    break;
-                }
-            }
-            if !accepted {
-                warn!("收到无主的投票");
+            let sent = ctx
+                .rooms
+                .lock()
+                .expect("rooms")
+                .get(&chat)
+                .is_some_and(|room| {
+                    room.send(RoomCmd::PollAnswer {
+                        user: voter_id,
+                        choices,
+                    })
+                });
+            if !sent {
+                info!(chat, poll_id, "投票答案找不到对应房间");
             }
             Ok(())
         }

@@ -343,6 +343,25 @@ impl<P: BotPort> Table<P> {
         }
     }
 
+    /// 推进到下一阶段（计时器用；不携带玩家动作）。
+    ///
+    /// # Errors
+    /// 引擎拒绝推进时透传 [`GameError`]。
+    pub fn advance(&mut self) -> Result<Vec<GameEvent>, GameError> {
+        self.act(None, Action::Advance)
+    }
+
+    /// 当前是否有进行中的 Poll。
+    #[must_use]
+    pub fn poll_open(&self) -> bool {
+        self.poll.is_some()
+    }
+
+    /// 往群里发一条主持文本。
+    pub fn say(&mut self, text: &str) {
+        self.port.send_text(self.chat, text);
+    }
+
     /// 在当前阶段发起 Poll 投票；非投票阶段返回 `None`。
     pub fn open_poll(&mut self) -> Option<(PollId, PollPlan)> {
         let plan = match self.state.phase() {
