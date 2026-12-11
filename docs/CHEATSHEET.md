@@ -91,6 +91,7 @@
 | 症状 | 处理 |
 |---|---|
 | Bot 收不到普通发言 | BotFather 里**关闭 privacy mode**（见 `docs/SMOKE.md` §0），再重启 |
+| 启动报「privacy mode 未关闭」 | 默认 `require_privacy_mode_off=true` 会拒绝启动：去 BotFather 关掉 privacy，或临时把该键设为 `false`（代价：Bot 看不到自由发言，删消息/条数限制退化） |
 | 日志刷 `Conflict: terminated by other getUpdates` | 有旧实例/旧机器还在轮询：`pkill -f werewolf-app`；或 `curl -F "" https://api.telegram.org/bot<TOKEN>/deleteWebhook` |
 | 登录/拉取全挂 | 走代理：`[bot].proxy = "http://127.0.0.1:17890"`（本机实测需要）；或直接换 `[bot].api_base` 自建网关 |
 | 看不到投票按钮 | 候选人 >10 才会走按钮；≤10 请用 `/vote 座位` |
