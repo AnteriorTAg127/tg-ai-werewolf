@@ -177,6 +177,10 @@ impl AiRunner {
                     self.speech(table, store, game_id, speech_log)
                 }
                 Phase::Voting | Phase::PkVoting => self.vote(table, store, game_id, speech_log),
+                Phase::SheriffRun => self.sheriff_run(table),
+                Phase::SheriffSpeech => self.speech(table, store, game_id, speech_log),
+                Phase::SheriffVoting => self.vote(table, store, game_id, speech_log),
+                Phase::Badge => self.badge(table),
                 Phase::Lobby | Phase::Finished => false,
             };
             if !did {
@@ -314,6 +318,38 @@ impl AiRunner {
         }
         // 不投 = 弃票，也视为已决定。
         tracing::info!(seat, "AI 弃票");
+        true
+    }
+
+    /// 上警阶段：AI 按角色权重决定是否上警（确定性哈希，可复现）。
+    fn sheriff_run<P: BotPort>(&mut self, table: &mut Table<P>) -> bool {
+        let alive = table.state().alive_seats();
+        let running = table.state().sheriff_candidates().to_vec();
+        let Some(seat) = table
+            .ai_seats()
+            .iter()
+            .copied()
+            .find(|s| alive.contains(s) && !running.contains(s) && wants_badge(table, *s))
+        else {
+            return false;
+        };
+        tracing::info!(seat, "AI 上警");
+        let _ = table.act(Some(seat), Action::SheriffRun { seat, run: true });
+        true
+    }
+
+    /// 死亡警长为 AI 时：把警徽交给第一个存活的其他玩家（没有就撕毁）。
+    fn badge<P: BotPort>(&mut self, table: &mut Table<P>) -> bool {
+        let Some(from) = table.state().pending_badge() else {
+            return false;
+        };
+        if !table.is_ai(from) {
+            return false;
+        }
+        let alive = table.state().alive_seats();
+        let to = alive.iter().copied().find(|t| *t != from);
+        tracing::info!(from, ?to, "AI 移交警徽");
+        let _ = table.act(Some(from), Action::BadgeTransfer { from, to });
         true
     }
 
@@ -498,11 +534,20 @@ fn build_context<P: BotPort>(
     }
     let mut public_log: Vec<String> = state.events().iter().map(|ev| ev.text.clone()).collect();
     public_log.extend(speech_log.iter().cloned());
-    let legal_targets = match player.role {
-        Role::Wolf => alive.iter().copied().filter(|t| *t != seat).collect(),
-        Role::Seer | Role::Guard => alive.iter().copied().filter(|t| *t != seat).collect(),
-        Role::Witch => alive.to_vec(),
-        _ => alive.to_vec(),
+    let legal_targets = if state.phase() == Phase::SheriffVoting {
+        state
+            .sheriff_candidates()
+            .iter()
+            .copied()
+            .filter(|t| *t != seat)
+            .collect()
+    } else {
+        match player.role {
+            Role::Wolf => alive.iter().copied().filter(|t| *t != seat).collect(),
+            Role::Seer | Role::Guard => alive.iter().copied().filter(|t| *t != seat).collect(),
+            Role::Witch => alive.to_vec(),
+            _ => alive.to_vec(),
+        }
     };
     AiContext {
         seat,
@@ -520,4 +565,22 @@ fn build_context<P: BotPort>(
         alive: alive.to_vec(),
         legal_targets,
     }
+}
+
+/// AI 是否想上警：用座位/天数做确定性哈希，狼队更积极（抢警徽），神职次之。
+fn wants_badge<P: BotPort>(table: &Table<P>, seat: Seat) -> bool {
+    let state = table.state();
+    let Some(player) = state.player(seat) else {
+        return false;
+    };
+    let threshold = match player.role {
+        Role::Wolf => 55,
+        Role::Seer | Role::Witch | Role::Guard => 45,
+        _ => 30,
+    };
+    let mut x = (u64::from(seat) * 0x9E37_79B9_7F4A_7C15) ^ u64::from(state.day());
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    (x % 100) < threshold
 }

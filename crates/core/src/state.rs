@@ -128,6 +128,20 @@ pub enum Action {
         /// 目标。
         target: Option<Seat>,
     },
+    /// 上警报名/退水（第 1 天报名阶段，存活玩家可用）。
+    SheriffRun {
+        /// 报名者。
+        seat: Seat,
+        /// true=上警，false=退水。
+        run: bool,
+    },
+    /// 移交警徽；`to: None` 表示撕毁。
+    BadgeTransfer {
+        /// 死亡警长座位。
+        from: Seat,
+        /// 继任者（存活；None=撕毁）。
+        to: Option<Seat>,
+    },
     /// 主持人和牌。
     Draw,
 }
@@ -215,6 +229,28 @@ pub struct NightBuffer {
     pub seer_checks: Vec<(Seat, Seat, bool)>,
 }
 
+/// 警长死亡时警徽的处理方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeMode {
+    /// 移交给指定存活玩家（超时未指定则撕毁）。
+    #[default]
+    Transfer,
+    /// 直接撕毁。
+    Destroy,
+}
+
+/// 进入移交警徽阶段前所处的位置（决定处理完回到哪）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeResume {
+    /// 天亮公布死讯后。
+    Dawn,
+    /// 放逐之后（携带被放逐座位：处理完警徽再给他遗言）。
+    Exile(Seat),
+    /// 猎人开枪之后。
+    Shoot,
+}
+
 /// 一局狼人杀的全部状态。
 #[derive(Clone, Debug)]
 pub struct GameState {
@@ -238,6 +274,20 @@ pub struct GameState {
     first_night_words: bool,
     sheriff: Option<Seat>,
     day_deaths: Vec<Death>,
+    /// 是否启用警长竞选（`sheriff.enabled`）。
+    sheriff_enabled: bool,
+    /// 警徽处理方式。
+    badge_mode: BadgeMode,
+    /// 第 1 天竞选是否已经进行过（含「无人上警」）。
+    sheriff_done: bool,
+    /// 警长票权（千分比）。
+    sheriff_weight: u32,
+    /// 上警候选人（按座位升序）。
+    sheriff_candidates: Vec<Seat>,
+    /// 等待移交的警徽（死亡警长座位）。
+    pending_badge: Option<Seat>,
+    /// 移交警徽结束后回到哪里。
+    badge_resume: Option<BadgeResume>,
     result: Option<GameResult>,
     started: bool,
     seq: u64,
@@ -270,6 +320,13 @@ impl GameState {
             first_night_words: true,
             sheriff: None,
             day_deaths: Vec::new(),
+            sheriff_enabled: false,
+            badge_mode: BadgeMode::Transfer,
+            sheriff_done: false,
+            sheriff_weight: vote::DEFAULT_SHERIFF_WEIGHT,
+            sheriff_candidates: Vec::new(),
+            pending_badge: None,
+            badge_resume: None,
             result: None,
             started: false,
             seq: 0,
@@ -330,6 +387,31 @@ impl GameState {
     #[must_use]
     pub fn sheriff(&self) -> Option<Seat> {
         self.sheriff
+    }
+
+    /// 配置警长竞选（开局前调用；`Table`/`Room` 从 `sheriff.*` 配置透传）。
+    pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
+        self.sheriff_enabled = enabled;
+        self.badge_mode = badge;
+        self.sheriff_weight = weight.clamp(vote::VOTE_UNIT, 2 * vote::VOTE_UNIT);
+    }
+
+    /// 是否开启警长竞选。
+    #[must_use]
+    pub fn sheriff_enabled(&self) -> bool {
+        self.sheriff_enabled
+    }
+
+    /// 上警候选人（报名阶段结束后到投票结束前有效）。
+    #[must_use]
+    pub fn sheriff_candidates(&self) -> &[Seat] {
+        &self.sheriff_candidates
+    }
+
+    /// 等待移交警徽的座位。
+    #[must_use]
+    pub fn pending_badge(&self) -> Option<Seat> {
+        self.pending_badge
     }
 
     /// 玩家快照。
@@ -395,7 +477,11 @@ impl GameState {
     /// 夜晚、天亮播报、投票、局终一律 `None`（`docs/RULES.md` §7）。
     pub fn speaker(&self) -> Option<Seat> {
         match self.phase {
-            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => self.speaker,
+            Phase::LastWords
+            | Phase::Speaking
+            | Phase::PkSpeaking
+            | Phase::SheriffSpeech
+            | Phase::Badge => self.speaker,
             _ => None,
         }
     }
@@ -465,6 +551,8 @@ impl GameState {
             Action::WitchPoison { seat, target } => self.do_witch_poison(seat, target)?,
             Action::GuardProtect { seat, target } => self.do_guard(seat, target)?,
             Action::Vote { seat, target } => self.do_vote(seat, target)?,
+            Action::SheriffRun { seat, run } => self.do_sheriff_run(seat, run)?,
+            Action::BadgeTransfer { from, to } => self.do_badge_transfer(from, to)?,
             Action::HunterShoot { seat, target } => self.do_hunter_shoot(seat, target)?,
             Action::Advance => self.do_advance()?,
             Action::Draw => {
@@ -795,6 +883,22 @@ impl GameState {
                 self.close_voting();
                 Ok(())
             }
+            Phase::SheriffRun => {
+                self.close_sheriff_run();
+                Ok(())
+            }
+            Phase::SheriffSpeech => {
+                self.next_sheriff_speaker();
+                Ok(())
+            }
+            Phase::SheriffVoting => {
+                self.close_sheriff_voting();
+                Ok(())
+            }
+            Phase::Badge => {
+                self.badge_timeout();
+                Ok(())
+            }
         }
     }
 
@@ -833,17 +937,30 @@ impl GameState {
             self.finish(res);
             return;
         }
-        let words_allowed = self.day == 1 && self.first_night_words;
-        let queue: Vec<Seat> = if words_allowed {
-            deaths
+        if let Some(s) = deaths
+            .iter()
+            .map(|d| d.seat)
+            .find(|s| self.sheriff == Some(*s))
+        {
+            if self.begin_badge(s, BadgeResume::Dawn) {
+                return;
+            }
+        }
+        self.phase = Phase::Dawn;
+        self.after_dawn_death_flow();
+    }
+
+    /// 天亮死讯处理完后的统一流向：第 1 晚刀死的遗言 → 首次发言（可能触发警长竞选）。
+    fn after_dawn_death_flow(&mut self) {
+        let queue: Vec<Seat> = if self.day == 1 && self.first_night_words {
+            self.day_deaths
                 .iter()
-                .filter(|d| d.cause != DeathCause::Poison)
+                .filter(|d| d.cause == DeathCause::Knife)
                 .map(|d| d.seat)
                 .collect()
         } else {
             Vec::new()
         };
-        self.phase = Phase::Dawn;
         if queue.is_empty() {
             self.enter_first_speaking();
         } else {
@@ -893,6 +1010,14 @@ impl GameState {
             self.finish(res);
             return Ok(());
         }
+        if let Some(s) = self
+            .sheriff
+            .filter(|s| self.player(*s).is_none_or(|p| !p.alive))
+        {
+            if self.begin_badge(s, BadgeResume::Shoot) {
+                return Ok(());
+            }
+        }
         match self.phase {
             Phase::LastWords => {
                 // 猎人自己在遗言窗口：开枪结束后按放逐流程继续。
@@ -922,6 +1047,10 @@ impl GameState {
     }
 
     fn enter_first_speaking(&mut self) {
+        if self.day == 1 && self.sheriff_enabled && !self.sheriff_done {
+            self.enter_sheriff_run();
+            return;
+        }
         self.speaking = self.alive_seats();
         self.speaker = self.speaking.first().copied();
         if self.speaker.is_some() {
@@ -965,6 +1094,192 @@ impl GameState {
         }
     }
 
+    // ---- 警长竞选（第 1 天）----
+
+    fn enter_sheriff_run(&mut self) {
+        self.sheriff_candidates.clear();
+        self.speaker = None;
+        self.phase = Phase::SheriffRun;
+        self.emit(
+            Visibility::Public,
+            "sheriff",
+            "👑 警长竞选开始：存活玩家发送 /sheriff 上警（再发一次退水）",
+        );
+    }
+
+    fn do_sheriff_run(&mut self, seat: Seat, run: bool) -> Result<(), GameError> {
+        if self.phase != Phase::SheriffRun {
+            return Err(self.fail(Phase::SheriffRun));
+        }
+        let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
+        if !player.alive || player.left {
+            return Err(GameError::NotAble(seat));
+        }
+        let present = self.sheriff_candidates.contains(&seat);
+        if run && !present {
+            self.sheriff_candidates.push(seat);
+            self.sheriff_candidates.sort_unstable();
+            self.emit(Visibility::Public, "sheriff", format!("{seat} 号上警"));
+        } else if !run && present {
+            self.sheriff_candidates.retain(|s| *s != seat);
+            self.emit(Visibility::Public, "sheriff", format!("{seat} 号退水"));
+        }
+        Ok(())
+    }
+
+    fn close_sheriff_run(&mut self) {
+        if self.sheriff_candidates.is_empty() {
+            self.sheriff_done = true;
+            self.emit(Visibility::Public, "sheriff", "无人上警，本局没有警长");
+            self.enter_first_speaking();
+            return;
+        }
+        self.speaker = self.sheriff_candidates.first().copied();
+        self.phase = Phase::SheriffSpeech;
+        let seat = self.speaker.unwrap_or_default();
+        self.emit(
+            Visibility::Public,
+            "sheriff",
+            format!("请 {seat} 号竞选发言（其余人保持安静）"),
+        );
+    }
+
+    fn next_sheriff_speaker(&mut self) {
+        let Some(idx) = self
+            .speaker
+            .and_then(|s| self.sheriff_candidates.iter().position(|x| *x == s))
+        else {
+            self.enter_sheriff_voting();
+            return;
+        };
+        match self.sheriff_candidates.get(idx + 1).copied() {
+            Some(seat) => {
+                self.speaker = Some(seat);
+                self.emit(
+                    Visibility::Public,
+                    "sheriff",
+                    format!("请 {seat} 号竞选发言（其余人保持安静）"),
+                );
+            }
+            None => {
+                self.speaker = None;
+                self.enter_sheriff_voting();
+            }
+        }
+    }
+
+    fn enter_sheriff_voting(&mut self) {
+        self.votes.clear();
+        self.speaker = None;
+        self.phase = Phase::SheriffVoting;
+        self.emit(
+            Visibility::Public,
+            "sheriff",
+            "警长选举投票：请投给候选人（候选人不可投票）",
+        );
+    }
+
+    fn close_sheriff_voting(&mut self) {
+        let tally = vote::weighted_tally(&self.votes, None, vote::VOTE_UNIT);
+        match vote::decide(&tally) {
+            Outcome::Exiled(seat) if self.sheriff_candidates.contains(&seat) => {
+                self.sheriff = Some(seat);
+                self.emit(
+                    Visibility::Public,
+                    "sheriff",
+                    format!("👑 {seat} 号当选警长（票权 1.5）"),
+                );
+            }
+            _ => {
+                self.emit(
+                    Visibility::Public,
+                    "sheriff",
+                    "警长选举平票/无人投票，本局没有警长",
+                );
+            }
+        }
+        self.sheriff_done = true;
+        self.enter_first_speaking();
+    }
+
+    // ---- 移交警徽 ----
+
+    fn begin_badge(&mut self, from: Seat, resume: BadgeResume) -> bool {
+        if self.badge_mode == BadgeMode::Destroy {
+            self.sheriff = None;
+            self.emit(
+                Visibility::Public,
+                "sheriff",
+                format!("{from} 号警长死亡，警徽按规则被撕毁"),
+            );
+            return false;
+        }
+        self.pending_badge = Some(from);
+        self.badge_resume = Some(resume);
+        self.speaker = Some(from);
+        self.phase = Phase::Badge;
+        self.emit(
+            Visibility::Public,
+            "sheriff",
+            format!("{from} 号警长死亡：发送 /badge 座位 移交，或 /badge 0 撕毁（超时自动撕毁）"),
+        );
+        true
+    }
+
+    fn do_badge_transfer(&mut self, from: Seat, to: Option<Seat>) -> Result<(), GameError> {
+        if self.phase != Phase::Badge || self.pending_badge != Some(from) {
+            return Err(self.fail(Phase::Badge));
+        }
+        if let Some(t) = to {
+            let target = self.player(t).ok_or(GameError::InvalidTarget(t))?;
+            if !target.alive || target.left || t == from {
+                return Err(GameError::InvalidTarget(t));
+            }
+            self.sheriff = Some(t);
+            self.emit(
+                Visibility::Public,
+                "sheriff",
+                format!("👑 警徽移交给 {t} 号"),
+            );
+        } else {
+            self.sheriff = None;
+            self.emit(Visibility::Public, "sheriff", "警徽被撕毁");
+        }
+        self.pending_badge = None;
+        self.after_badge();
+        Ok(())
+    }
+
+    fn badge_timeout(&mut self) {
+        if self.pending_badge.is_none() {
+            return;
+        }
+        self.sheriff = None;
+        self.pending_badge = None;
+        self.emit(Visibility::Public, "sheriff", "警徽未移交，已撕毁");
+        self.after_badge();
+    }
+
+    fn after_badge(&mut self) {
+        match self.badge_resume.take() {
+            Some(BadgeResume::Dawn) => self.after_dawn_death_flow(),
+            Some(BadgeResume::Exile(seat)) => {
+                self.last_words = vec![seat];
+                self.speaker = Some(seat);
+                self.phase = Phase::LastWords;
+                self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+            }
+            Some(BadgeResume::Shoot) => match self.phase {
+                Phase::LastWords => {
+                    self.last_words.clear();
+                    self.enter_speaking();
+                }
+                _ => self.enter_after_deaths(),
+            },
+            None => {}
+        }
+    }
+
     fn enter_voting(&mut self) {
         self.votes.clear();
         self.speaker = None;
@@ -986,11 +1301,18 @@ impl GameState {
     // ---- 投票 ----
 
     fn do_vote(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
-        if !matches!(self.phase, Phase::Voting | Phase::PkVoting) {
+        if !matches!(
+            self.phase,
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+        ) {
             return Err(self.fail(Phase::Voting));
         }
         let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
         if !player.alive || player.left || !player.can_vote {
+            return Err(GameError::NotAble(seat));
+        }
+        if self.phase == Phase::SheriffVoting && self.sheriff_candidates.contains(&seat) {
+            // 候选人不能投票（避免自票/操纵）。
             return Err(GameError::NotAble(seat));
         }
         if let Some(t) = target {
@@ -999,6 +1321,9 @@ impl GameState {
                 return Err(GameError::InvalidTarget(t));
             }
             if self.phase == Phase::PkVoting && !self.pk.contains(&t) {
+                return Err(GameError::InvalidTarget(t));
+            }
+            if self.phase == Phase::SheriffVoting && !self.sheriff_candidates.contains(&t) {
                 return Err(GameError::InvalidTarget(t));
             }
         }
@@ -1011,7 +1336,7 @@ impl GameState {
     }
 
     fn close_voting(&mut self) {
-        let tallies = vote::weighted_tally(&self.votes, None, vote::DEFAULT_SHERIFF_WEIGHT);
+        let tallies = vote::weighted_tally(&self.votes, self.sheriff, self.sheriff_weight);
         match vote::decide(&tallies) {
             Outcome::Exiled(seat) => {
                 self.emit(Visibility::Public, "vote", format!("{seat} 号被放逐"));
@@ -1079,6 +1404,9 @@ impl GameState {
         });
         if player.role == Role::Hunter {
             self.pending_hunter = Some(seat);
+        }
+        if self.sheriff == Some(seat) && self.begin_badge(seat, BadgeResume::Exile(seat)) {
+            return;
         }
         self.last_words = vec![seat];
         self.speaker = Some(seat);

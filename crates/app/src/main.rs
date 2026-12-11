@@ -29,7 +29,8 @@ use tracing::{info, warn};
 
 use werewolf_app::{
     Config, RoomCmd, RoomHandle, Timings,
-    room::{AiSetup, Persist},
+    config::BadgeOnDeath,
+    room::{AiSetup, Persist, SheriffSetup},
     spawn_room,
 };
 use werewolf_store::Store;
@@ -212,6 +213,16 @@ async fn run() -> Result<()> {
                 demo: config.ai.demo_mode,
             }
         });
+        let sheriff = SheriffSetup {
+            enabled: config.sheriff.enabled,
+            badge: match config.sheriff.badge_on_death {
+                BadgeOnDeath::Transfer => werewolf_core::BadgeMode::Transfer,
+                BadgeOnDeath::Destroy => werewolf_core::BadgeMode::Destroy,
+            },
+            weight: (f64::from(config.sheriff.vote_weight)
+                * f64::from(werewolf_core::vote::VOTE_UNIT))
+            .round() as u32,
+        };
         let (handle, join) = spawn_room(
             board.clone(),
             *chat,
@@ -219,7 +230,10 @@ async fn run() -> Result<()> {
             timings,
             port,
             Some(persist),
-            ai,
+            werewolf_app::room::RoomSetup {
+                ai,
+                sheriff: Some(sheriff),
+            },
         );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
         rooms.lock().expect("rooms").insert(*chat, handle);

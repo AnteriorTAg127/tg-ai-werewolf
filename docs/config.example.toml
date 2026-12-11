@@ -98,7 +98,7 @@ self_explode_enabled = true
 tie_break = "earliest"
 
 [sheriff]
-# A32 警长机制（按板子开启；待审批：9 人关、12 人两套板默认开）
+# A32 警长机制：v1 已实现竞选 / 1.5 票 / 警徽移交或撕毁（默认关，开启后第 1 天自动进入竞选）
 enabled = false
 # A33 警长票权
 vote_weight = 1.5

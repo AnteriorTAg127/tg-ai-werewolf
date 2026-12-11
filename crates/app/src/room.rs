@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use werewolf_core::{Action, Board, Phase, Seat};
+use werewolf_core::{Action, BadgeMode, Board, Phase, Seat};
 use werewolf_store::{Snapshot, Store};
 use werewolf_tg::{
     AdminPlayerPolicy, BotPort, ChatId, Command, CommandOutcome, PollId, PollPlan, Table, UserId,
@@ -243,6 +243,11 @@ impl<P: BotPort> Room<P> {
         }
     }
 
+    /// 配置警长竞选（`[sheriff]` 配置透传；开局前调用）。
+    pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
+        self.table.set_sheriff(enabled, badge, weight);
+    }
+
     /// 挂载持久化（测试/嵌入方用；`spawn_room` 内部走 `Persist` 参数）。
     pub fn attach(&mut self, store: Arc<Store>) {
         self.persist = Some(Persist {
@@ -450,7 +455,9 @@ impl<P: BotPort> Room<P> {
             // 发言计时按“当前发言者”单独计时：换人即换窗口（见 `sync_stamp`）。
             Phase::Speaking => Some(self.timings.speech_sec),
             Phase::PkSpeaking => Some(self.timings.speech_sec),
-            Phase::Voting | Phase::PkVoting => Some(self.timings.voting_sec),
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => Some(self.timings.voting_sec),
+            Phase::SheriffRun | Phase::SheriffSpeech => Some(self.timings.speech_sec),
+            Phase::Badge => Some(self.timings.last_words_sec),
             Phase::Lobby | Phase::Finished => None,
         }
     }
@@ -461,10 +468,15 @@ impl<P: BotPort> Room<P> {
     pub fn tick(&mut self) -> Option<RoomReply> {
         let phase = self.table.state().phase();
         let result = match phase {
-            Phase::Night | Phase::Dawn | Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => {
-                self.table.advance()
-            }
-            Phase::Voting | Phase::PkVoting => {
+            Phase::Night
+            | Phase::Dawn
+            | Phase::LastWords
+            | Phase::Speaking
+            | Phase::PkSpeaking
+            | Phase::SheriffRun
+            | Phase::SheriffSpeech
+            | Phase::Badge => self.table.advance(),
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => {
                 if self.table.poll_open() {
                     self.table.close_poll()
                 } else {
@@ -557,8 +569,10 @@ impl<P: BotPort> Room<P> {
 
     /// 进入投票阶段后自动开票（含平票后的 PK 轮）。
     fn auto_open_poll(&mut self) {
-        if !matches!(self.table.state().phase(), Phase::Voting | Phase::PkVoting)
-            || self.table.poll_open()
+        if !matches!(
+            self.table.state().phase(),
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+        ) || self.table.poll_open()
         {
             return;
         }
@@ -629,6 +643,25 @@ pub struct AiSetup {
     pub demo: bool,
 }
 
+/// 房间启动配置：AI 与警长规则（`[ai]`/`[sheriff]` 透传）。
+pub struct RoomSetup {
+    /// AI 玩家配置。
+    pub ai: Option<AiSetup>,
+    /// 警长配置。
+    pub sheriff: Option<SheriffSetup>,
+}
+
+/// 警长配置（`[sheriff]` 透传）。
+#[derive(Debug, Clone, Copy)]
+pub struct SheriffSetup {
+    /// 是否启用。
+    pub enabled: bool,
+    /// 警徽处理。
+    pub badge: BadgeMode,
+    /// 票权（千分比）。
+    pub weight: u32,
+}
+
 /// 在独立线程上启动房间循环。
 ///
 /// 线程在收到 [`RoomCmd::Close`] 或全部发送端释放后退出。
@@ -639,7 +672,7 @@ pub fn spawn_room<P>(
     timings: Timings,
     port: P,
     persist: Option<Persist>,
-    ai: Option<AiSetup>,
+    setup: RoomSetup,
 ) -> (RoomHandle, JoinHandle<()>)
 where
     P: BotPort + Send + 'static,
@@ -654,8 +687,11 @@ where
                 None => Room::with_timings(board, chat, admin_policy, port, timings),
             };
             room.persist = persist;
-            if let Some(setup) = ai {
-                room.enable_ai(setup);
+            if let Some(ai) = setup.ai {
+                room.enable_ai(ai);
+            }
+            if let Some(sheriff) = setup.sheriff {
+                room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }
             room.show_board();
             run_loop(&mut room, &rx);

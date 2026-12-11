@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use werewolf_core::{
-    Action, Board, ChatPort, GameError, GameEvent, GameState, MessageVerdict, Phase, Role, Seat,
-    Visibility, VoiceEngine,
+    Action, BadgeMode, Board, ChatPort, GameError, GameEvent, GameState, MessageVerdict, Phase,
+    Role, Seat, Visibility, VoiceEngine,
 };
 
 use crate::commands::{self, AdminPlayerPolicy, Command, CommandOutcome};
@@ -286,6 +286,11 @@ impl<P: BotPort> Table<P> {
         Ok(events)
     }
 
+    /// 配置警长竞选（开局前调用；`Room` 从 `[sheriff]` 配置透传）。
+    pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
+        self.state.set_sheriff(enabled, badge, weight);
+    }
+
     /// 设置管理员入座策略（`admin_player_policy`）。
     pub fn set_admin_policy(&mut self, policy: AdminPlayerPolicy) {
         self.admin_policy = policy;
@@ -347,6 +352,8 @@ impl<P: BotPort> Table<P> {
             Command::Status => CommandOutcome::Ok(self.status_text()),
             Command::Doctor => self.command_doctor(user, is_admin),
             Command::UnlockAll => self.command_unlock_all(user, is_admin),
+            Command::Sheriff => self.command_sheriff(user),
+            Command::Badge(target) => self.command_badge(user, target),
             Command::Join(seat) => self.command_join(user, is_admin, seat),
             Command::Leave => self.command_leave(user),
             Command::Start => self.command_start(user, is_admin),
@@ -441,17 +448,67 @@ impl<P: BotPort> Table<P> {
                     CommandOutcome::Ok("已记录：本轮不行动。".to_string())
                 }
             }
-            Phase::Speaking | Phase::PkSpeaking | Phase::LastWords | Phase::Dawn => {
-                self.command_end(user, false)
+            Phase::Speaking
+            | Phase::PkSpeaking
+            | Phase::LastWords
+            | Phase::Dawn
+            | Phase::SheriffSpeech => self.command_end(user, false),
+            Phase::Badge => {
+                let Some(seat) = self.seat_of(user) else {
+                    return CommandOutcome::Refused("你还没入座。".to_string());
+                };
+                self.command_badge(user, {
+                    let _ = seat;
+                    None
+                })
             }
             _ => CommandOutcome::Refused("当前阶段没有可放弃的行动。".to_string()),
+        }
+    }
+
+    /// `/sheriff`：上警/退水（第 1 天报名阶段）。
+    fn command_sheriff(&mut self, user: UserId) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        let run = !self.state.sheriff_candidates().contains(&seat);
+        match self.act(None, Action::SheriffRun { seat, run }) {
+            Ok(_) => CommandOutcome::Ok(if run {
+                format!("{seat} 号：上警。")
+            } else {
+                format!("{seat} 号：退水。")
+            }),
+            Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
+    /// `/badge 座位|0`：死亡警长移交警徽或撕毁。
+    fn command_badge(&mut self, user: UserId, target: Option<Seat>) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        match self.act(
+            None,
+            Action::BadgeTransfer {
+                from: seat,
+                to: target,
+            },
+        ) {
+            Ok(_) => CommandOutcome::Ok(match target {
+                Some(t) => format!("警徽移交给 {t} 号。"),
+                None => "警徽已撕毁。".to_string(),
+            }),
+            Err(err) => CommandOutcome::Refused(err.zh()),
         }
     }
 
     /// `/end`：结束自己的发言；投票阶段管理员 = 提前关票。
     fn command_end(&mut self, user: UserId, is_admin: bool) -> CommandOutcome {
         let phase = self.state.phase();
-        if matches!(phase, Phase::Voting | Phase::PkVoting) {
+        if matches!(
+            phase,
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+        ) {
             if !is_admin {
                 return CommandOutcome::Refused("只有管理员能提前结束投票。".to_string());
             }
@@ -466,7 +523,11 @@ impl<P: BotPort> Table<P> {
         }
         if !matches!(
             phase,
-            Phase::Speaking | Phase::PkSpeaking | Phase::LastWords | Phase::Dawn
+            Phase::Speaking
+                | Phase::PkSpeaking
+                | Phase::LastWords
+                | Phase::Dawn
+                | Phase::SheriffSpeech
         ) {
             return CommandOutcome::Refused("现在不是发言阶段。".to_string());
         }
@@ -734,6 +795,7 @@ impl<P: BotPort> Table<P> {
         format!(
             "🐺 狼人杀 · 第 {} 天 · {}\n\
              存活 {}/{}：{}\n\
+             警长：{}\n\
              出局：{}\n\
              本阶段限时：{}",
             state.day(),
@@ -741,6 +803,9 @@ impl<P: BotPort> Table<P> {
             alive.len(),
             total,
             alive.join(" "),
+            state
+                .sheriff()
+                .map_or("无".to_string(), |s| format!("👑 {s} 号")),
             if dead.is_empty() {
                 "无".to_string()
             } else {
@@ -763,6 +828,7 @@ impl<P: BotPort> Table<P> {
     pub fn open_poll(&mut self) -> Option<(PollId, PollPlan)> {
         let plan = match self.state.phase() {
             Phase::Voting => PollPlan::exile(&self.state.alive_seats(), self.state.day()),
+            Phase::SheriffVoting => PollPlan::sheriff(self.state.sheriff_candidates()),
             Phase::PkVoting => PollPlan::pk(self.state.pk_candidates()),
             _ => return None,
         };

@@ -160,3 +160,15 @@
 
 > 整局级回放（`fixtures/*.jsonl` 的事件流 → 终局快照，`PLAN.md` §15.2）在状态机
 > （`GameState`）落地后追加，届时沿用同一格式，`kind` 增加 `event`。
+
+
+## 9. 警长（v1，对应 `crates/core/tests/sheriff.rs`）
+
+| 编号 | 场景 | 断言 |
+|---|---|---|
+| S1 | 第 1 天首次发言前自动进入 `SheriffRun` | `phase == SheriffRun`、`sheriff()==None` |
+| S2 | 2/5 上警 → 竞选发言按座位序 → 候选人不能投票、非候选人只能投候选人 | `speaker` 2→5；`Vote` 非法目标返回 `InvalidTarget` |
+| S3 | 警长 1.5 票翻转放逐结果 | 3 号 3000 + 警长 1500 = 4500 > 5 号 3000，事件含「3 号被放逐」 |
+| S4 | 狼刀警长 → `Badge` → `/badge` 移交 | `pending_badge==Some(警长)`，移交后 `sheriff()` 变为继任者 |
+| S5 | `badge_on_death=destroy` | 警长死亡后不进入 `Badge`，`sheriff()==None` |
+| S6 | 无人上警 | 竞选直接结束，`sheriff()==None`，进入 `Speaking` |

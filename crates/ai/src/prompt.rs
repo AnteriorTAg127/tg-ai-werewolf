@@ -51,11 +51,14 @@ impl AiContext {
                 "轮到你发言：公开发言（speech，200 字内），可以点名怀疑。合法发言对象：{:?}。",
                 self.legal_targets
             ),
-            Phase::Voting | Phase::PkVoting => format!(
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => format!(
                 "投票阶段：vote 填一个座位号或 null（弃票），可附带一句理由（speech）。候选：{:?}。",
                 self.legal_targets
             ),
             Phase::LastWords => "你出局了，留最后一句遗言（speech，100 字内）。".to_string(),
+            Phase::SheriffSpeech => "警长竞选发言：说明你为什么适合当警长（speech，100 字内）。".to_string(),
+            Phase::SheriffRun => "上警报名阶段，无需行动。".to_string(),
+            Phase::Badge => "你死了且持有警徽，需要把警徽移交给一个存活玩家。".to_string(),
             Phase::Lobby | Phase::Dawn | Phase::Finished => "无需行动，保持沉默。".to_string(),
         }
     }

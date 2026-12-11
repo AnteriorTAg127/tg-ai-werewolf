@@ -33,7 +33,10 @@ pub use settle::{
     Death, DeathCause, NightRules, SameGuardAndSave, can_hunter_shoot, guard_allows, primary_cause,
     resolve_night,
 };
-pub use state::{Action, GameError, GameResult, GameState, MAX_SEATS, NightBuffer, Player};
+pub use state::{
+    Action, BadgeMode, BadgeResume, GameError, GameResult, GameState, MAX_SEATS, NightBuffer,
+    Player,
+};
 pub use view::{GameEvent, Perspective, Visibility};
 pub use voice::{ChatPort, MessageVerdict, RecordingPort, VoiceEngine};
 pub use vote::{

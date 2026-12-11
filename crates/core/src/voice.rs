@@ -113,10 +113,17 @@ impl VoiceEngine {
         let target: Vec<(Seat, bool)> = match phase {
             Phase::Lobby => return,
             Phase::Finished => self.seats.iter().map(|s| (*s, true)).collect(),
-            Phase::Night | Phase::Dawn | Phase::Voting | Phase::PkVoting => {
-                self.seats.iter().map(|s| (*s, false)).collect()
-            }
-            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => self
+            Phase::Night
+            | Phase::Dawn
+            | Phase::Voting
+            | Phase::PkVoting
+            | Phase::SheriffRun
+            | Phase::SheriffVoting => self.seats.iter().map(|s| (*s, false)).collect(),
+            Phase::LastWords
+            | Phase::Speaking
+            | Phase::PkSpeaking
+            | Phase::SheriffSpeech
+            | Phase::Badge => self
                 .seats
                 .iter()
                 .map(|s| (*s, Some(*s) == speaker))
@@ -126,7 +133,11 @@ impl VoiceEngine {
             self.used = 0;
         }
         self.current = match phase {
-            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking => speaker,
+            Phase::LastWords
+            | Phase::Speaking
+            | Phase::PkSpeaking
+            | Phase::SheriffSpeech
+            | Phase::Badge => speaker,
             _ => None,
         };
         for (seat, want) in target {

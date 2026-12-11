@@ -58,7 +58,10 @@ fn eight_groups_run_concurrently() {
                 store: Arc::clone(&store),
                 restore: None,
             }),
-            None,
+            werewolf_app::room::RoomSetup {
+                ai: None,
+                sheriff: None,
+            },
         );
         for user in 1..=6 {
             assert!(handle.send(RoomCmd::Text {

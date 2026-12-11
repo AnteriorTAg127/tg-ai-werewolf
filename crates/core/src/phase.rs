@@ -14,6 +14,14 @@ pub enum Phase {
     Dawn,
     /// 遗言
     LastWords,
+    /// 上警报名（第 1 天，存活者可 `/sheriff` 上警/退水）
+    SheriffRun,
+    /// 竞选发言（按座位序，仅候选人依次发言）
+    SheriffSpeech,
+    /// 警长选举投票（候选人不可投票）
+    SheriffVoting,
+    /// 移交警徽（警长死亡时）
+    Badge,
     /// 白天依次发言
     Speaking,
     /// 放逐投票
@@ -41,7 +49,7 @@ impl Phase {
     pub const fn allows_chat(self) -> bool {
         matches!(
             self,
-            Phase::Dawn | Phase::LastWords | Phase::Speaking | Phase::PkSpeaking
+            Phase::Dawn | Phase::LastWords | Phase::Speaking | Phase::PkSpeaking | Phase::Badge
         )
     }
 
@@ -52,6 +60,10 @@ impl Phase {
             Phase::Night => "黑夜",
             Phase::Dawn => "天亮",
             Phase::LastWords => "遗言",
+            Phase::SheriffRun => "上警报名",
+            Phase::SheriffSpeech => "竞选发言",
+            Phase::SheriffVoting => "警长投票",
+            Phase::Badge => "移交警徽",
             Phase::Speaking => "发言",
             Phase::Voting => "投票",
             Phase::PkSpeaking => "加时发言",

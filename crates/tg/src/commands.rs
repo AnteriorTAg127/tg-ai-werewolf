@@ -44,6 +44,10 @@ pub enum Command {
     Doctor,
     /// 解除本局全部玩家的个体限制（仅管理员；崩溃/被踢后的兜底）。
     UnlockAll,
+    /// 上警/退水（第 1 天报名阶段）。
+    Sheriff,
+    /// 移交警徽：`/badge 座位` 或 `/badge 0` 撕毁。
+    Badge(Option<Seat>),
 }
 
 use werewolf_core::{MAX_SEATS, Seat};
@@ -69,6 +73,16 @@ pub fn parse(text: &str) -> Option<Command> {
     match name.as_str() {
         "werewolf" => parse(&format!("/{args}")),
         "demo" | "演示" | "演示局" => Some(Command::Demo),
+        "sheriff" | "上警" | "竞选" => Some(Command::Sheriff),
+        "badge" | "警徽" => {
+            if args.is_empty() {
+                None
+            } else if args == "0" {
+                Some(Command::Badge(None))
+            } else {
+                Some(Command::Badge(Some(seat(args)?)))
+            }
+        }
         "join" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
             None
         } else {
@@ -163,6 +177,8 @@ pub fn help_text() -> &'static str {
      夜间：/kill 座位（狼） /check 座位（预言家） /save 或 /poison 座位（女巫）\n\
      /guard 座位（守卫） /shoot [座位]（猎人） /pass 放弃本阶段\n\
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
+     /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
+     /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
      /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/help 本条帮助"
 }
 

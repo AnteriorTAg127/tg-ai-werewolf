@@ -38,6 +38,17 @@ impl PollPlan {
         }
     }
 
+    /// 警长选举：候选为报名者（候选人不可投票）。
+    #[must_use]
+    pub fn sheriff(candidates: &[Seat]) -> Self {
+        let mut seats = candidates.to_vec();
+        seats.sort_unstable();
+        PollPlan {
+            question: "第 1 天 · 警长选举（候选人不可投票；票高者当选）".to_string(),
+            seats,
+        }
+    }
+
     /// Poll 的标题。
     #[must_use]
     pub fn question(&self) -> &str {

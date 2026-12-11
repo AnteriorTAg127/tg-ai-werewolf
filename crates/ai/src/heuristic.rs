@@ -17,7 +17,7 @@ use crate::prompt::AiContext;
 #[must_use]
 pub fn fallback(ctx: &AiContext) -> Decision {
     match ctx.phase {
-        Phase::Voting | Phase::PkVoting => Decision {
+        Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => Decision {
             vote: pick_vote(ctx),
             speech: Some("（系统代投：模型未给出有效决策）".to_string()),
             confidence: Some(0.0),
@@ -29,7 +29,7 @@ pub fn fallback(ctx: &AiContext) -> Decision {
             confidence: Some(0.0),
             ..Decision::default()
         },
-        Phase::Speaking | Phase::PkSpeaking => Decision {
+        Phase::Speaking | Phase::PkSpeaking | Phase::SheriffSpeech => Decision {
             speech: Some(format!(
                 "我是 {} 号，{}。先听后面的。",
                 ctx.seat,
@@ -47,7 +47,9 @@ pub fn fallback(ctx: &AiContext) -> Decision {
             confidence: Some(0.0),
             ..Decision::default()
         },
-        Phase::Lobby | Phase::Dawn | Phase::Finished => Decision::default(),
+        Phase::Lobby | Phase::Dawn | Phase::Finished | Phase::SheriffRun | Phase::Badge => {
+            Decision::default()
+        }
     }
 }
 
