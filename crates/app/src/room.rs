@@ -798,8 +798,12 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
         return None;
     }
     let board = werewolf_core::by_id(&snapshot.board_id)?;
-    let actions = serde_json::from_str(&snapshot.actions).ok()?;
-    let users = serde_json::from_str(&snapshot.users).ok()?;
+    let actions: Vec<Action> = serde_json::from_str(&snapshot.actions).ok()?;
+    let users: BTreeMap<Seat, UserId> = serde_json::from_str(&snapshot.users).ok()?;
+    // 空报名单是上一次演示/残留的快照：不恢复，按新局处理（避免带上错误的 max_days 等）。
+    if snapshot.phase == "lobby" && actions.is_empty() && users.is_empty() {
+        return None;
+    }
     Some(RestoreData {
         board,
         max_days: snapshot.max_days,
@@ -889,6 +893,28 @@ mod tests {
                 .expect("lock")
                 .push(Call::StopPoll(poll_id));
         }
+    }
+
+    #[test]
+    fn empty_lobby_snapshot_is_not_restored() {
+        let store = werewolf_store::Store::open_in_memory().expect("store");
+        let snap = werewolf_store::Snapshot {
+            game_id: "1".to_string(),
+            chat: 1,
+            board_id: "six".to_string(),
+            phase: "lobby".to_string(),
+            max_days: 1,
+            day: 0,
+            sheriff: None,
+            actions: "[]".to_string(),
+            users: "{}".to_string(),
+            deadline_at: None,
+        };
+        store.save(&snap).expect("save");
+        assert!(
+            restore_from_store(&store, 1).is_none(),
+            "空报名名单不应被恢复"
+        );
     }
 
     #[test]

@@ -217,7 +217,11 @@ async fn run() -> Result<()> {
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
-        let restore = werewolf_app::room::restore_from_store(&store, *chat);
+        let restore = werewolf_app::room::restore_from_store(&store, *chat).map(|mut data| {
+            // 天数上限以当前配置为准：快照可能来自演示局（max_days=1），不该污染正式局。
+            data.max_days = config.game.max_days;
+            data
+        });
         if restore.is_some() {
             info!(chat, "发现未完成的局，从快照恢复");
         }
