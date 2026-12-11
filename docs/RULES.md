@@ -62,6 +62,7 @@
 - 票权：警长 1.5 票（`sheriff.vote_weight`，千分比换算），计票在 `weighted_tally` 内完成。
 - 警徽：警长死亡（天亮/放逐/猎人开枪）→ `/badge 座位` 移交 或 `/badge 0`（`/pass`）撕毁；超时自动撕毁；`sheriff.badge_on_death=destroy` 则直接撕毁、不进入 `/badge` 阶段。
 - 状态板：`👑 N 号` 行显示当前警长。
+- 已知限制：竞选候选超过 10 人时 Telegram 原生 Poll 创建失败，此时用 `/vote 座位` 投票；12 人局放逐投票同理。
 
 ## 4. 白天流程
 
