@@ -9,7 +9,7 @@
 
 ## 借鉴声明（Attribution）
 
-本项目是**独立 Rust 实现**，未复制任何上游源码。规则、板子配比、prompt 分层手法与产品形态借鉴自以下两个 **MIT** 项目，逐条映射见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，许可全文见 [`LICENSES/`](LICENSES/)：
+本项目是**独立 Rust 实现**，未复制任何上游源码。规则、板子配比、prompt 分层手法与产品形态借鉴自以下两个 **MIT** 项目，逐条映射见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，上线前真机验证见 [`docs/SMOKE.md`](docs/SMOKE.md)，许可全文见 [`LICENSES/`](LICENSES/)：
 
 | 上游 | 版权 | 借鉴点 |
 |---|---|---|
