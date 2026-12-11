@@ -55,8 +55,8 @@
 
 | # | 检查 | 期望 |
 |---|---|---|
-| 6.1 | `deploy/werewolf.service` | 可直接 systemd 安装（路径/用户/日志目录注释齐全） |
-| 6.2 | `Dockerfile` + `deploy/docker-compose.yml` | `docker compose up -d --build` 可起；`/healthz` 通过 |
+| 6.1 | `deploy/tg-ai-werewolf.service` | 可直接 systemd 安装（路径/用户/日志目录注释齐全） |
+| 6.2 | `Dockerfile` + `deploy/docker-compose.yml`（需 Docker 环境） | `docker compose up -d --build` 可起；`/healthz` 通过（本机未装 Docker，此项请在有 Docker 的机器执行） |
 | 6.3 | `deploy/healthcheck.sh` | `/healthz` 不通时回退 `--check` |
 | 6.4 | `scripts/backup.sh` / `scripts/status.sh` | 备份 SQLite（含 WAL）；状态汇总可读 |
 
