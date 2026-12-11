@@ -795,3 +795,69 @@ fn pk_disabled_tie_goes_straight_to_night() {
         "群里播报平票无人出局"
     );
 }
+
+#[test]
+fn guard_rules_from_config_are_applied() {
+    use werewolf_core::settle::{NightRules, SameGuardAndSave};
+
+    fn killed_under(rules: NightRules) -> bool {
+        let mut table = Table::new(
+            by_id("twelve_guard").expect("twelve_guard"),
+            99,
+            CHAT,
+            RecordingBot::default(),
+        );
+        table.set_night_rules(rules);
+        for seat in 1..=12 {
+            table.seat(seat, user_of(seat)).expect("入座");
+        }
+        table.start(7).expect("开局");
+        let guard = alive_with_role(&table, Role::Guard)[0];
+        let witch = alive_with_role(&table, Role::Witch)[0];
+        let wolf = alive_with_role(&table, Role::Wolf)[0];
+        let victim = table
+            .state()
+            .players()
+            .iter()
+            .find(|p| p.alive && p.role == Role::Villager)
+            .expect("村民")
+            .seat;
+        table
+            .act(
+                None,
+                Action::WolfKill {
+                    seat: wolf,
+                    target: Some(victim),
+                },
+            )
+            .expect("刀");
+        table
+            .act(
+                None,
+                Action::GuardProtect {
+                    seat: guard,
+                    target: victim,
+                },
+            )
+            .expect("守");
+        table
+            .act(None, Action::WitchHeal { seat: witch })
+            .expect("救");
+        table.act(None, Action::Advance).expect("进天亮");
+        !table
+            .state()
+            .players()
+            .iter()
+            .find(|p| p.seat == victim)
+            .expect("玩家存在")
+            .alive
+    }
+
+    // 默认：同守同救 = 死（奶穿）。
+    assert!(killed_under(NightRules::default()));
+    // 配置同守同救 = 活：守卫+解药同时命中应当活下来。
+    assert!(!killed_under(NightRules {
+        same_guard_and_save: SameGuardAndSave::Alive,
+        guard_no_repeat: true,
+    }));
+}

@@ -35,7 +35,7 @@ pub use settle::{
 };
 pub use state::{
     Action, BadgeMode, BadgeResume, GameError, GameResult, GameState, MAX_SEATS, NightBuffer,
-    Player,
+    PkTie, Player,
 };
 pub use view::{GameEvent, Perspective, Visibility};
 pub use voice::{ChatPort, MessageVerdict, RecordingPort, VoiceEngine};

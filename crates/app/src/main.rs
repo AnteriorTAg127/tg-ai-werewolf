@@ -246,8 +246,24 @@ async fn run() -> Result<()> {
     for chat in &config.telegram.allowed_chats {
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
         let restore = werewolf_app::room::restore_from_store(&store, *chat).map(|mut data| {
-            // 天数上限以当前配置为准：快照可能来自演示局（max_days=1），不该污染正式局。
+            // 天数上限/规则以当前配置为准：快照可能来自演示局（max_days=1），不该污染正式局。
             data.max_days = config.game.max_days;
+            data.night_rules = werewolf_core::NightRules {
+                same_guard_and_save: match config.guard.same_guard_and_save {
+                    werewolf_app::config::SameGuardSave::Die => {
+                        werewolf_core::SameGuardAndSave::Die
+                    }
+                    werewolf_app::config::SameGuardSave::Alive => {
+                        werewolf_core::SameGuardAndSave::Alive
+                    }
+                },
+                guard_no_repeat: !config.guard.consecutive_same_target,
+            };
+            data.pk_tie = match config.vote.pk_tie_result {
+                werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
+                werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
+            };
+            data.max_messages = config.speech.max_messages_per_turn;
             data
         });
         if restore.is_some() {
@@ -297,6 +313,22 @@ async fn run() -> Result<()> {
                 enforce_delete: config.speech.enforce_delete,
                 allow_abstain: config.vote.allow_abstain,
                 pk_enabled: config.vote.pk_enabled,
+                night_rules: werewolf_core::NightRules {
+                    same_guard_and_save: match config.guard.same_guard_and_save {
+                        werewolf_app::config::SameGuardSave::Die => {
+                            werewolf_core::SameGuardAndSave::Die
+                        }
+                        werewolf_app::config::SameGuardSave::Alive => {
+                            werewolf_core::SameGuardAndSave::Alive
+                        }
+                    },
+                    guard_no_repeat: !config.guard.consecutive_same_target,
+                },
+                pk_tie: match config.vote.pk_tie_result {
+                    werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
+                    werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
+                },
+                max_messages: config.speech.max_messages_per_turn,
                 ai,
                 sheriff: Some(sheriff),
             },

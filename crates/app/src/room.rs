@@ -138,6 +138,12 @@ pub struct RestoreData {
     pub users: BTreeMap<Seat, UserId>,
     /// 动作历史。
     pub actions: Vec<Action>,
+    /// 夜间结算规则（`guard.*`）。
+    pub night_rules: werewolf_core::NightRules,
+    /// PK 再平票处理（`vote.pk_tie_result`）。
+    pub pk_tie: werewolf_core::PkTie,
+    /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
+    pub max_messages: u8,
 }
 
 /// 持久化配置：一个共享的 store + 可选的恢复数据。
@@ -329,10 +335,15 @@ impl<P: BotPort> Room<P> {
         data: RestoreData,
     ) -> Self {
         let mut table = Table::restore(
-            data.board,
-            data.max_days,
-            chat,
-            data.users,
+            werewolf_tg::TableRestore {
+                board: data.board,
+                max_days: data.max_days,
+                night_rules: data.night_rules,
+                pk_tie: data.pk_tie,
+                chat,
+                users: data.users,
+                max_messages: data.max_messages,
+            },
             &data.actions,
             port,
         );
@@ -710,6 +721,12 @@ pub struct RoomSetup {
     pub allow_abstain: bool,
     /// 平票是否 PK（`vote.pk_enabled`）。
     pub pk_enabled: bool,
+    /// 夜间结算规则（`guard.*`）。
+    pub night_rules: werewolf_core::NightRules,
+    /// PK 再平票处理（`vote.pk_tie_result`）。
+    pub pk_tie: werewolf_core::PkTie,
+    /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
+    pub max_messages: u8,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -754,6 +771,9 @@ where
             room.set_enforce_delete(setup.enforce_delete);
             room.table.set_pk_enabled(setup.pk_enabled);
             room.set_allow_abstain(setup.allow_abstain);
+            room.table.set_night_rules(setup.night_rules);
+            room.table.set_pk_tie(setup.pk_tie);
+            room.table.set_max_messages(setup.max_messages);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }
@@ -809,6 +829,9 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
         max_days: snapshot.max_days,
         users,
         actions,
+        night_rules: werewolf_core::NightRules::default(),
+        pk_tie: werewolf_core::PkTie::default(),
+        max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
     })
 }
 

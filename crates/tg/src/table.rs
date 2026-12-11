@@ -101,6 +101,25 @@ impl<P: BotPort> ChatPort for SeatBridge<'_, P> {
     }
 }
 
+/// 恢复一局所需的静态参数（把长参数列表收敛成结构体）。
+#[derive(Clone, Debug)]
+pub struct TableRestore {
+    /// 板子。
+    pub board: Board,
+    /// 天数上限。
+    pub max_days: u32,
+    /// 夜间结算规则。
+    pub night_rules: werewolf_core::NightRules,
+    /// PK 再平票处理。
+    pub pk_tie: werewolf_core::PkTie,
+    /// 群 id。
+    pub chat: ChatId,
+    /// 座位 → 用户。
+    pub users: BTreeMap<Seat, UserId>,
+    /// 每轮发言条数上限。
+    pub max_messages: u8,
+}
+
 impl<P: BotPort> Table<P> {
     /// 新建一局（大厅态）。
     #[must_use]
@@ -128,16 +147,18 @@ impl<P: BotPort> Table<P> {
     /// 恢复后**不重放事件**（不刷屏），只按当前阶段重新对齐发言权：该禁言的禁、
     /// 该解禁的解。`poll` 不恢复——正在进行的投票由计时器重新开。
     #[must_use]
-    pub fn restore(
-        board: Board,
-        max_days: u32,
-        chat: ChatId,
-        users: BTreeMap<Seat, UserId>,
-        actions: &[werewolf_core::Action],
-        port: P,
-    ) -> Self {
-        let state = GameState::replay(board, max_days, actions);
-        let voice = VoiceEngine::new(users.keys().copied().collect());
+    pub fn restore(restore: TableRestore, actions: &[werewolf_core::Action], port: P) -> Self {
+        let state = GameState::replay_with(
+            restore.board,
+            restore.max_days,
+            restore.night_rules,
+            restore.pk_tie,
+            actions,
+        );
+        let voice = VoiceEngine::new(restore.users.keys().copied().collect())
+            .with_max_messages(restore.max_messages);
+        let users = restore.users;
+        let chat = restore.chat;
         let mut table = Table {
             chat,
             state,
@@ -318,6 +339,21 @@ impl<P: BotPort> Table<P> {
     /// 平票是否 PK（`vote.pk_enabled`）。
     pub fn set_pk_enabled(&mut self, enabled: bool) {
         self.state.set_pk_enabled(enabled);
+    }
+
+    /// 夜间结算规则（`guard.*`）。
+    pub fn set_night_rules(&mut self, rules: werewolf_core::NightRules) {
+        self.state.set_night_rules(rules);
+    }
+
+    /// PK 再平票处理（`vote.pk_tie_result`）。
+    pub fn set_pk_tie(&mut self, pk_tie: werewolf_core::PkTie) {
+        self.state.set_pk_tie(pk_tie);
+    }
+
+    /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
+    pub fn set_max_messages(&mut self, n: u8) {
+        self.voice.apply_max_messages(n);
     }
 
     /// 设置管理员入座策略（`admin_player_policy`）。

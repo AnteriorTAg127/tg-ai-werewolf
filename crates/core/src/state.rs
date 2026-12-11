@@ -12,7 +12,7 @@ use crate::board::Board;
 use crate::phase::Phase;
 use crate::rng::SplitMix64;
 use crate::role::{Faction, Role, Seat};
-use crate::settle::{self, Death, DeathCause, NightRules, SameGuardAndSave};
+use crate::settle::{self, Death, DeathCause, NightRules};
 use crate::view::{GameEvent, Visibility};
 use crate::vote::{self, Outcome, Vote};
 use crate::win;
@@ -251,6 +251,28 @@ pub enum BadgeResume {
     Shoot,
 }
 
+/// PK 再平票的处置方式（`vote.pk_tie_result`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PkTie {
+    /// 无人出局（默认）。
+    #[default]
+    NoExile,
+    /// 从平票候选人里随机放逐一人。
+    Random,
+}
+
+/// 用时钟纳秒做一个一次性的随机下标（仅用于 PK 再平票这种“非关键”随机）。
+fn random_index(len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
+        .unwrap_or(0);
+    SplitMix64::new(nanos).pick_index(len)
+}
+
 /// 一局狼人杀的全部状态。
 #[derive(Clone, Debug)]
 pub struct GameState {
@@ -289,6 +311,10 @@ pub struct GameState {
     pending_badge: Option<Seat>,
     /// 移交警徽结束后回到哪里。
     badge_resume: Option<BadgeResume>,
+    /// 夜间结算规则（`guard.*` 配置）。
+    night_rules: NightRules,
+    /// PK 再平票处理（`vote.pk_tie_result`）。
+    pk_tie: PkTie,
     result: Option<GameResult>,
     started: bool,
     seq: u64,
@@ -327,6 +353,8 @@ impl GameState {
             sheriff_done: false,
             sheriff_weight: vote::DEFAULT_SHERIFF_WEIGHT,
             sheriff_candidates: Vec::new(),
+            night_rules: NightRules::default(),
+            pk_tie: PkTie::default(),
             pending_badge: None,
             badge_resume: None,
             result: None,
@@ -347,12 +375,42 @@ impl GameState {
     /// 重放动作序列（P1 崩溃恢复）。
     #[must_use]
     pub fn replay(board: Board, max_days: u32, history: &[Action]) -> Self {
+        Self::replay_with(
+            board,
+            max_days,
+            NightRules::default(),
+            PkTie::default(),
+            history,
+        )
+    }
+
+    /// 带规则的回放（恢复对局时用，保证历史夜间结算与配置一致）。
+    #[must_use]
+    pub fn replay_with(
+        board: Board,
+        max_days: u32,
+        night_rules: NightRules,
+        pk_tie: PkTie,
+        history: &[Action],
+    ) -> Self {
         let mut state = Self::new(board, max_days);
+        state.set_night_rules(night_rules);
+        state.set_pk_tie(pk_tie);
         for action in history {
             // 回放中遇到非法动作说明数据损坏：跳过并继续，尽力恢复。
             let _ = state.apply(action.clone());
         }
         state
+    }
+
+    /// 设置夜间结算规则（开局/恢复时由配置注入）。
+    pub fn set_night_rules(&mut self, rules: NightRules) {
+        self.night_rules = rules;
+    }
+
+    /// 设置 PK 再平票处理。
+    pub fn set_pk_tie(&mut self, pk_tie: PkTie) {
+        self.pk_tie = pk_tie;
     }
 
     /// 天数上限（用于快照恢复）。
@@ -782,18 +840,15 @@ impl GameState {
         if !t.alive || t.left {
             return Err(GameError::InvalidTarget(target));
         }
-        if self.last_guard == Some(target) {
-            return Err(GameError::InvalidTarget(target)); // R8：连守无效
+        if self.night_rules.guard_no_repeat && self.last_guard == Some(target) {
+            return Err(GameError::InvalidTarget(target)); // R8：默认连守无效
         }
         self.night.guard = Some(target);
         Ok(())
     }
 
     fn resolve_night(&mut self) -> Vec<Death> {
-        let rules = NightRules {
-            same_guard_and_save: SameGuardAndSave::Die,
-            guard_no_repeat: true,
-        };
+        let rules = self.night_rules;
         let saved_this_night = self.night.saved && !self.heal_used;
         let poisoned_this_night = self.night.poison.filter(|_| !self.poison_used);
         let deaths = settle::resolve_night(
@@ -1362,8 +1417,25 @@ impl GameState {
                     self.pk_round = 1;
                     self.enter_pk_speaking(candidates);
                 } else {
-                    self.emit(Visibility::Public, "vote", "PK 再次平票，本日无人出局");
-                    self.enter_night_after_day();
+                    match self.pk_tie {
+                        PkTie::NoExile => {
+                            self.emit(Visibility::Public, "vote", "PK 再次平票，本日无人出局");
+                            self.enter_night_after_day();
+                        }
+                        PkTie::Random => {
+                            let candidates = self.pk.clone();
+                            let pick = candidates
+                                .get(random_index(candidates.len()))
+                                .copied()
+                                .unwrap_or_else(|| candidates[0]);
+                            self.emit(
+                                Visibility::Public,
+                                "vote",
+                                format!("PK 再次平票，随机放逐 {pick} 号"),
+                            );
+                            self.exile(pick);
+                        }
+                    }
                 }
             }
             Outcome::NoExile => {

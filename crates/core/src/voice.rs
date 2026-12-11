@@ -53,7 +53,7 @@ impl ChatPort for RecordingPort {
 }
 
 /// 一位玩家的发言配额（`speech.max_messages_per_turn`）。
-const DEFAULT_MAX_MESSAGES: u8 = 3;
+pub const DEFAULT_MAX_MESSAGES: u8 = 3;
 
 /// 发言权引擎：按阶段推进、按人开关、按条计数。
 ///
@@ -82,7 +82,12 @@ impl VoiceEngine {
         }
     }
 
-    /// 设置单轮最多几条消息。
+    /// 直接在引擎上设置单轮条数上限（用于已构建的 Table）。
+    pub fn apply_max_messages(&mut self, n: u8) {
+        self.max_messages = n.max(1);
+    }
+
+    /// 设置单轮最多几条消息（`speech.max_messages_per_turn`）。
     #[must_use]
     pub fn with_max_messages(mut self, n: u8) -> Self {
         self.max_messages = n.max(1);
