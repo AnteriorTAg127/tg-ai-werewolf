@@ -226,8 +226,20 @@ async fn run() -> Result<()> {
         };
         let store_m = Arc::clone(&store);
         tokio::spawn(async move {
-            if let Err(err) = werewolf_monitor::serve(store_m, cfg).await {
-                warn!(%err, bind = %bind, "监看面板启动失败");
+            // 旧进程刚退出时端口可能还没释放：重试几次再放弃（重启自愈）。
+            let mut last_err = None;
+            for attempt in 1..=5u32 {
+                match werewolf_monitor::serve(Arc::clone(&store_m), cfg.clone()).await {
+                    Ok(()) => return,
+                    Err(err) => {
+                        last_err = Some(err);
+                        tracing::warn!(bind = %bind, attempt, "监看面板绑定失败，1s 后重试");
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
+            }
+            if let Some(err) = last_err {
+                warn!(%err, bind = %bind, "监看面板启动失败（端口始终被占用）");
             }
         });
         info!(%url, "监看面板就绪（只读，Bearer 鉴权）");
