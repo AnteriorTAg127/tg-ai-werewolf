@@ -24,7 +24,13 @@ impl BotPort for CountingPort {
         Some(calls.len() as MessageId)
     }
     fn send_private(&mut self, _user: UserId, _text: &str) {}
-    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
+    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, can_speak: bool) {
+        self.calls.lock().expect("lock").push(if can_speak {
+            "unmute".to_string()
+        } else {
+            "mute".to_string()
+        });
+    }
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         self.calls.lock().expect("lock").push("poll".to_string());
@@ -41,12 +47,13 @@ fn eight_groups_run_concurrently() {
     let mut handles = Vec::new();
     for i in 0..GROUPS {
         let chat: ChatId = -10_000 - i as i64;
+        let port = CountingPort::default();
         let (handle, join) = spawn_room(
             board.clone(),
             chat,
             AdminPlayerPolicy::Reject,
             Timings::uniform(0),
-            CountingPort::default(),
+            port.clone(),
             Some(Persist {
                 store: Arc::clone(&store),
                 restore: None,
@@ -65,14 +72,14 @@ fn eight_groups_run_concurrently() {
             is_admin: true,
             text: "/start".to_string(),
         }));
-        handles.push((chat, handle, join));
+        handles.push((chat, handle, join, port));
     }
 
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let finished = handles
             .iter()
-            .filter(|(chat, _, _)| {
+            .filter(|(chat, _, _, _)| {
                 store
                     .load(&chat.to_string())
                     .map(|s| s.phase == "finished")
@@ -89,9 +96,17 @@ fn eight_groups_run_concurrently() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    for (chat, handle, join) in handles {
+    for (chat, handle, join, port) in handles {
         handle.close();
         join.join().expect("房间线程不应 panic");
+        let unmutes = port
+            .calls
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|c| *c == "unmute")
+            .count();
+        assert!(unmutes >= 6, "停机应解禁全员（实际 {unmutes}）：{chat}");
         let snap = store.load(&chat.to_string()).expect("snapshot");
         assert!(snap.actions.len() > 2, "动作历史应非空：{snap:?}");
         let events = store.events(&chat.to_string()).expect("events");

@@ -144,7 +144,8 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 | 层 | 机制 |
 |---|---|
 | 自动 | 启动自检：读取本局所有入座玩家的 `getChatMember` 实际权限，与 §6 矩阵比对，不一致则纠正（写审计） |
-| 手动（群内） | `/werewolf unlock-all`：解除本局全部玩家的个体限制，回填群默认权限 |
+| 手动（群内） | `/werewolf unlock-all`（仅管理员）：逐个座位解除个体限制、回填群默认权限；无人在禁言时不重复调用（幂等） |
+| 停机自动 | 房间线程退出（Ctrl-C / 收到 Close / 通道断开）时 `Room::shutdown` 自动解禁全员并落最后快照 |
 | 手动（应急） | 群里 `@admin` → 群设置 → 权限 → 对被卡住的成员点「恢复权限」；或移除后重新邀请（会清空个体限制） |
 
 > 语义提醒：Telegram 没有「清除个体权限」的 API，所有恢复都是**回填**；`perm.restore_mode=snapshot` 时按开局快照回填（更准），`chat_default` 时按群默认权限回填（更安全）。
@@ -173,7 +174,7 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 | Poll 发不出去（12 人局） | 选项 >10 | 已自动回退按钮（`vote.mode=auto`） |
 | 502 / 超时 | 代理未配置或不可用 | 检查 `net.proxy_url` |
 | 面板 401 | token 不对 | `journalctl` 里找首次生成的 token，或用 `monitor.token` 固定 |
-| 重启后玩家还禁言着 | 上一进程被强杀 | `/werewolf unlock-all`，或等启动自检自动纠正 |
+| 重启后玩家还禁言着 | 上一进程被强杀 | `/werewolf unlock-all`（已实现，管理员即可），或等启动自检自动纠正 |
 | 报 `429 Too Many Requests` | 触发限流 | 看 `retry_after`，Bot 自带令牌桶会退避；若频发则调大 `bot.state_board_edit_interval_ms` |
 
 ---

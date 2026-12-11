@@ -335,6 +335,7 @@ impl<P: BotPort> Table<P> {
             Command::Help => CommandOutcome::Ok(commands::help_text().to_string()),
             Command::Status => CommandOutcome::Ok(self.status_text()),
             Command::Doctor => self.command_doctor(user, is_admin),
+            Command::UnlockAll => self.command_unlock_all(user, is_admin),
             Command::Join(seat) => self.command_join(user, is_admin, seat),
             Command::Leave => self.command_leave(user),
             Command::Start => self.command_start(user, is_admin),
@@ -473,6 +474,31 @@ impl<P: BotPort> Table<P> {
             }
             Err(err) => CommandOutcome::Refused(err.zh().to_string()),
         }
+    }
+
+    /// `/unlock-all`：解除本局全部玩家的个体限制（仅管理员）。
+    ///
+    /// 用于 Bot 崩溃/被踢/强杀后残留禁言的兜底；正常阶段推进不受影响。
+    pub fn unlock_all(&mut self) -> usize {
+        let chat = self.chat;
+        let users = &self.users;
+        let voice = &mut self.voice;
+        let mut bridge = SeatBridge {
+            port: &mut self.port,
+            chat,
+            users,
+        };
+        voice.restore_all(&mut bridge)
+    }
+
+    fn command_unlock_all(&mut self, _user: UserId, is_admin: bool) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("解除禁言仅管理员可用。".to_string());
+        }
+        let n = self.unlock_all();
+        let msg = format!("🔓 已解除 {n} 名玩家的发言限制。");
+        self.say(&msg);
+        CommandOutcome::Ok(msg)
     }
 
     /// `/doctor`：逐项验证 Bot 在本群的能力，结果**私聊**给管理员。

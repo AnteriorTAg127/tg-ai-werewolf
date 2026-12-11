@@ -161,6 +161,23 @@ impl VoiceEngine {
         }
     }
 
+    /// 解除全部座位的限制（停机/`/unlock-all` 兜底用），返回实际发出解禁的座位数。
+    ///
+    /// 不改变发言顺序，只保证每个人都不再被禁言；之后再次 `enter` 会按新阶段重新施加。
+    pub fn restore_all<C: ChatPort>(&mut self, port: &mut C) -> usize {
+        let mut released = 0;
+        for i in 0..self.state.len() {
+            if !self.state[i].1 {
+                port.set_text_voice(self.state[i].0, true);
+                self.state[i].1 = true;
+                released += 1;
+            }
+        }
+        self.current = None;
+        self.used = 0;
+        released
+    }
+
     /// 退群/离场：不再管理该座位的权限。
     pub fn leave(&mut self, seat: Seat) {
         self.seats.retain(|s| *s != seat);

@@ -410,6 +410,13 @@ impl<P: BotPort> Room<P> {
         }
     }
 
+    /// 停机收尾：解除全部玩家禁言并落最后一版快照（Ctrl-C/Close/断连时调用）。
+    pub fn shutdown(&mut self) {
+        let released = self.table.unlock_all();
+        tracing::info!(released, "停机：已解除全部玩家禁言");
+        self.persist();
+    }
+
     /// 阶段签名变化时重置计时起点。
     fn sync_stamp(&mut self) {
         let stamp = (self.table.state().phase(), self.table.state().day());
@@ -671,6 +678,7 @@ fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
             }
         }
     }
+    room.shutdown();
 }
 
 /// 从快照库恢复某个群的未完成局；没有或已结束则 `None`。

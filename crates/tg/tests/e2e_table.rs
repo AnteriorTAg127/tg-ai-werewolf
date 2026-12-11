@@ -518,3 +518,54 @@ fn doctor_probes_capabilities_and_replies_privately() {
         "详细结果应私聊管理员：{calls:?}"
     );
 }
+
+#[test]
+fn unlock_all_releases_everyone_and_is_admin_only() {
+    let mut table = Table::new(by_id("six").expect("six"), 7, -700, RecordingBot::default());
+    for user in 1..=6 {
+        assert!(matches!(
+            table.run_command(user, false, "/join"),
+            CommandOutcome::Ok(_)
+        ));
+    }
+    assert!(matches!(
+        table.run_command(99, true, "/start"),
+        CommandOutcome::Ok(_)
+    ));
+    // 进入夜晚后全员被禁言。
+    let muted = table
+        .port()
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::Restrict(_, false)))
+        .count();
+    assert_eq!(muted, 6, "开局夜间应禁言 6 人：{:?}", table.port().calls);
+    // 非管理员不能解禁。
+    assert!(matches!(
+        table.run_command(1, false, "/unlock-all"),
+        CommandOutcome::Refused(_)
+    ));
+    let before = table.port().calls.len();
+    assert!(matches!(
+        table.run_command(1, true, "/unlock-all"),
+        CommandOutcome::Ok(_)
+    ));
+    let released = table.port().calls[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Restrict(_, true)))
+        .count();
+    assert_eq!(
+        released,
+        6,
+        "应解禁 6 人：{:?}",
+        &table.port().calls[before..]
+    );
+    // 幂等：再解禁一次不再有调用。
+    let before = table.port().calls.len();
+    let _ = table.run_command(1, true, "/unlock-all");
+    let extra_restrict = table.port().calls[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Restrict(_, _)))
+        .count();
+    assert_eq!(extra_restrict, 0, "无人在禁言时不应重复调用");
+}
