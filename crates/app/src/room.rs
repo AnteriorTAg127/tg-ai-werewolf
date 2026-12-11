@@ -723,11 +723,10 @@ mod tests {
     }
 
     impl BotPort for RecordingBot {
-        fn send_text(&mut self, chat: ChatId, text: &str) {
-            self.calls
-                .lock()
-                .expect("lock")
-                .push(Call::Text(chat, text.to_string()));
+        fn send_text(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
+            let mut calls = self.calls.lock().expect("lock");
+            calls.push(Call::Text(chat, text.to_string()));
+            Some(calls.len() as MessageId)
         }
         fn send_private(&mut self, user: UserId, text: &str) {
             self.calls

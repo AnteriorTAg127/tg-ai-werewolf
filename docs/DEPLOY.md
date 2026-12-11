@@ -107,6 +107,27 @@ location /panel/ {                          # 面板建议再加一层 Basic Aut
 
 ---
 
+## 4.5 容器与自检（已内置）
+
+```bash
+# 二进制自检：加载配置 → 建库 → 打印板子/时长 → 退出（不连 Telegram）
+./tg-ai-werewolf --check -c /etc/tg-ai-werewolf/config.toml
+
+# 容器
+docker compose up -d --build
+docker compose ps                       # healthcheck 跑的就是 --check
+curl -s "http://127.0.0.1:8787/api/games?token=$PANEL_TOKEN"
+
+# systemd 单元语法
+systemd-analyze verify deploy/tg-ai-werewolf.service
+```
+
+- `deploy/docker-config.toml` 是容器内兜底配置；真实部署用 `./config.toml` 挂载覆盖。
+- 容器以 uid 10001 运行，SQLite 在 `/data` 卷；面板默认映射到 `127.0.0.1:8787`。
+- 本地已验证：`--check` 对 `docs/config.example.toml` 输出 `config check ok：板子 nine（9 人）`；`systemd-analyze verify` 仅因沙箱内无 `/usr/local/bin/tg-ai-werewolf` 报不可执行（语法通过）。
+
+---
+
 ## 5. 面板安全（A52–A55）
 
 1. 默认 `bind=127.0.0.1:8787`，**不要**直接 `0.0.0.0` 暴露公网。

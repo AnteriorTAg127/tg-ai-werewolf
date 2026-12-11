@@ -22,6 +22,8 @@ pub enum Command {
     Help,
     /// 全 AI 演示局（仅管理员；`ai.demo_mode`）。
     Demo,
+    /// 权限自检（仅管理员）：私聊/删消息/禁言往返/投票四类 API 各打一发。
+    Doctor,
 }
 
 use werewolf_core::{MAX_SEATS, Seat};
@@ -62,6 +64,7 @@ pub fn parse(text: &str) -> Option<Command> {
             }
         }
         "kick" | "踢" | "踢人" => Some(Command::Kick(seat(args)?)),
+        "doctor" | "自检" | "诊断" => Some(Command::Doctor),
         "status" | "状态" | "板子" => Some(Command::Status),
         "help" | "帮助" => Some(Command::Help),
         _ => None,
@@ -99,6 +102,9 @@ pub fn looks_like_command(text: &str) -> bool {
             | "demo"
             | "演示"
             | "演示局"
+            | "doctor"
+            | "自检"
+            | "诊断"
             | "status"
             | "状态"
             | "板子"
@@ -133,6 +139,8 @@ mod tests {
         assert_eq!(parse("/start"), Some(Command::Start));
         assert_eq!(parse("/status"), Some(Command::Status));
         assert_eq!(parse("/help"), Some(Command::Help));
+        assert_eq!(parse("/doctor"), Some(Command::Doctor));
+        assert_eq!(parse("/自检"), Some(Command::Doctor));
         assert_eq!(parse("/werewolf demo"), Some(Command::Demo));
         assert_eq!(parse("/demo"), Some(Command::Demo));
         assert_eq!(parse("/演示局"), Some(Command::Demo));

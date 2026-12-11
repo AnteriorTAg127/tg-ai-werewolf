@@ -23,8 +23,9 @@ struct RecordingBot {
 }
 
 impl BotPort for RecordingBot {
-    fn send_text(&mut self, chat: ChatId, text: &str) {
+    fn send_text(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
         self.calls.push(Call::Text(chat, text.to_string()));
+        Some(self.calls.len() as MessageId)
     }
     fn send_private(&mut self, user: UserId, text: &str) {
         self.calls.push(Call::Private(user, text.to_string()));
@@ -471,4 +472,49 @@ fn fill_with_ai_respects_max_fill() {
     assert_eq!(table.ai_seats().len(), 4);
     assert_eq!(table.fill_with_ai(0).expect("fill"), 0);
     assert!(table.fill_with_ai(usize::MAX).expect("fill") >= 5);
+}
+
+#[test]
+fn doctor_probes_capabilities_and_replies_privately() {
+    let mut table = Table::new(by_id("six").expect("six"), 5, -650, RecordingBot::default());
+    assert!(matches!(
+        table.run_command(2, false, "/doctor"),
+        CommandOutcome::Refused(_)
+    ));
+    // 管理员入座后再自检：走「禁言往返」分支。
+    assert!(matches!(
+        table.run_command(1, false, "/join"),
+        CommandOutcome::Ok(_)
+    ));
+    let outcome = table.run_command(1, true, "/doctor");
+    assert!(matches!(outcome, CommandOutcome::Ok(_)), "{outcome:?}");
+    let calls = table.port().calls.clone();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, Call::Delete(chat, _) if *chat == -650)),
+        "应发探针并撤回：{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| matches!(c, Call::Poll(_))),
+        "应创建投票：{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| matches!(c, Call::StopPoll(_))),
+        "应关闭投票：{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| matches!(c, Call::Restrict(_, false)))
+            .count()
+            == 1,
+        "restrict 签名是 (user, can_speak)"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, Call::Private(1, t) if t.contains("权限自检"))),
+        "详细结果应私聊管理员：{calls:?}"
+    );
 }

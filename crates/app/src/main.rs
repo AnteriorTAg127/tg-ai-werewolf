@@ -53,10 +53,49 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let path = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "config.toml".to_string());
+    // 参数：`[--config|-c] PATH` 与 `--check`（加载配置 + 建库后立刻退出，供 CI/容器健康检查用）。
+    let mut path = "config.toml".to_string();
+    let mut check = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--check" => check = true,
+            "--config" | "-c" => {
+                if let Some(next) = args.next() {
+                    path = next;
+                }
+            }
+            other => path = other.to_string(),
+        }
+    }
     let config = Config::load(Path::new(&path)).with_context(|| format!("加载 {path} 失败"))?;
+    if check {
+        let board = config.board().context("板子配置不合法")?;
+        let timings = Timings::from_config(&config);
+        let db_path = if config.storage.path.is_empty() {
+            "werewolf.db".to_string()
+        } else {
+            config.storage.path.clone()
+        };
+        let store = Store::open(Path::new(&db_path)).context("打开 SQLite 失败")?;
+        let _ = store.purge_finished(config.storage.retain_days);
+        tracing::info!(
+            board = %board.id,
+            seats = board.seats(),
+            night_sec = timings.night_sec,
+            voting_sec = timings.voting_sec,
+            speech_sec = timings.speech_sec,
+            db = %db_path,
+            "config check ok"
+        );
+        println!(
+            "config check ok：板子 {}（{} 人），SQLite {}",
+            board.id,
+            board.seats(),
+            db_path
+        );
+        return Ok(());
+    }
     if config.telegram.require_privacy_mode_off {
         warn!(
             "已开启启动自检：请确认 BotFather 的 privacy mode 已关闭，\

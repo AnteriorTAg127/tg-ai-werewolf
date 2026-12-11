@@ -19,8 +19,9 @@ struct RecordingBot {
 }
 
 impl werewolf_tg::BotPort for RecordingBot {
-    fn send_text(&mut self, _chat: ChatId, text: &str) {
+    fn send_text(&mut self, _chat: ChatId, text: &str) -> Option<werewolf_tg::MessageId> {
         self.pub_texts.push(text.to_string());
+        Some(self.pub_texts.len() as werewolf_tg::MessageId)
     }
     fn send_private(&mut self, _user: UserId, _text: &str) {}
     fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}

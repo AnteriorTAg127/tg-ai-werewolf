@@ -25,6 +25,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      - name: 配置自检（--check）
+        run: |
+          sed -e 's/^allowed_chats = \[\]/allowed_chats = [-1001234567890]/' \
+              -e 's#^path = ".*"#path = "check.db"#' docs/config.example.toml > check.toml
+          ./target/debug/werewolf-app --check -c check.toml
       - name: docs
         run: cargo doc --workspace --no-deps
         env:

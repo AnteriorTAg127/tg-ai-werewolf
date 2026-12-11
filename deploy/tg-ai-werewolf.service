@@ -1,0 +1,21 @@
+[Unit]
+Description=Telegram AI Werewolf
+After=network-online.target
+
+[Service]
+Type=simple
+User=werewolf
+WorkingDirectory=/opt/tg-ai-werewolf
+EnvironmentFile=/etc/tg-ai-werewolf/env
+ExecStart=/usr/local/bin/tg-ai-werewolf --config /etc/tg-ai-werewolf/config.toml
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/tg-ai-werewolf
+StateDirectory=tg-ai-werewolf
+
+[Install]
+WantedBy=multi-user.target

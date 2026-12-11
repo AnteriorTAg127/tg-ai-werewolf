@@ -1,0 +1,100 @@
+//! M6 压测：8 个群并发跑完六人局，验证线程隔离、SQLite WAL 并发写与收尾。
+//!
+//! 计时器全部置 0 → 每个房间按 `tick` 一路推进；玩家从命令入座、管理员 `/start`。
+//! 断言：所有局在超时内 finished、事件都落库、房间线程干净退出。
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use werewolf_app::{AdminPlayerPolicy, RoomCmd, Timings, room::Persist, spawn_room};
+use werewolf_core::board::by_id;
+use werewolf_store::Store;
+use werewolf_tg::BotPort;
+use werewolf_tg::port::{ChatId, MessageId, PollId, UserId};
+
+#[derive(Default, Clone)]
+struct CountingPort {
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl BotPort for CountingPort {
+    fn send_text(&mut self, _chat: ChatId, text: &str) -> Option<MessageId> {
+        let mut calls = self.calls.lock().expect("lock");
+        calls.push(text.to_string());
+        Some(calls.len() as MessageId)
+    }
+    fn send_private(&mut self, _user: UserId, _text: &str) {}
+    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
+    fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
+    fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
+        self.calls.lock().expect("lock").push("poll".to_string());
+        1
+    }
+    fn stop_poll(&mut self, _chat: ChatId, _poll_id: PollId) {}
+}
+
+#[test]
+fn eight_groups_run_concurrently() {
+    const GROUPS: usize = 8;
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let board = by_id("six").expect("six");
+    let mut handles = Vec::new();
+    for i in 0..GROUPS {
+        let chat: ChatId = -10_000 - i as i64;
+        let (handle, join) = spawn_room(
+            board.clone(),
+            chat,
+            AdminPlayerPolicy::Reject,
+            Timings::uniform(0),
+            CountingPort::default(),
+            Some(Persist {
+                store: Arc::clone(&store),
+                restore: None,
+            }),
+            None,
+        );
+        for user in 1..=6 {
+            assert!(handle.send(RoomCmd::Text {
+                user,
+                is_admin: false,
+                text: "/join".to_string(),
+            }));
+        }
+        assert!(handle.send(RoomCmd::Text {
+            user: 99,
+            is_admin: true,
+            text: "/start".to_string(),
+        }));
+        handles.push((chat, handle, join));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let finished = handles
+            .iter()
+            .filter(|(chat, _, _)| {
+                store
+                    .load(&chat.to_string())
+                    .map(|s| s.phase == "finished")
+                    .unwrap_or(false)
+            })
+            .count();
+        if finished == GROUPS {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "30 秒内应全部结束（当前 {finished}/{GROUPS}）"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    for (chat, handle, join) in handles {
+        handle.close();
+        join.join().expect("房间线程不应 panic");
+        let snap = store.load(&chat.to_string()).expect("snapshot");
+        assert!(snap.actions.len() > 2, "动作历史应非空：{snap:?}");
+        let events = store.events(&chat.to_string()).expect("events");
+        assert!(!events.is_empty(), "事件应落库：{chat}");
+    }
+}

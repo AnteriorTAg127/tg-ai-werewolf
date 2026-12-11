@@ -18,8 +18,8 @@ pub type PollId = i64;
 
 /// 群聊端口。
 pub trait BotPort {
-    /// 群里发一条普通文本（公告、指令反馈）。
-    fn send_text(&mut self, chat: ChatId, text: &str);
+    /// 群里发一条普通文本（公告、指令反馈）；返回消息 id（失败 `None`）。
+    fn send_text(&mut self, chat: ChatId, text: &str) -> Option<MessageId>;
     /// 私聊发一条文本（身份、查验、夜间行动提示、禁言提醒）。
     fn send_private(&mut self, user: UserId, text: &str);
     /// 设置某用户能否发文字：`true` = 只允许 `can_send_messages`，其余媒体/贴纸/投票一律禁止；
@@ -35,7 +35,7 @@ pub trait BotPort {
     ///
     /// 默认实现退化为 [`BotPort::send_text`]（不可编辑）。
     fn send_board(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
-        self.send_text(chat, text);
+        let _ = self.send_text(chat, text);
         None
     }
     /// 编辑状态板（失败静默：下一轮刷新会重发）。

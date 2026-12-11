@@ -48,14 +48,18 @@ impl TeloxidePort {
 }
 
 impl BotPort for TeloxidePort {
-    fn send_text(&mut self, chat: ChatId, text: &str) {
+    fn send_text(&mut self, chat: ChatId, text: &str) -> Option<MessageId> {
         let bot = self.bot.clone();
         let text = text.to_string();
-        if let Err(err) = self
+        match self
             .rt
             .block_on(async move { bot.send_message(TgChatId(chat), text).await })
         {
-            tracing::warn!(%err, chat, "发送群消息失败");
+            Ok(msg) => Some(i64::from(msg.id.0)),
+            Err(err) => {
+                tracing::warn!(%err, chat, "发送群消息失败");
+                None
+            }
         }
     }
 

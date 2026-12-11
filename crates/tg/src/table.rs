@@ -334,6 +334,7 @@ impl<P: BotPort> Table<P> {
         let outcome = match command {
             Command::Help => CommandOutcome::Ok(commands::help_text().to_string()),
             Command::Status => CommandOutcome::Ok(self.status_text()),
+            Command::Doctor => self.command_doctor(user, is_admin),
             Command::Join(seat) => self.command_join(user, is_admin, seat),
             Command::Leave => self.command_leave(user),
             Command::Start => self.command_start(user, is_admin),
@@ -344,6 +345,7 @@ impl<P: BotPort> Table<P> {
         if let CommandOutcome::Ok(reply) | CommandOutcome::Refused(reply) = &outcome {
             self.port.send_private(user, reply);
         }
+        // `/doctor` 自己会把详细结果私聊出去，这里的 Ok 只是「已发送」回执。
         outcome
     }
 
@@ -473,6 +475,38 @@ impl<P: BotPort> Table<P> {
         }
     }
 
+    /// `/doctor`：逐项验证 Bot 在本群的能力，结果**私聊**给管理员。
+    ///
+    /// 端口层失败只记日志不返回错误，所以每项只报「已发起」或「无法验证」；
+    /// 真实失败请看 `WEREWOLF_LOG=warn` 下的端口日志。
+    fn command_doctor(&mut self, user: UserId, is_admin: bool) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("权限自检仅管理员可用。".to_string());
+        }
+        let mut lines = vec!["🩺 权限自检（失败项请看日志）".to_string()];
+        match self.port.send_text(self.chat, "🩺 自检探针（即将撤回）") {
+            Some(id) => {
+                self.port.delete_message(self.chat, id);
+                lines.push("✅ 发消息 + 撤回：已发起".to_string());
+            }
+            None => lines.push("⚠️ 发消息未返回 id，撤回能力无法验证".to_string()),
+        }
+        if self.seat_of(user).is_some() {
+            self.port.restrict_text(self.chat, user, false);
+            self.port.restrict_text(self.chat, user, true);
+            lines.push("✅ 禁言/解禁往返：已发起（若仍被禁言，检查管理员豁免）".to_string());
+        } else {
+            lines.push("⚠️ 管理员未入座：跳过禁言探测（不打扰群友）".to_string());
+        }
+        let poll = self
+            .port
+            .create_poll(self.chat, "🩺 自检投票（立即关闭）", &["OK".to_string()]);
+        self.port.stop_poll(self.chat, poll);
+        lines.push(format!("✅ 投票创建 + 关闭：已发起（id {poll}）"));
+        self.port.send_private(user, &lines.join("\n"));
+        CommandOutcome::Ok("自检结果已私聊发送。".to_string())
+    }
+
     fn command_vote(&mut self, user: UserId, target: Option<Seat>) -> CommandOutcome {
         let Some(seat) = self.seat_of(user) else {
             return CommandOutcome::Refused("你不在本局中。".to_string());
@@ -502,7 +536,7 @@ impl<P: BotPort> Table<P> {
 
     /// 往群里发一条主持文本。
     pub fn say(&mut self, text: &str) {
-        self.port.send_text(self.chat, text);
+        let _ = self.port.send_text(self.chat, text);
     }
 
     /// 状态板文本：阶段、天数、存活/出局座位、本阶段限时（不泄漏任何身份）。
@@ -686,8 +720,12 @@ impl<P: BotPort> Table<P> {
     fn route(&mut self, ev: &GameEvent) {
         let chat = self.chat;
         match ev.visibility {
-            Visibility::Public => self.port.send_text(chat, &ev.text),
-            Visibility::Judge => self.port.send_text(chat, &ev.text),
+            Visibility::Public => {
+                let _ = self.port.send_text(chat, &ev.text);
+            }
+            Visibility::Judge => {
+                let _ = self.port.send_text(chat, &ev.text);
+            }
             Visibility::Seat(seat) => {
                 if let Some(user) = self.users.get(&seat).copied() {
                     self.port.send_private(user, &ev.text);

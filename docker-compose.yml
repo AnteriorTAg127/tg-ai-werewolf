@@ -1,0 +1,14 @@
+# docker compose up -d
+services:
+  werewolf:
+    build: .
+    image: tg-ai-werewolf:local
+    restart: unless-stopped
+    env_file: .env            # TG_BOT_TOKEN=... / LLM_API_KEY=... / https_proxy=...
+    volumes:
+      - werewolf-data:/data
+      - ./config.toml:/etc/werewolf/config.toml:ro
+    ports:
+      - "127.0.0.1:8787:8787"  # 面板只绑本机；需要远程访问请走 SSH 隧道/反代
+volumes:
+  werewolf-data:
