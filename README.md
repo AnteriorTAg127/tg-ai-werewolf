@@ -55,6 +55,7 @@
 | 文档 | 内容 |
 |---|---|
 | [`docs/CHEATSHEET.md`](docs/CHEATSHEET.md) | **命令速查表**（手机一屏操作：各阶段命令、按钮投票、警长、故障排查） |
+| [`docs/UX.md`](docs/UX.md) | **交互设计说明**（群聊/私聊分工、禁言模型、按钮与命令、抢跑与计时、AI 语料、与 QQ 旧版差异） |
 | [`docs/PLAN.md`](docs/PLAN.md) | 实施计划（决策、状态机、禁言矩阵、配置表、里程碑） |
 | [`docs/RULES.md`](docs/RULES.md) | 面向玩家的规则书与争议裁定 |
 | [`docs/TESTVECTORS.md`](docs/TESTVECTORS.md) | 黄金用例：结算 / 计票 / 狼刀 / 板子 / 胜负 |
