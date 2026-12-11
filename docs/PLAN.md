@@ -567,6 +567,7 @@ tg-ai-werewolf/
 | **v0.14** | 2026-12-11 | **M4 收尾**：法官播报（`ai.host_narration`，每 (天,阶段) 一次、LLM 失败静默走模板）、局后复盘（`ai.review` → `reviews` 表 + 群内播报）、`/werewolf demo` 全 AI 演示（仅管理员、需 `ai.demo_mode`、AI 补满整桌直接开局）、`ai.max_fill` 真正生效（`fill_with_ai(max)`）；`Engine::provider_mut` 让主持人复用同一 provider；复盘/播报也写 `ai_traces`（`seat:null`，source=narration/review）；测试 120→124 |
 | **v0.15** | 2026-12-11 | **M5 收尾**：事件可见性过滤（`?vis=public\|seat\|judge`，服务端按 `GameEvent.visibility` 分类，前端下拉即时重连）、倒计时（`Snapshot.deadline_at` 新列 + 自动补列迁移；详情返回 `remaining_sec`；SSE 每秒 `tick` 推 `{phase,day,remaining_sec}`）、时间轴控件（`#from` + 回放到此，`/replay` 走过滤渲染）；新增测试 vis 分类/回放过滤/SSE tick/`deadline_at` 往返；测试 124→127 |
 | **v0.16** | 2026-12-11 | **M6 主体**：`/doctor` 权限自检（私聊结果：发消息+撤回、禁言往返、投票创建/关闭）、8 群并发压测（`crates/app/tests/stress_rooms.rs`，共享 WAL 库、0 计时器全流程 finished + 事件落库）、`--check` 配置自检（CI 新增步骤）、Dockerfile/`docker-compose.yml`/`deploy/*.service`/`.dockerignore`（`systemd-analyze verify` 语法通过、`--check` 本机实测）；测试 127→129 |
+| **v0.63** | 2026-12-12 | **开箱即用修复**：全新 checkout 下 `data/` 目录不存在，`--check`/启动直接报 `unable to open database file`；`Store::open` 现在自动补建父目录（含单测），实测全新目录 `--check` 通过 |
 | **v0.62** | 2026-12-12 | **DEPLOY 自检描述纠偏**：样例配置因 `allowed_chats` 为空会被 `--check` 拒绝（安全默认），文档改述；另确认 `docs/config.example.toml` 已跟踪且含 `[sheriff]` 等全部区块 |
 | **v0.61** | 2026-12-12 | **一键自检脚本** `scripts/selftest.sh`：fmt/clippy/测试/rustdoc/`--check`/`/healthz`/进程存活，彩色 ✓/✗ 与退出码；本机实跑全绿 |
 | **v0.60** | 2026-12-12 | **验收清单校准**：本机复跑 fmt/clippy/rustdoc 全绿；修正 unit 文件名（`deploy/tg-ai-werewolf.service`，非 `werewolf.service`）；Docker 项注明需 Docker 环境 |

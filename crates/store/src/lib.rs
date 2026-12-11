@@ -28,6 +28,9 @@ pub enum StoreError {
     /// 快照 JSON 编解码失败。
     #[error("snapshot json: {0}")]
     Json(#[from] serde_json::Error),
+    /// 建库目录失败。
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// 一局游戏的快照行。
@@ -68,6 +71,13 @@ impl Store {
     /// # Errors
     /// 打不开文件或建表失败。
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        // 开箱即用：`data/werewolf.db` 这类相对路径在全新 checkout 下没有目录，
+        // 先补建父目录（失败再交给 SQLite 报错）。
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
         let conn = Connection::open(path)?;
         Self::init(&conn)?;
         Ok(Store {
@@ -374,6 +384,22 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_creates_parent_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "werewolf-store-mkdir-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = dir.join("nested").join("werewolf.db");
+        let store = Store::open(&db).expect("自动建目录并打开");
+        store.save(&snap("lobby", 0)).expect("保存");
+        assert!(db.exists());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn snap(phase: &str, day: u32) -> Snapshot {
         Snapshot {
