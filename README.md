@@ -60,6 +60,7 @@
 | [`docs/RULES.md`](docs/RULES.md) | 面向玩家的规则书与争议裁定 |
 | [`docs/TESTVECTORS.md`](docs/TESTVECTORS.md) | 黄金用例：结算 / 计票 / 狼刀 / 板子 / 胜负 |
 | [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | 借鉴映射与开源合规审计 |
+| [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | **验收清单**：逐项命令/操作与期望结果（工程门、启动、流程、面板、部署） |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | 部署与运维：前置条件、systemd、**长轮询**（Webhook 规划中）、面板安全、禁言残留清理 |
 | [`docs/config.example.toml`](docs/config.example.toml) | 配置样例（草案，待审批） |
 

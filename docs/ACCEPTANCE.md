@@ -1,0 +1,68 @@
+# 验收清单（ACCEPTANCE）
+
+> 用途：早上验收时逐项打勾。每条都给出**命令/操作**与**期望结果**；不需要读代码。
+
+## 1. 工程与质量门
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1.1 | `cargo fmt --all -- --check` | 无输出、退出码 0 |
+| 1.2 | `cargo clippy --workspace --all-targets -- -D warnings` | 无 warning |
+| 1.3 | `cargo test --workspace` | 173 例全绿（core 规则向量 / tg 主持 / app 房间 / ai） |
+| 1.4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 无文档警告 |
+| 1.5 | CI（GitHub Actions `check`） | 最新 main 绿 |
+
+## 2. 启动
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 2.1 | `./target/release/werewolf-app --check config.toml` | `config check ok board=… seats=… db=…` |
+| 2.2 | 正常启动 | 日志出现 `Bot 已上线 username=…`、`Bot 在本群是管理员`、`监看面板已启动` |
+| 2.3 | `curl http://127.0.0.1:8787/healthz` | `{"status":"ok",…}`（免 token） |
+| 2.4 | 重启进程 | 日志 `恢复体检 … → 已恢复` 或 `空报名残留 → 启动时忽略`；不误报 |
+
+## 3. 群内基础流程（six 板）
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 3.1 | 6 人 `/join` | 全员默认禁言；Bot 私聊确认座位 |
+| 3.2 | `/start` | 开局播报；未入座者发言被删 |
+| 3.3 | 夜晚 `/kill`、`/check`、`/save`、`/poison` | 仅对应角色私聊可下；他人收到“不是你” |
+| 3.4 | 白天依次发言 | 只有当前发言人能说话（解禁），计时到自动下一位 |
+| 3.5 | `/vote 12` 或投票按钮/原生投票 | 计票正确；平票→PK；再平→无人出局 |
+| 3.6 | 猎人死亡 | 私聊 `/shoot 座位`，超时自动放弃 |
+| 3.7 | 游戏结束 | 公布胜负与复盘；全员解除禁言 |
+
+## 4. 变体（可选抽查）
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 4.1 | `nine/twelve/twelve_guard` 板子 | 角色数量、屠边判定符合 `RULES.md` §2/§8 |
+| 4.2 | `/sheriff`（警长） | 上警发言→投票→警徽 1.5 票；死亡可移交/撕毁 |
+| 4.3 | `/explode`（自爆） | 仅白天、仅狼；立即入夜；原生投票同步关闭 |
+| 4.4 | 白痴被投 | 翻牌免死、失去投票权、不能发言 |
+| 4.5 | `/demo`（`ai.demo_mode=true`） | 全 AI 演示局可跑通 |
+
+## 5. 监看面板
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 5.1 | 浏览器打开 `http://<host>:8787/?token=<token>` | 能看到房间列表、阶段、倒计时、身份列 |
+| 5.2 | 无 token 访问 `/api/games` | `401`；带错 token 也 `401` |
+| 5.3 | 对局中查看详情 | 事件流、复盘、AI 提示词（若开启）可见；倒计时每秒递减 |
+
+## 6. 部署物料
+
+| # | 检查 | 期望 |
+|---|---|---|
+| 6.1 | `deploy/werewolf.service` | 可直接 systemd 安装（路径/用户/日志目录注释齐全） |
+| 6.2 | `Dockerfile` + `deploy/docker-compose.yml` | `docker compose up -d --build` 可起；`/healthz` 通过 |
+| 6.3 | `deploy/healthcheck.sh` | `/healthz` 不通时回退 `--check` |
+| 6.4 | `scripts/backup.sh` / `scripts/status.sh` | 备份 SQLite（含 WAL）；状态汇总可读 |
+
+## 7. 明确未实现（勿当缺陷）
+
+- Webhook 接入（仅长轮询；无 `[net].mode` 键）
+- 警长“指定发言顺序”（v2 规划，见 `RULES.md` §4）
+- 多语言 i18n（当前中文）
+- 真机 AI 对局需要 `LLM_API_KEY`；无 key 时 AI 补位自动停用（只影响 AI 玩家）
