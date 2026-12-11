@@ -23,8 +23,11 @@ fn seat_of(s: &GameState, role: Role) -> Seat {
 fn elect_sheriff(s: &mut GameState, candidate: Seat) {
     s.apply(Action::Advance).expect("天亮");
     assert_eq!(s.phase(), Phase::SheriffRun);
-    s.apply(Action::SheriffRun { seat: candidate, run: true })
-        .expect("上警");
+    s.apply(Action::SheriffRun {
+        seat: candidate,
+        run: true,
+    })
+    .expect("上警");
     // 报名阶段结束 → 竞选发言 → 投票。
     let mut guard = 0;
     while s.phase() != Phase::SheriffVoting {
@@ -34,7 +37,11 @@ fn elect_sheriff(s: &mut GameState, candidate: Seat) {
     }
     for seat in 1..=6 {
         if seat != candidate {
-            s.apply(Action::Vote { seat, target: Some(candidate) }).expect("投警长");
+            s.apply(Action::Vote {
+                seat,
+                target: Some(candidate),
+            })
+            .expect("投警长");
         }
     }
     s.apply(Action::Advance).expect("关闭警长投票");
@@ -62,9 +69,18 @@ fn exploded_sheriff_transfers_badge_then_night() {
         .find(|p| p.alive && p.role == Role::Villager)
         .expect("村民")
         .seat;
-    s.apply(Action::BadgeTransfer { from: wolf, to: Some(heir) })
-        .expect("移交警徽");
+    s.apply(Action::BadgeTransfer {
+        from: wolf,
+        to: Some(heir),
+    })
+    .expect("移交警徽");
     assert_eq!(s.sheriff(), Some(heir), "警徽应移交给继任者");
     assert_eq!(s.phase(), Phase::Night, "处理完警徽后直接入夜");
-    assert!(!s.players().iter().find(|p| p.seat == wolf).expect("玩家").alive);
+    assert!(
+        !s.players()
+            .iter()
+            .find(|p| p.seat == wolf)
+            .expect("玩家")
+            .alive
+    );
 }
