@@ -402,6 +402,13 @@ impl<P: BotPort> Table<P> {
                 .result()
                 .map_or("进行中".to_string(), |r| r.zh().to_string())
         )];
+        lines.push(format!(
+            "警长：{} · 存活 {} 人",
+            self.state
+                .sheriff()
+                .map_or("无".to_string(), |s| format!("👑 {s} 号")),
+            self.state.alive_seats().len()
+        ));
         for seat in 1..=self.state.board().seats() {
             let who = self
                 .users

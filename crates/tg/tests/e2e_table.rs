@@ -405,7 +405,9 @@ fn commands_respect_permissions_and_reply_in_private() {
 
     // 状态与未知命令。
     match table.run_command(2, false, "/status") {
-        CommandOutcome::Ok(text) => assert!(text.contains("阶段") && text.contains("5 号")),
+        CommandOutcome::Ok(text) => {
+            assert!(text.contains("阶段") && text.contains("5 号") && text.contains("警长"))
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(
