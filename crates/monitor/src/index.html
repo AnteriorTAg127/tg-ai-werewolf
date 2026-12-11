@@ -60,7 +60,7 @@ async function loadGames(){
     badge("已连接", "ok");
     const box = $("#games");
     if(!games.length){ box.innerHTML = '<div class="muted">没有进行中的局</div>'; return; }
-    box.innerHTML = games.map(g => `<div class="game" data-id="${encodeURIComponent(g.game_id)}"><b>#${g.chat} · ${g.board_id}</b><div class="muted">${g.phase} · 第 ${g.day} 天 · ${g.game_id}</div></div>`).join("");
+    box.innerHTML = games.map(g => `<div class="game" data-id="${encodeURIComponent(g.game_id)}"><b>#${g.chat} · ${g.board_id}${g.sheriff ? " · 👑" + g.sheriff : ""}</b><div class="muted">${g.phase} · 第 ${g.day} 天 · ${g.game_id}</div></div>`).join("");
     box.querySelectorAll(".game").forEach(el => el.onclick = () => pick(el.dataset.id));
   }catch(e){ badge("连接失败：" + e.message, "bad"); }
 }
@@ -68,8 +68,10 @@ async function pick(id){
   current = id;
   try{
     const d = await api("/api/games/" + encodeURIComponent(id));
-    const remain = d.remaining_sec;
-    $("#countdown").textContent = remain == null ? "⏳ —" : "⏳ " + fmt(remain);
+    const remain = d.remaining_sec, snap = d.snapshot || {};
+    const sheriff = snap.sheriff ? " · 警长 👑" + snap.sheriff : "";
+    const day = snap.day != null ? " · 第 " + snap.day + " 天" : "";
+    $("#countdown").textContent = (remain == null ? "⏳ —" : "⏳ " + fmt(remain)) + day + (d.phase ? " · " + d.phase : "") + sheriff;
     $("#detail").innerHTML = `<pre style="white-space:pre-wrap;margin:0">${JSON.stringify(d, null, 2)}</pre>
       <div class="row" style="margin-top:8px">
         <button id="prompts">看 AI 推演</button><button id="replay">只看回放</button>

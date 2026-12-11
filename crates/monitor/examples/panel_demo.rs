@@ -20,6 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         phase: "voting".into(),
         max_days: 3,
         day: 1,
+        sheriff: None,
         actions: "[]".into(),
         users: "{}".into(),
         deadline_at: None,

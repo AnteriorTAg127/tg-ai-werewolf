@@ -45,6 +45,9 @@ pub struct Snapshot {
     pub max_days: u32,
     /// 已进行到第几天。
     pub day: u32,
+    /// 当前警长座位（无则 `None`）。
+    #[serde(default)]
+    pub sheriff: Option<u8>,
     /// 动作历史 JSON（`Vec<werewolf_core::Action>`）。
     pub actions: String,
     /// 座位 → 用户 id 的映射 JSON。
@@ -97,6 +100,7 @@ impl Store {
                  day       INTEGER NOT NULL,
                  actions   TEXT NOT NULL,
                  users     TEXT NOT NULL,
+                 sheriff   INTEGER,
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
              CREATE TABLE IF NOT EXISTS events (
@@ -116,6 +120,13 @@ impl Store {
                  payload TEXT NOT NULL
              );",
         )?;
+        // 补列：老库没有 sheriff 时加上。
+        let has_sheriff: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = 'sheriff'")?
+            .exists([])?;
+        if !has_sheriff {
+            conn.execute_batch("ALTER TABLE games ADD COLUMN sheriff INTEGER;")?;
+        }
         // 补列：老库没有 deadline_at 时加上（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
         let has_deadline: bool = conn
             .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = 'deadline_at'")?
@@ -132,8 +143,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -143,6 +154,7 @@ impl Store {
                  actions = excluded.actions,
                  users = excluded.users,
                  deadline_at = excluded.deadline_at,
+                 sheriff = excluded.sheriff,
                  updated_at = unixepoch()",
             params![
                 snapshot.game_id,
@@ -154,6 +166,7 @@ impl Store {
                 snapshot.actions,
                 snapshot.users,
                 snapshot.deadline_at,
+                snapshot.sheriff,
             ],
         )?;
         Ok(())
@@ -166,7 +179,7 @@ impl Store {
     pub fn load(&self, game_id: &str) -> Result<Snapshot, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff
              FROM games WHERE game_id = ?1",
         )?;
         let snapshot = stmt.query_row([game_id], |row| {
@@ -180,6 +193,7 @@ impl Store {
                 actions: row.get(6)?,
                 users: row.get(7)?,
                 deadline_at: row.get(8)?,
+                sheriff: row.get(9)?,
             })
         })?;
         Ok(snapshot)
@@ -192,7 +206,7 @@ impl Store {
     pub fn unfinished(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff
              FROM games WHERE phase != 'finished' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -206,6 +220,7 @@ impl Store {
                 actions: row.get(6)?,
                 users: row.get(7)?,
                 deadline_at: row.get(8)?,
+                sheriff: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -362,6 +377,7 @@ mod tests {
 
     fn snap(phase: &str, day: u32) -> Snapshot {
         Snapshot {
+            sheriff: None,
             game_id: "g1".to_string(),
             chat: -100,
             board_id: "nine".to_string(),
@@ -385,6 +401,14 @@ mod tests {
     }
 
     #[test]
+    fn sheriff_roundtrip() {
+        let store = Store::open_in_memory().expect("store");
+        let mut snap = snap("voting", 2);
+        snap.sheriff = Some(5);
+        store.save(&snap).expect("save");
+        assert_eq!(store.load("g1").expect("load").sheriff, Some(5));
+    }
+
     fn unfinished_hides_finished_games() {
         let store = Store::open_in_memory().expect("open");
         store.save(&snap("night", 1)).expect("save");

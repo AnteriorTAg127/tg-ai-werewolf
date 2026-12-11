@@ -247,6 +247,7 @@ impl<P: BotPort> Room<P> {
                     .map(|v| i64::try_from(v.as_secs()).unwrap_or(i64::MAX))
                     .unwrap_or(0)
             }),
+            sheriff: self.table.state().sheriff(),
         }
     }
 
