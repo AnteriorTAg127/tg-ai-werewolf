@@ -139,6 +139,8 @@ pub struct Persist {
 pub struct Room<P: BotPort> {
     table: Table<P>,
     persist: Option<Persist>,
+    /// 已落库的最大事件 seq（避免重复写）。
+    events_persisted: u64,
     timings: Timings,
     /// 当前阶段的起点（阶段签名变化时重置）。
     started: Instant,
@@ -170,6 +172,7 @@ impl<P: BotPort> Room<P> {
         Room {
             table,
             persist: None,
+            events_persisted: 0,
             timings,
             started: Instant::now(),
             stamp,
@@ -188,7 +191,6 @@ impl<P: BotPort> Room<P> {
         reply
     }
 
-    /// 把当前局面写成快照（没有 store 时跳过）。
     /// 当前局面的快照行（持久化 / 测试用）。
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
@@ -208,13 +210,38 @@ impl<P: BotPort> Room<P> {
         }
     }
 
-    fn persist(&self) {
+    /// 挂载持久化（测试/嵌入方用；`spawn_room` 内部走 `Persist` 参数）。
+    pub fn attach(&mut self, store: Arc<Store>) {
+        self.persist = Some(Persist {
+            store,
+            restore: None,
+        });
+        self.events_persisted = 0;
+    }
+
+    fn persist(&mut self) {
         let Some(persist) = &self.persist else {
             return;
         };
         let snapshot = self.snapshot();
         if let Err(err) = persist.store.save(&snapshot) {
             tracing::warn!(%err, game = snapshot.game_id, "保存快照失败");
+            return;
+        }
+        let game_id = snapshot.game_id;
+        if self.events_persisted == 0 {
+            self.events_persisted = persist.store.max_event_seq(&game_id).unwrap_or(0);
+        }
+        for event in self.table.state().events() {
+            if event.seq <= self.events_persisted {
+                continue;
+            }
+            let payload = serde_json::to_string(event).unwrap_or_default();
+            if let Err(err) = persist.store.append_event(&game_id, event.seq, &payload) {
+                tracing::warn!(%err, game = %game_id, seq = event.seq, "写事件失败");
+                return;
+            }
+            self.events_persisted = event.seq;
         }
     }
 
@@ -256,6 +283,7 @@ impl<P: BotPort> Room<P> {
         Room {
             table,
             persist: None,
+            events_persisted: 0,
             timings,
             started: Instant::now(),
             stamp,

@@ -1,6 +1,9 @@
 //! M3 验收（P2）：杀进程重启后从快照续跑，并且**不重放事件**、**不刷屏**
 //! （`docs/PLAN.md` M3 / `docs/TESTVECTORS.md` §7）。
 
+use std::sync::Arc;
+
+use werewolf_app::RoomCmd;
 use werewolf_app::room::{Room, Timings};
 use werewolf_core::{Action, Phase, Role, Seat, board::Board};
 use werewolf_store::Store;
@@ -52,7 +55,7 @@ fn seat_of_role(room: &Room<RecordingBot>, role: Role) -> Seat {
 
 #[test]
 fn resume_after_restart_keeps_state_and_does_not_replay() {
-    let store = Store::open_in_memory().expect("store");
+    let store = Arc::new(Store::open_in_memory().expect("store"));
     let mut room = Room::with_timings(
         board(),
         CHAT,
@@ -60,6 +63,7 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         RecordingBot::default(),
         Timings::uniform(1_000),
     );
+    room.attach(Arc::clone(&store));
     for seat in 1..=6 {
         room.table_mut().seat(seat, user_of(seat)).expect("入座");
     }
@@ -106,8 +110,20 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
     let day_before = before.day();
     let deaths_before = before.players().iter().filter(|p| !p.alive).count();
 
-    let snapshot = room.snapshot();
-    store.save(&snapshot).expect("save");
+    // 触发一次持久化（房间线程里每个命令/超时后都会做同样的事）。
+    room.handle(RoomCmd::Text {
+        user: user_of(1),
+        is_admin: false,
+        text: "状态".to_string(),
+    });
+    let snapshot = store.load(&CHAT.to_string()).expect("快照已落库");
+    assert!(!snapshot.actions.is_empty());
+    let events_before = store.events(&CHAT.to_string()).expect("events");
+    assert!(!events_before.is_empty(), "事件已增量落库");
+    assert!(
+        events_before.windows(2).all(|w| w[0].0 < w[1].0),
+        "seq 单调"
+    );
 
     // —— 模拟进程被杀：丢掉 room，从库恢复 ——
     drop(room);
@@ -119,6 +135,7 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         RecordingBot::default(),
         restore,
     );
+    room.attach(Arc::clone(&store));
     let after = room.table().state();
     assert_eq!(after.phase(), phase_before);
     assert_eq!(after.day(), day_before);
@@ -140,6 +157,17 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
 
     // 恢复后还能继续跑：天亮流程 → 发言 → 投票。
     room.table_mut().act(None, Action::Advance).expect("推进");
+    room.handle(RoomCmd::Text {
+        user: user_of(2),
+        is_admin: false,
+        text: "状态".to_string(),
+    });
+    let events_after = store.events(&CHAT.to_string()).expect("events");
+    assert!(events_after.len() >= events_before.len(), "事件不丢");
+    assert_eq!(
+        events_after[0].0, events_before[0].0,
+        "续跑从已有 seq 之后继续，不重复写"
+    );
     assert_eq!(room.table().state().phase(), Phase::Speaking, "进入发言");
     for _ in 0..12 {
         if room.table().state().phase() == Phase::Voting {
@@ -156,7 +184,7 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
 
 #[test]
 fn finished_games_are_not_resumed() {
-    let store = Store::open_in_memory().expect("store");
+    let store = Arc::new(Store::open_in_memory().expect("store"));
     let mut room = Room::with_timings(
         board(),
         CHAT,

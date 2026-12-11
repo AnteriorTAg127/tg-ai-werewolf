@@ -215,6 +215,46 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 某局已落库的最大事件 seq（没有则 0）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn max_event_seq(&self, game_id: &str) -> Result<u64, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let seq: Option<i64> = conn.query_row(
+            "SELECT MAX(seq) FROM events WHERE game_id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )?;
+        Ok(seq.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
+    }
+
+    /// 清理超过 `retain_days` 天的**已结束**局及其事件，返回删掉的局数。
+    ///
+    /// 未结束的局永不清（崩溃恢复还要用）。`retain_days == 0` 表示不清理。
+    ///
+    /// # Errors
+    /// SQL 执行失败。
+    pub fn purge_finished(&self, retain_days: u32) -> Result<usize, StoreError> {
+        if retain_days == 0 {
+            return Ok(0);
+        }
+        let cutoff = i64::from(retain_days) * 86_400;
+        let conn = self.conn.lock().expect("store lock");
+        conn.execute(
+            "DELETE FROM events WHERE game_id IN (
+                 SELECT game_id FROM games
+                 WHERE phase = 'finished' AND updated_at < unixepoch() - ?1
+             )",
+            [cutoff],
+        )?;
+        let removed = conn.execute(
+            "DELETE FROM games WHERE phase = 'finished' AND updated_at < unixepoch() - ?1",
+            [cutoff],
+        )?;
+        Ok(removed)
+    }
+
     /// 删除一局（含事件）。
     ///
     /// # Errors
@@ -264,6 +304,35 @@ mod tests {
         let list = store.unfinished().expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].game_id, "g1");
+    }
+
+    #[test]
+    fn purge_only_finished_old_games() {
+        let store = Store::open_in_memory().expect("open");
+        let mut running = snap("night", 1);
+        running.game_id = "run".to_string();
+        let mut finished = snap("finished", 9);
+        finished.game_id = "done".to_string();
+        store.save(&running).expect("save");
+        store.save(&finished).expect("save");
+        // 把 finished 那行的 updated_at 改成 40 天前。
+        store
+            .conn
+            .lock()
+            .expect("lock")
+            .execute(
+                "UPDATE games SET updated_at = unixepoch() - ?1 WHERE phase = 'finished'",
+                [40 * 86_400],
+            )
+            .expect("age");
+        assert_eq!(
+            store.purge_finished(30).expect("purge"),
+            1,
+            "只清老 finished"
+        );
+        assert!(store.load("run").is_ok(), "未结束的局保留");
+        assert!(store.load("done").is_err(), "老 finished 被清");
+        assert_eq!(store.purge_finished(0).expect("off"), 0, "0 = 不清理");
     }
 
     #[test]

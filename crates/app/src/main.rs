@@ -79,6 +79,11 @@ async fn run() -> Result<()> {
         config.storage.path.clone()
     };
     let store = Arc::new(Store::open(std::path::Path::new(&db_path)).context("打开 SQLite 失败")?);
+    match store.purge_finished(config.storage.retain_days) {
+        Ok(0) => {}
+        Ok(n) => info!(removed = n, "已清理过期对局快照"),
+        Err(err) => warn!(%err, "清理过期快照失败"),
+    }
     info!(path = %db_path, "快照库就绪");
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
