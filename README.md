@@ -38,6 +38,7 @@
 - 警长（v1）：第 1 天 `/sheriff` 上警/退水 → 竞选发言 → 投票（候选人不可投自己，`twelve` 板警长同权）→ 警长 1.5 票（`[sheriff].vote_weight`）；
   警长死亡 `/badge 座位|0` 移交或撕毁，超时按 `[sheriff].badge_on_death`（默认 `transfer` 随机移交），状态板/面板显示 👑
 - AI：补位（真人先到先得）、主持播报、局后复盘、全 AI 演示局、按角色夜间行动与自动投票
+- 板子：6/9/12 人经典、12 人守卫、`board="custom"`+`custom_roles` 自定义配比（`Config::board()` 校验并生效）
 - 机制：女巫自救/双药细则、守卫连守与同守同救、猎人被毒开枪、狼人自爆（`/explode`）、白痴翻牌、警长竞选/警徽、PK 与随机放逐，全部按 `config.toml` 生效
 - 私密：角色卡、队友、查验、药水、夜间行动全部走私聊；入座走 `https://t.me/<bot>?start=join_<群id>[_座位]` 深链
 - 监看：本地 Web 面板（axum + SSE + 回放 + 倒计时），可看 AI 每次决策的两轮 prompt/原始响应与 retry
@@ -45,7 +46,7 @@
 
 **规划中（未实现，勿在真机依赖）**
 
-- 警长指定发言顺序、自定义配比（`[board].custom_roles` 已解析未接线）
+- 警长指定发言顺序（v2；RULES §4 已注明本版不含）
 - Webhook 接入（`[net].mode` 已解析未接线；当前仅长轮询）
 - 全站 i18n（`language` 字段预留）
 
