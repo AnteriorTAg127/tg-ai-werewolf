@@ -433,7 +433,7 @@ tg-ai-werewolf/
 |---|---|---|
 | **M0 仓库骨架** | 建库（public+MIT）、workspace、CI（fmt/clippy/test）、LICENSE/NOTICE/README 借鉴声明、docs 骨架 | `cargo fmt --check && cargo clippy -D warnings && cargo test` 全绿；README 顶部含两个上游链接与借鉴点 |
 | **M1 引擎核心** | 板子校验、6/9/12 板、夜晚结算、白天发言/投票/PK/遗言/猎人、胜负判定、Render 可见性 | ≥40 个单测 + 6 个 JSON 回放 fixture 全绿；`Perspective` 编译期隔离（故意泄露测试编译失败） |
-| **M2 Telegram 权限与流程** | 逐人禁言/解禁、深链私聊、Poll/按钮投票、状态板节流、命令与按钮、错误降级 | mock Bot API 端到端跑完 9 人局，断言限制调用序列与次数；真实测试群冒烟（需你提供测试群与 Bot token） |
+| **M2 Telegram 权限与流程**（进行中：禁言矩阵 + 事件路由已通，剩深链/投票/命令/teloxide 落地） | 逐人禁言/解禁、深链私聊、Poll/按钮投票、状态板节流、命令与按钮、错误降级 | mock Bot API 端到端跑完 9 人局，断言限制调用序列与次数（已于 `crates/tg/tests/e2e_table.rs` 达成）；真实测试群冒烟（需你提供测试群与 Bot token） |
 | **M3 AI** | 四类用法、JSON 契约、回退启发式、预算与告警 | 全 AI 演示局 100 局无卡死（脚本批量），非法输出注入测试（wiremock）通过 |
 | **M4 进阶机制** | 白痴/守卫/自爆/警长/警徽/女巫细则/同守同救 | 每个机制至少 3 个边界用例（毒+枪、同守同救、自爆移交警徽…） |
 | **M5 监看** | axum 面板 + SSE + 回放 + prompt 查看 | 浏览器实测：断线续传、回放定位、token 鉴权失败 401 |
@@ -515,6 +515,7 @@ tg-ai-werewolf/
 | v0.3-draft → **v0.4** | 2026-12-11 | B9 规则裁定、B10 刀毒死因获批准并写入 §18 审批记录；RULES 升 v0.2；本次按授权仅推送文档 |
 | **v0.5** | 2026-12-11 | 里程碑开工：**M0** workspace 骨架（6 个 crate、rust-toolchain 1.100.0、CI：fmt/clippy/test/doc/许可证自检）+ **M1** 引擎核心落地（`board`/`role`/`settle`/`vote`/`wolf`/`win`/`phase`/`rng`，纯 `#![forbid(unsafe_code)]`，无 I/O）；`docs/TESTVECTORS.md` §1–§5 共 40 条用例转成 `crates/core/tests/vectors.rs` 并全绿；`cargo clippy -D warnings` 与 `cargo fmt --check` 通过；追加 `view`（`Perspective` 字段私有，2 条 `compile_fail` 用例守住「伪造视角/读私密字段」）与 6 个 JSONL 夹具（55 条，格式见 TESTVECTORS §8） |
 | **v0.6** | 2026-12-11 | **M2 前半落地**：`crates/core/src/state.rs` 状态机（夜晚缓冲→结算→天亮→遗言→发言→投票→PK→猎人/白痴/自爆/`max_days` 平局，动作全部可回放）；`crates/core/src/voice.rs` 发言权矩阵（`trait ChatPort` + `VoiceEngine`，幂等、只动入座玩家、局终还原）；新增 `crates/core/tests/fullgame.rs`（6 例）与 `crates/core/tests/voice_matrix.rs`（7 例）。警长竞选按 `sheriff.enabled=false` 默认后置到 M2 后半 |
+| **v0.7** | 2026-12-11 | **M2 后半（同步层）**：`crates/tg/src/port.rs` 定义 `BotPort`（群文本/私聊/逐人限制/删消息）；`crates/tg/src/table.rs` 把 `GameState` 事件路由到群与私聊、按矩阵幂等调 `restrict_text`、按配额删消息并提醒（R15/R16）；`crates/tg/tests/e2e_table.rs` 5 例跑通 mock Bot API 9 人局。未完成（下一步）：深链入座、Poll/按钮投票、命令解析、teloxide `BotPort` 实现 |
 
 ---
 

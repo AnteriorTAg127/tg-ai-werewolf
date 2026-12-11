@@ -140,6 +140,9 @@ version = "0.1.0"
 [[package]]
 name = "werewolf-tg"
 version = "0.1.0"
+dependencies = [
+ "werewolf-core",
+]
 
 [[package]]
 name = "zmij"

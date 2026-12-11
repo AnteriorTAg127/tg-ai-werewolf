@@ -56,9 +56,11 @@ impl ChatPort for RecordingPort {
 const DEFAULT_MAX_MESSAGES: u8 = 3;
 
 /// 发言权引擎：按阶段推进、按人开关、按条计数。
+///
+/// 引擎**不持有** [`ChatPort`]：每次 [`VoiceEngine::enter`] 传入端口，
+/// 这样上层可以同时用一个端口发消息、开投票，不必共享可变引用。
 #[derive(Debug)]
-pub struct VoiceEngine<C: ChatPort> {
-    port: C,
+pub struct VoiceEngine {
     max_messages: u8,
     current: Option<Seat>,
     /// 每个座位当前是否处于「允许发文字」状态（避免重复调用平台接口）。
@@ -67,12 +69,11 @@ pub struct VoiceEngine<C: ChatPort> {
     seats: Vec<Seat>,
 }
 
-impl<C: ChatPort> VoiceEngine<C> {
+impl VoiceEngine {
     /// 新建引擎，`seats` 为大厅里已入座的座位。
     #[must_use]
-    pub fn new(port: C, seats: Vec<Seat>) -> Self {
+    pub fn new(seats: Vec<Seat>) -> Self {
         Self {
-            port,
             max_messages: DEFAULT_MAX_MESSAGES,
             current: None,
             state: seats.iter().map(|s| (*s, true)).collect(),
@@ -96,12 +97,6 @@ impl<C: ChatPort> VoiceEngine<C> {
         }
     }
 
-    /// 底层端口（取回调用记录用）。
-    #[must_use]
-    pub fn port(&self) -> &C {
-        &self.port
-    }
-
     /// 当前允许发文字的人。
     #[must_use]
     pub fn current(&self) -> Option<Seat> {
@@ -114,7 +109,7 @@ impl<C: ChatPort> VoiceEngine<C> {
     /// - `Night` / `Dawn` / `Voting` / `PkVoting`：入座玩家全部禁言；
     /// - `LastWords` / `Speaking` / `PkSpeaking`：只放行 `speaker`；
     /// - `Finished`：入座玩家全部放行（局终还原）。
-    pub fn enter(&mut self, phase: Phase, speaker: Option<Seat>) {
+    pub fn enter<C: ChatPort>(&mut self, phase: Phase, speaker: Option<Seat>, port: &mut C) {
         let target: Vec<(Seat, bool)> = match phase {
             Phase::Lobby => return,
             Phase::Finished => self.seats.iter().map(|s| (*s, true)).collect(),
@@ -147,7 +142,7 @@ impl<C: ChatPort> VoiceEngine<C> {
                 }
             };
             if changed {
-                self.port.set_text_voice(seat, want);
+                port.set_text_voice(seat, want);
             }
         }
     }

@@ -1,0 +1,27 @@
+//! 群聊侧动作的最小端口：把「对 Telegram 做什么」与「怎么调 tg API」隔开。
+//!
+//! 生产实现由 teloxide 提供（`restrictChatMember` 带 `until_date=0`，只给
+//! `can_send_messages`，其余字段显式 `false`，对应 `docs/RULES.md` §7 要点 2）；
+//! 测试实现把调用记录成向量，用来断言「谁在什么阶段被禁言/解禁、调用了几次」。
+
+/// 群/私聊的会话 id。
+pub type ChatId = i64;
+
+/// 用户 id。
+pub type UserId = i64;
+
+/// 一条群内消息的 id。
+pub type MessageId = i64;
+
+/// 群聊端口。
+pub trait BotPort {
+    /// 群里发一条普通文本（公告、指令反馈）。
+    fn send_text(&mut self, chat: ChatId, text: &str);
+    /// 私聊发一条文本（身份、查验、夜间行动提示、禁言提醒）。
+    fn send_private(&mut self, user: UserId, text: &str);
+    /// 设置某用户能否发文字：`true` = 只允许 `can_send_messages`，其余媒体/贴纸/投票一律禁止；
+    /// `false` = 全部禁止。限制**不带到期时间**。
+    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool);
+    /// 删除一条消息（R15：禁止阶段发言的清理）。
+    fn delete_message(&mut self, chat: ChatId, message_id: MessageId);
+}

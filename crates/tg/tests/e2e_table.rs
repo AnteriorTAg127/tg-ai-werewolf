@@ -1,0 +1,266 @@
+//! M2 验收：mock Bot API 端到端跑完 9 人局，断言禁言调用序列与次数、消息路由、
+//! 未入座群友零打扰（`docs/PLAN.md` M2 / `docs/TESTVECTORS.md` §6）。
+
+use werewolf_core::{Action, Phase, Role, Seat, board::by_id};
+use werewolf_tg::{BotPort, ChatId, HandleMessage, MessageId, Table, UserId};
+
+const CHAT: ChatId = -100_777;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Call {
+    Text(ChatId, String),
+    Private(UserId, String),
+    Restrict(UserId, bool),
+    Delete(ChatId, MessageId),
+}
+
+#[derive(Default)]
+struct RecordingBot {
+    calls: Vec<Call>,
+}
+
+impl BotPort for RecordingBot {
+    fn send_text(&mut self, chat: ChatId, text: &str) {
+        self.calls.push(Call::Text(chat, text.to_string()));
+    }
+    fn send_private(&mut self, user: UserId, text: &str) {
+        self.calls.push(Call::Private(user, text.to_string()));
+    }
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+        self.calls.push(Call::Restrict(user, can_speak));
+    }
+    fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
+        self.calls.push(Call::Delete(chat, message_id));
+    }
+}
+
+fn user_of(seat: Seat) -> UserId {
+    1000 + UserId::from(seat)
+}
+
+fn table() -> Table<RecordingBot> {
+    let mut table = Table::new(
+        by_id("nine").expect("nine 板子"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=9 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.start(7).expect("开局");
+    table
+}
+
+fn alive_with_role(table: &Table<RecordingBot>, role: Role) -> Vec<Seat> {
+    table
+        .state()
+        .players()
+        .iter()
+        .filter(|p| p.alive && p.role == role)
+        .map(|p| p.seat)
+        .collect()
+}
+
+fn restrict_of(bot: &RecordingBot, user: UserId) -> Vec<bool> {
+    bot.calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Restrict(u, allowed) if *u == user => Some(*allowed),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn night_silences_every_seated_player_once() {
+    let table = table();
+    let bot = table.port();
+    assert_eq!(table.state().phase(), Phase::Night);
+    let restricted: Vec<UserId> = bot
+        .calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Restrict(u, false) => Some(*u),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restricted.len(), 9, "开局入夜：9 名玩家各禁言一次");
+    for seat in 1..=9 {
+        assert_eq!(
+            restrict_of(bot, user_of(seat)),
+            vec![false],
+            "每位玩家恰好被限制一次"
+        );
+    }
+    // 群里能看到天黑播报，但看不到任何夜间私密信息。
+    assert!(
+        bot.calls
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("天黑")))
+    );
+    assert!(
+        !bot.calls
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("查验"))),
+        "查验结果只能进私聊"
+    );
+}
+
+#[test]
+fn speaking_unmutes_one_and_revokes_after_turn() {
+    let mut table = table();
+    // 平安夜 → 白天发言。
+    table.act(None, Action::Advance).expect("结算");
+    while table.state().phase() != Phase::Speaking {
+        table.act(None, Action::Advance).expect("推进");
+    }
+    let first = table.speaker().expect("发言者");
+    assert_eq!(restrict_of(table.port(), user_of(first)), vec![false, true]);
+
+    // 非发言者发言：删除 + 私聊提醒。
+    let other = (1..=9).find(|s| *s != first).expect("其他人");
+    let verdict = table.on_group_message(user_of(other), 4242);
+    assert_eq!(verdict, HandleMessage::Muted { warnings: 1 });
+    assert!(table.port().calls.contains(&Call::Delete(CHAT, 4242)));
+    assert!(
+        table.port().calls.iter().any(
+            |c| matches!(c, Call::Private(u, t) if *u == user_of(other) && t.contains("撤回"))
+        )
+    );
+
+    // 发言人配额 3 条：第 4 条被删。
+    for expected in [2u8, 1, 0] {
+        assert_eq!(
+            table.on_group_message(user_of(first), 1),
+            HandleMessage::Allowed {
+                remaining: Some(expected)
+            }
+        );
+    }
+    assert_eq!(
+        table.on_group_message(user_of(first), 9),
+        HandleMessage::QuotaExhausted
+    );
+
+    // 换人：旧人收回、新人放行。
+    table.act(None, Action::Advance).expect("下一人");
+    let second = table.speaker().expect("下一位");
+    let old = restrict_of(table.port(), user_of(first));
+    assert_eq!(old.last(), Some(&false), "上一发言人被重新禁言");
+    assert_eq!(
+        restrict_of(table.port(), user_of(second)).last(),
+        Some(&true)
+    );
+}
+
+#[test]
+fn unseated_members_are_never_touched() {
+    let mut table = table();
+    let stranger: UserId = 99_999;
+    assert_eq!(
+        table.on_group_message(stranger, 1),
+        HandleMessage::Allowed { remaining: None }
+    );
+    // 走一整局也不会出现针对陌生人的任何操作。
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        let phase = table.state().phase();
+        if phase == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if table.state().pending_hunter().is_some() {
+            let hunter = table.state().pending_hunter().expect("hunter");
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = table.act(None, Action::Advance);
+        }
+    }
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .all(|c| !matches!(c, Call::Restrict(u, _) if *u == stranger)),
+        "未入座群友的权限不得被修改"
+    );
+}
+
+#[test]
+fn finished_restores_everyone() {
+    let mut table = table();
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        if table.state().phase() == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        let _ = table.act(None, Action::Advance);
+    }
+    assert!(table.state().result().is_some(), "整局必须打完");
+    let mut restored = 0;
+    for seat in 1..=9 {
+        let calls = restrict_of(table.port(), user_of(seat));
+        assert_eq!(calls.last(), Some(&true), "{seat} 号局终必须被还原为可发言");
+        restored += 1;
+    }
+    assert_eq!(restored, 9);
+}
+
+#[test]
+fn private_events_go_only_to_the_owner() {
+    let mut table = table();
+    let seer = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.role == Role::Seer)
+        .expect("预言家")
+        .seat;
+    let target = (1..=9).find(|s| *s != seer).expect("目标");
+    table
+        .act(None, Action::SeerCheck { seat: seer, target })
+        .expect("查验");
+    let bot = table.port();
+    let seer_msgs: Vec<&Call> = bot
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::Private(u, t) if *u == user_of(seer) && t.contains("查验")))
+        .collect();
+    assert_eq!(seer_msgs.len(), 1, "预言家收到一条查验私聊");
+    assert!(
+        !bot.calls
+            .iter()
+            .any(|c| matches!(c, Call::Private(u, t) if *u != user_of(seer) && t.contains("查验"))),
+        "查验结果不得发给别人"
+    );
+}
