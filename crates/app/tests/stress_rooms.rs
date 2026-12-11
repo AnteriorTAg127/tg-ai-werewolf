@@ -51,6 +51,17 @@ fn twenty_groups_run_concurrently() {
     run_groups(20, Duration::from_secs(90));
 }
 
+/// 需要人肉浸泡时：`WEREWOLF_STRESS_GROUPS=200 cargo test --release -p werewolf-app --test stress_rooms -- --ignored`。
+#[test]
+#[ignore = "长浸泡：由 WEREWOLF_STRESS_GROUPS 控制规模，CI 不跑"]
+fn soak_groups_from_env() {
+    let n: usize = std::env::var("WEREWOLF_STRESS_GROUPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    run_groups(n, Duration::from_secs(300));
+}
+
 fn run_groups(group_count: usize, budget: Duration) {
     let store = Arc::new(Store::open_in_memory().expect("store"));
     let board = by_id("six").expect("six");

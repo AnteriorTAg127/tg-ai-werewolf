@@ -14,6 +14,7 @@
 | 1.4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 无文档警告 |
 | 1.5 | CI（GitHub Actions `check`） | 最新 main 绿 |
 | 1.6 | `WEREWOLF_FUZZ_SEEDS=20000 cargo test --release -p werewolf-core --test fuzz_actions` | 深度浸泡：20000 种子 × 400 动作，无 panic（本机 0.8s） |
+| 1.7 | `WEREWOLF_STRESS_GROUPS=200 cargo test --release -p werewolf-app --test stress_rooms -- --ignored` | 多群长浸泡（默认 200 群，300s 预算） |
 
 ## 2. 启动
 
