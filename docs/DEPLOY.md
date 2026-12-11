@@ -115,7 +115,7 @@ location /panel/ {                          # 面板建议再加一层 Basic Aut
 
 # 容器
 docker compose up -d --build
-docker compose ps                       # healthcheck 跑的就是 --check
+docker compose ps                       # healthcheck：先 curl /healthz，失败再回退 --check
 curl -s "http://127.0.0.1:8787/api/games?token=$PANEL_TOKEN"
 
 # systemd 单元语法
@@ -134,6 +134,7 @@ systemd-analyze verify deploy/tg-ai-werewolf.service
 2. 首次启动生成随机 token 打印到日志；访问需 `Authorization: Bearer <token>`（或 `?token=` 一次性换 cookie）。
 3. 面板含 god view（狼队身份、AI prompt），等同管理员权限，按机密对待。
 4. 只读：仅 GET + SSE，无写操作；跨域默认关闭。
+5. 健康探针：`GET /healthz`（免 token）返回进程 uptime 与各群摘要，适合容器/反代探活；容器内 `deploy/healthcheck.sh` 会先试 `/healthz`，失败再退回 `--check`。
 
 ---
 

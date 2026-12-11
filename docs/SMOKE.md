@@ -65,6 +65,7 @@ WEREWOLF_LOG=info,werewolf=debug ./target/release/werewolf-app --config config.t
 
 ## 4. 监看（验收点 C）
 
+- [ ] `curl -s http://127.0.0.1:8787/healthz` 返回 `"status":"ok"` + 当前群摘要（免 token）
 - [ ] 日志里打印面板 token；浏览器打开 `http://127.0.0.1:8787/?token=<token>` 能看到实时事件
 - [ ] 顶部倒计时每秒跳动（`tick` 事件）
 - [ ] 详情页 `vis` 切到 `judge` 能看到狼队身份与 AI prompt；切回 `public` 只剩公开信息
