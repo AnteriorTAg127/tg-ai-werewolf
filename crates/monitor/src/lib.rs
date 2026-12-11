@@ -104,6 +104,7 @@ fn build_healthz(state: &App) -> serde_json::Value {
             let deadline_sec = snapshot.deadline_at.map(|at| (at - now).max(0));
             serde_json::json!({
                 "chat": snapshot.chat,
+                "board": snapshot.board_id,
                 "phase": snapshot.phase,
                 "day": snapshot.day,
                 "players": players,
@@ -430,6 +431,7 @@ mod tests {
         let value = build_healthz(&state);
         assert_eq!(value["status"], "ok");
         assert_eq!(value["games"][0]["chat"], 42);
+        assert_eq!(value["games"][0]["board"], "six");
         assert_eq!(value["games"][0]["players"], 2);
         assert_eq!(value["games"][0]["day"], 2);
     }
