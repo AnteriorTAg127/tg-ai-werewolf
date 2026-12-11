@@ -409,6 +409,7 @@ mod tests {
         assert_eq!(store.load("g1").expect("load").sheriff, Some(5));
     }
 
+    #[test]
     fn unfinished_hides_finished_games() {
         let store = Store::open_in_memory().expect("open");
         store.save(&snap("night", 1)).expect("save");
