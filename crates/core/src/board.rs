@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::role::Role;
+use crate::role::{Role, Seat};
 
 /// 胜负条件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +27,17 @@ pub struct Board {
     pub roles: Vec<Role>,
     /// 胜负条件
     pub win: WinCondition,
+}
+
+impl Board {
+    /// 座位数（= 角色数）。
+    ///
+    /// # Panics
+    /// 角色数超过 `MAX_SEATS`（板子校验不允许）。
+    #[must_use]
+    pub fn seats(&self) -> Seat {
+        Seat::try_from(self.roles.len()).expect("板子已校验，人数不会超过 MAX_SEATS")
+    }
 }
 
 /// 板子校验错误。

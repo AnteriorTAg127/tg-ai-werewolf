@@ -14,6 +14,7 @@ use werewolf_core::{
     Visibility, VoiceEngine,
 };
 
+use crate::commands::{self, AdminPlayerPolicy, Command, CommandOutcome};
 use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
 use crate::vote_poll::{PollPlan, PollVotes};
 
@@ -52,6 +53,14 @@ pub struct Table<P: BotPort> {
     port: P,
     warnings: BTreeMap<Seat, u8>,
     poll: Option<PollSession>,
+    admin_policy: AdminPlayerPolicy,
+}
+
+fn seed_from_clock() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0x5EED_1234_5678_9ABC, |d| d.as_nanos() as u64)
 }
 
 /// 把座位号映射成 Telegram 用户 id 的端口适配器。
@@ -81,6 +90,7 @@ impl<P: BotPort> Table<P> {
             port,
             warnings: BTreeMap::new(),
             poll: None,
+            admin_policy: AdminPlayerPolicy::default(),
         }
     }
 
@@ -150,6 +160,180 @@ impl<P: BotPort> Table<P> {
         };
         self.flush_after_action(Some(&events));
         Ok(events)
+    }
+
+    /// 设置管理员入座策略（`admin_player_policy`）。
+    pub fn set_admin_policy(&mut self, policy: AdminPlayerPolicy) {
+        self.admin_policy = policy;
+    }
+
+    /// 该用户当前所在的座位。
+    #[must_use]
+    pub fn seat_of(&self, user: UserId) -> Option<Seat> {
+        self.users
+            .iter()
+            .find(|(_, u)| **u == user)
+            .map(|(s, _)| *s)
+    }
+
+    /// 处理一条群命令；回复一律走私聊。
+    ///
+    /// 权限：`/start`、`/kick` 仅管理员；管理员能否入座由 [`AdminPlayerPolicy`] 决定。
+    pub fn run_command(&mut self, user: UserId, is_admin: bool, text: &str) -> CommandOutcome {
+        let Some(command) = commands::parse(text) else {
+            if commands::looks_like_command(text) {
+                let reply = "命令参数不对，/help 查看用法。".to_string();
+                self.port.send_private(user, &reply);
+                return CommandOutcome::Refused(reply);
+            }
+            return CommandOutcome::Ignore;
+        };
+        let outcome = match command {
+            Command::Help => CommandOutcome::Ok(commands::help_text().to_string()),
+            Command::Status => CommandOutcome::Ok(self.status_text()),
+            Command::Join(seat) => self.command_join(user, is_admin, seat),
+            Command::Leave => self.command_leave(user),
+            Command::Start => self.command_start(user, is_admin),
+            Command::Kick(seat) => self.command_kick(user, is_admin, seat),
+            Command::Vote(target) => self.command_vote(user, target),
+        };
+        if let CommandOutcome::Ok(reply) | CommandOutcome::Refused(reply) = &outcome {
+            self.port.send_private(user, reply);
+        }
+        outcome
+    }
+
+    fn status_text(&self) -> String {
+        let mut lines = vec![format!(
+            "阶段：{} · 第 {} 天 · 结果：{}",
+            self.state.phase().zh(),
+            self.state.day(),
+            self.state
+                .result()
+                .map_or("进行中".to_string(), |r| r.zh().to_string())
+        )];
+        for seat in 1..=self.state.board().seats() {
+            let who = self
+                .users
+                .get(&seat)
+                .map_or_else(|| "空位".to_string(), |u| format!("用户 {u}"));
+            let state = self.state.player(seat).map_or("未入座".to_string(), |p| {
+                if !p.alive {
+                    "已死亡".to_string()
+                } else if p.left {
+                    "已退群".to_string()
+                } else {
+                    "存活".to_string()
+                }
+            });
+            lines.push(format!("{seat} 号：{who}（{state}）"));
+        }
+        lines.join("\n")
+    }
+
+    fn command_join(&mut self, user: UserId, is_admin: bool, seat: Option<Seat>) -> CommandOutcome {
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("本局已经开始，等下一局再来。".to_string());
+        }
+        if let Some(existing) = self.seat_of(user) {
+            return CommandOutcome::Refused(format!("你已经在 {existing} 号座位上。"));
+        }
+        if is_admin && self.admin_policy == AdminPlayerPolicy::Reject {
+            return CommandOutcome::Refused(
+                "管理员默认不参与游戏（admin_player_policy = reject）。".to_string(),
+            );
+        }
+        let seat = match seat {
+            Some(seat) => {
+                if seat > self.state.board().seats() || seat == 0 {
+                    return CommandOutcome::Refused(format!(
+                        "座位号需在 1..={}。",
+                        self.state.board().seats()
+                    ));
+                }
+                if self.users.contains_key(&seat) {
+                    return CommandOutcome::Refused(format!("{seat} 号已被占用。"));
+                }
+                seat
+            }
+            None => (1..=self.state.board().seats())
+                .find(|s| !self.users.contains_key(s))
+                .expect("大厅未满才有空位"),
+        };
+        match self.seat(seat, user) {
+            Ok(()) => CommandOutcome::Ok(format!("已入座 {seat} 号。")),
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    fn command_leave(&mut self, user: UserId) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused(
+                "开局后不能离座；要退出请直接退群（按弃权处理）。".to_string(),
+            );
+        }
+        match self.state.apply(Action::Leave { seat }) {
+            Ok(events) => {
+                self.users.remove(&seat);
+                self.voice.leave(seat);
+                self.flush_after_action(Some(&events));
+                CommandOutcome::Ok(format!("已离开 {seat} 号。"))
+            }
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    fn command_start(&mut self, _user: UserId, is_admin: bool) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("只有管理员能开局。".to_string());
+        }
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("本局已经在进行中。".to_string());
+        }
+        let seed = seed_from_clock();
+        match self.start(seed) {
+            Ok(()) => CommandOutcome::Ok("开局！身份已私聊下发，入夜请闭眼。".to_string()),
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    fn command_kick(&mut self, _user: UserId, is_admin: bool, seat: Seat) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("只有管理员能踢人。".to_string());
+        }
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("只能在开局前踢人。".to_string());
+        }
+        let Some(user) = self.users.get(&seat).copied() else {
+            return CommandOutcome::Refused(format!("{seat} 号没有玩家。"));
+        };
+        match self.state.apply(Action::Leave { seat }) {
+            Ok(events) => {
+                self.users.remove(&seat);
+                self.voice.leave(seat);
+                self.flush_after_action(Some(&events));
+                self.port
+                    .send_private(user, &format!("你已被移出 {seat} 号座位。"));
+                CommandOutcome::Ok(format!("已移出 {seat} 号。"))
+            }
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    fn command_vote(&mut self, user: UserId, target: Option<Seat>) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你不在本局中。".to_string());
+        };
+        match self.act(Some(seat), Action::Vote { seat, target }) {
+            Ok(_) => CommandOutcome::Ok(match target {
+                Some(t) => format!("已投 {t} 号。"),
+                None => "已弃票。".to_string(),
+            }),
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
     }
 
     /// 在当前阶段发起 Poll 投票；非投票阶段返回 `None`。

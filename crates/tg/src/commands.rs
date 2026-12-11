@@ -1,0 +1,165 @@
+//! 群命令解析：`/join`、`/start`、`/vote`、`/kick`……
+//!
+//! 解析与权限判断分开：`parse` 只做文本识别，`Table::run_command` 决定谁能做什么。
+//! 所有回复都走私聊，群里只保留游戏流程消息（避免刷屏，也避免把「谁是管理员」暴露给 AI）。
+
+/// 玩家能发的命令。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// 入座；带座位号表示指定座位。
+    Join(Option<Seat>),
+    /// 离座。
+    Leave,
+    /// 开局（仅管理员）。
+    Start,
+    /// 投票；不带座位号 = 弃票。
+    Vote(Option<Seat>),
+    /// 踢人（仅管理员）。
+    Kick(Seat),
+    /// 查看当前座位/阶段。
+    Status,
+    /// 命令帮助。
+    Help,
+}
+
+use werewolf_core::{MAX_SEATS, Seat};
+
+/// 解析一条群消息；不是命令（或不认识）返回 `None`。
+///
+/// 支持 `@botname` 后缀（群内多人机器人共存时的标准写法）与常见中文别名。
+#[must_use]
+pub fn parse(text: &str) -> Option<Command> {
+    let text = text.trim();
+    let rest = text.strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (rest, ""),
+    };
+    let name = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+    let seat = |value: &str| {
+        value
+            .parse::<Seat>()
+            .ok()
+            .filter(|s| (1..=MAX_SEATS).contains(s))
+    };
+    match name.as_str() {
+        "join" | "j" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
+            None
+        } else {
+            Some(seat(args)?)
+        })),
+        "leave" | "退出" | "下车" => Some(Command::Leave),
+        "start" | "开始" | "开局" => Some(Command::Start),
+        "vote" | "v" | "投" | "投票" => {
+            if args.is_empty() {
+                Some(Command::Vote(None))
+            } else {
+                Some(Command::Vote(Some(seat(args)?)))
+            }
+        }
+        "kick" | "踢" | "踢人" => Some(Command::Kick(seat(args)?)),
+        "status" | "状态" | "板子" => Some(Command::Status),
+        "help" | "帮助" => Some(Command::Help),
+        _ => None,
+    }
+}
+
+/// 文本是否「像」一条已知命令（用于区分「参数写错的命令」与「普通聊天」）。
+#[must_use]
+pub fn looks_like_command(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split_whitespace().next().unwrap_or("");
+    let name = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "join"
+            | "j"
+            | "加入"
+            | "上车"
+            | "leave"
+            | "退出"
+            | "下车"
+            | "start"
+            | "开始"
+            | "开局"
+            | "vote"
+            | "v"
+            | "投"
+            | "投票"
+            | "kick"
+            | "踢"
+            | "踢人"
+            | "status"
+            | "状态"
+            | "板子"
+            | "help"
+            | "帮助"
+    )
+}
+
+/// 帮助文本（私聊发送）。
+#[must_use]
+pub fn help_text() -> &'static str {
+    "可用命令：\n/join [座位] 入座\n/leave 离座\n/start 开局（仅管理员）\n\
+     /vote [座位] 投票，不带座位号=弃票\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n/help 本条帮助"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_commands_with_and_without_args() {
+        assert_eq!(parse("/join"), Some(Command::Join(None)));
+        assert_eq!(parse("/join 3"), Some(Command::Join(Some(3))));
+        assert_eq!(
+            parse("/join@werewolf_bot 12"),
+            Some(Command::Join(Some(12)))
+        );
+        assert_eq!(parse("  /加入 5  "), Some(Command::Join(Some(5))));
+        assert_eq!(parse("/vote"), Some(Command::Vote(None)));
+        assert_eq!(parse("/vote 7"), Some(Command::Vote(Some(7))));
+        assert_eq!(parse("/kick 4"), Some(Command::Kick(4)));
+        assert_eq!(parse("/start"), Some(Command::Start));
+        assert_eq!(parse("/status"), Some(Command::Status));
+        assert_eq!(parse("/help"), Some(Command::Help));
+    }
+
+    #[test]
+    fn rejects_non_commands_and_bad_seats() {
+        for bad in [
+            "普通聊天",
+            "",
+            "/",
+            "/join 0",
+            "/join abc",
+            "/kick",
+            "/join 13",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+}
+
+/// 管理员是否允许作为玩家入座（`docs/config.example.toml` 的 `admin_player_policy`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdminPlayerPolicy {
+    /// 允许（管理员也是普通玩家）。
+    Allow,
+    /// 拒绝（默认：管理员只做主持/监看）。
+    #[default]
+    Reject,
+}
+
+/// 一条命令的处理结果（回复已由主持层私聊发出，返回值供测试与审计使用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandOutcome {
+    /// 不是命令，忽略。
+    Ignore,
+    /// 成功，携带发给该用户的回复。
+    Ok(String),
+    /// 拒绝，携带原因。
+    Refused(String),
+}

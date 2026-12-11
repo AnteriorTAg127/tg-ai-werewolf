@@ -335,3 +335,92 @@ fn poll_is_rejected_outside_voting_phase() {
     assert!(!table.record_poll_answer(1001, &[0]));
     assert!(table.close_poll().is_err());
 }
+
+#[test]
+fn commands_respect_permissions_and_reply_in_private() {
+    use werewolf_tg::{AdminPlayerPolicy, CommandOutcome};
+
+    let mut table = Table::new(
+        by_id("nine").expect("nine 板子"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    // 管理员默认不能入座；普通玩家按先来后到拿空位。
+    assert!(matches!(
+        table.run_command(1, true, "/join"),
+        CommandOutcome::Refused(_)
+    ));
+    table.set_admin_policy(AdminPlayerPolicy::Allow);
+    assert_eq!(
+        table.run_command(1, true, "/join 5"),
+        CommandOutcome::Ok("已入座 5 号。".to_string())
+    );
+    assert!(matches!(
+        table.run_command(2, false, "/join 5"),
+        CommandOutcome::Refused(_)
+    ));
+    assert!(matches!(
+        table.run_command(2, false, "/join 13"),
+        CommandOutcome::Refused(_)
+    ));
+
+    // 只有管理员能开局；开完局入座被拒。
+    assert!(matches!(
+        table.run_command(3, false, "/start"),
+        CommandOutcome::Refused(_)
+    ));
+    assert!(
+        matches!(
+            table.run_command(1, true, "/start"),
+            CommandOutcome::Refused(_)
+        ),
+        "人数不足不能开局"
+    );
+    for (user, seat) in [
+        (2, 2),
+        (3, 3),
+        (4, 4),
+        (5, 1),
+        (6, 6),
+        (7, 7),
+        (8, 8),
+        (9, 9),
+    ] {
+        assert!(matches!(
+            table.run_command(user, false, &format!("/join {seat}")),
+            CommandOutcome::Ok(_)
+        ));
+    }
+    assert!(matches!(
+        table.run_command(2, false, "/start"),
+        CommandOutcome::Refused(_)
+    ));
+    assert!(matches!(
+        table.run_command(1, true, "/start"),
+        CommandOutcome::Ok(_)
+    ));
+    assert!(matches!(
+        table.run_command(11, false, "/join"),
+        CommandOutcome::Refused(_)
+    ));
+
+    // 状态与未知命令。
+    match table.run_command(2, false, "/status") {
+        CommandOutcome::Ok(text) => assert!(text.contains("阶段") && text.contains("5 号")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        table.run_command(2, false, "随便聊天"),
+        CommandOutcome::Ignore
+    );
+
+    // 所有回复都走私聊，群里没有被命令回复污染。
+    let public_replies = table
+        .port()
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::Text(_, t) if t.contains("已入座") || t.contains("可用命令")))
+        .count();
+    assert_eq!(public_replies, 0);
+}
