@@ -16,6 +16,8 @@ pub enum DeathCause {
     Exile,
     /// 被猎人开枪
     Shot,
+    /// 狼人自爆
+    Explode,
 }
 
 /// 一条死亡记录。

@@ -142,6 +142,11 @@ pub enum Action {
         /// 继任者（存活；None=撕毁）。
         to: Option<Seat>,
     },
+    /// 狼人自爆（白天发言/投票阶段；自爆者出局、本日直接入夜）。
+    SelfExplode {
+        /// 自爆的狼人座位。
+        seat: Seat,
+    },
     /// 主持人和牌。
     Draw,
 }
@@ -184,6 +189,8 @@ pub enum GameError {
     PendingHunter(Seat),
     /// 女巫同夜不可双开/该药已用完。
     WitchLimit,
+    /// 配置关闭了狼人自爆。
+    SelfExplodeDisabled,
 }
 
 impl GameError {
@@ -208,6 +215,7 @@ impl GameError {
             Self::EmptyLobby => "大厅还没有人".to_string(),
             Self::PendingHunter(seat) => format!("{seat} 号猎人还没有选择开枪目标"),
             Self::WitchLimit => "女巫这一夜不能用这个药（同夜不可双开/整局仅一次）".to_string(),
+            Self::SelfExplodeDisabled => "本局配置关闭了狼人自爆".to_string(),
         }
     }
 }
@@ -249,6 +257,8 @@ pub enum BadgeResume {
     Exile(Seat),
     /// 猎人开枪之后。
     Shoot,
+    /// 自爆之后（直接进入夜晚）。
+    Night,
 }
 
 /// PK 再平票的处置方式（`vote.pk_tie_result`）。
@@ -284,6 +294,8 @@ pub struct SideRules {
     pub both_potions_same_night: bool,
     /// 猎人被毒可开枪（`hunter.can_shoot_when_poisoned`）。
     pub hunter_poison_shoot: bool,
+    /// 狼人可自爆（`wolf.self_explode_enabled`）。
+    pub self_explode_enabled: bool,
 }
 
 impl Default for SideRules {
@@ -293,6 +305,7 @@ impl Default for SideRules {
             self_save_any: false,
             both_potions_same_night: false,
             hunter_poison_shoot: false,
+            self_explode_enabled: true,
         }
     }
 }
@@ -347,6 +360,8 @@ pub struct GameState {
     both_potions_same_night: bool,
     /// 猎人被毒可开枪（`hunter.can_shoot_when_poisoned`）。
     hunter_poison_shoot: bool,
+    /// 狼人可自爆（`wolf.self_explode_enabled`）。
+    self_explode_enabled: bool,
     result: Option<GameResult>,
     started: bool,
     seq: u64,
@@ -391,6 +406,7 @@ impl GameState {
             self_save_any: false,
             both_potions_same_night: false,
             hunter_poison_shoot: false,
+            self_explode_enabled: true,
             pending_badge: None,
             badge_resume: None,
             result: None,
@@ -455,6 +471,7 @@ impl GameState {
         self.self_save_any = rules.self_save_any;
         self.both_potions_same_night = rules.both_potions_same_night;
         self.hunter_poison_shoot = rules.hunter_poison_shoot;
+        self.self_explode_enabled = rules.self_explode_enabled;
     }
 
     /// 当前夜间结算规则。
@@ -477,6 +494,7 @@ impl GameState {
             self_save_any: self.self_save_any,
             both_potions_same_night: self.both_potions_same_night,
             hunter_poison_shoot: self.hunter_poison_shoot,
+            self_explode_enabled: self.self_explode_enabled,
         }
     }
 
@@ -695,6 +713,7 @@ impl GameState {
             Action::Vote { seat, target } => self.do_vote(seat, target)?,
             Action::SheriffRun { seat, run } => self.do_sheriff_run(seat, run)?,
             Action::BadgeTransfer { from, to } => self.do_badge_transfer(from, to)?,
+            Action::SelfExplode { seat } => self.do_self_explode(seat)?,
             Action::HunterShoot { seat, target } => self.do_hunter_shoot(seat, target)?,
             Action::Advance => self.do_advance()?,
             Action::Draw => {
@@ -1417,8 +1436,51 @@ impl GameState {
                 }
                 _ => self.enter_after_deaths(),
             },
+            Some(BadgeResume::Night) => self.enter_night_after_day(),
             None => {}
         }
+    }
+
+    /// 狼人自爆：白天（发言/投票）阶段发动，自爆者立即出局，本日直接入夜。
+    fn do_self_explode(&mut self, seat: Seat) -> Result<(), GameError> {
+        if !matches!(
+            self.phase,
+            Phase::Speaking | Phase::PkSpeaking | Phase::Voting | Phase::PkVoting
+        ) {
+            return Err(self.fail(Phase::Speaking));
+        }
+        if !self.self_explode_enabled {
+            return Err(GameError::SelfExplodeDisabled);
+        }
+        let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
+        if !player.alive || player.left {
+            return Err(GameError::NotAble(seat));
+        }
+        if player.role != Role::Wolf {
+            return Err(GameError::WrongRole {
+                actual: player.role,
+            });
+        }
+        if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
+            p.alive = false;
+            p.can_vote = false;
+        }
+        self.emit(
+            Visibility::Public,
+            "explode",
+            format!("{seat} 号狼人自爆！本日发言与投票中止，直接入夜"),
+        );
+        self.speaker = None;
+        self.last_words.clear();
+        self.votes.clear();
+        self.pk.clear();
+        // 自爆者是警长：先处理警徽（超时/撕毁），再入夜。
+        if self.sheriff == Some(seat) {
+            self.begin_badge(seat, BadgeResume::Night);
+        } else {
+            self.enter_night_after_day();
+        }
+        Ok(())
     }
 
     fn enter_voting(&mut self) {

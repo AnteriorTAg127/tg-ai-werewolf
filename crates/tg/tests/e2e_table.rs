@@ -904,3 +904,49 @@ fn vote_mode_buttons_forces_buttons_even_when_poll_fits() {
         "按钮消息应说明按配置强制按钮"
     );
 }
+
+#[test]
+fn explode_command_is_wolf_only() {
+    let mut table = Table::new(
+        by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=6 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.start(3).expect("开局");
+    for _ in 0..3 {
+        if table.state().phase() == Phase::Speaking {
+            break;
+        }
+        table.act(None, Action::Advance).expect("推进");
+    }
+    assert_eq!(table.state().phase(), Phase::Speaking);
+    let wolf = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.alive && p.role == Role::Wolf)
+        .expect("狼")
+        .seat;
+    let villager = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.alive && p.role == Role::Villager)
+        .expect("村民")
+        .seat;
+    // 村民自爆被拒。
+    assert!(matches!(
+        table.run_command(user_of(villager), false, "/explode"),
+        CommandOutcome::Refused(_)
+    ));
+    // 狼人自爆成功并直接入夜。
+    assert!(matches!(
+        table.run_command(user_of(wolf), false, "/explode"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(table.state().phase(), Phase::Night);
+}

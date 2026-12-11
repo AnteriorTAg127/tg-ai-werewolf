@@ -274,6 +274,7 @@ async fn run() -> Result<()> {
                 self_save_any: config.witch.self_save_any,
                 both_potions_same_night: config.witch.both_potions_same_night,
                 hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
+                self_explode_enabled: config.wolf.self_explode_enabled,
             };
             data
         });
@@ -350,6 +351,7 @@ async fn run() -> Result<()> {
                     self_save_any: config.witch.self_save_any,
                     both_potions_same_night: config.witch.both_potions_same_night,
                     hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
+                    self_explode_enabled: config.wolf.self_explode_enabled,
                 },
                 ai,
                 sheriff: Some(sheriff),

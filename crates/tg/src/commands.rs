@@ -26,6 +26,8 @@ pub enum Command {
     Guard(Seat),
     /// 猎人开枪（不带座位号 = 放弃）。
     Shoot(Option<Seat>),
+    /// 狼人自爆（白天发言/投票阶段）。
+    Explode,
     /// 放弃本阶段行动（狼空刀 / 女巫不用药 / 发言跳过）。
     Pass,
     /// 结束自己的发言；投票阶段管理员 = 提前关票。
@@ -111,6 +113,7 @@ pub fn parse(text: &str) -> Option<Command> {
         } else {
             Some(seat(args)?)
         })),
+        "explode" | "自爆" => Some(Command::Explode),
         "pass" | "过" | "放弃" => Some(Command::Pass),
         "end" | "结束发言" | "结束" => Some(Command::End),
         "my" | "我的身份" | "身份" => Some(Command::MyRole),
@@ -175,7 +178,7 @@ pub fn help_text() -> &'static str {
      /vote [座位] 投票，不带座位号=弃票（别名 /投票 /投）\n\
      /end 结束自己的发言（投票阶段管理员=提前关票）\n\
      夜间：/kill 座位（狼） /check 座位（预言家） /save 或 /poison 座位（女巫）\n\
-     /guard 座位（守卫） /shoot [座位]（猎人） /pass 放弃本阶段\n\
+     /guard 座位（守卫） /shoot [座位]（猎人） /explode 自爆（狼，白天）\n     /pass 放弃本阶段\n\
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
      /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
@@ -201,6 +204,7 @@ mod tests {
             "/poison",
             "/guard",
             "/shoot",
+            "/explode",
             "/pass",
             "/my",
             "/kick",

@@ -469,6 +469,7 @@ impl<P: BotPort> Table<P> {
             Command::Shoot(target) => {
                 self.command_night(user, |seat| Action::HunterShoot { seat, target })
             }
+            Command::Explode => self.command_explode(user),
             Command::Pass => self.command_pass(user),
             Command::End => self.command_end(user, is_admin),
             Command::MyRole => self.command_my_role(user),
@@ -535,6 +536,17 @@ impl<P: BotPort> Table<P> {
     }
 
     /// `/pass`：放弃本阶段行动（狼空刀 / 女巫不用药 / 守卫空守 / 发言跳过）。
+    /// `/explode`：狼人自爆（仅白天发言/投票阶段）。
+    fn command_explode(&mut self, user: UserId) -> CommandOutcome {
+        let Some(seat) = self.seat_of(user) else {
+            return CommandOutcome::Refused("你还没有入座".to_string());
+        };
+        match self.act(Some(seat), Action::SelfExplode { seat }) {
+            Ok(_) => CommandOutcome::Ok(format!("{seat} 号自爆，直接入夜")),
+            Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
     fn command_pass(&mut self, user: UserId) -> CommandOutcome {
         let Some(seat) = self.seat_of(user) else {
             return CommandOutcome::Refused("你还没入座。".to_string());

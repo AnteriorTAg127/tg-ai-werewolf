@@ -79,6 +79,7 @@ fn death_json(deaths: &[Death]) -> Vec<Value> {
                 DeathCause::Poison => "poison",
                 DeathCause::Exile => "exile",
                 DeathCause::Shot => "shot",
+                DeathCause::Explode => "explode",
             };
             serde_json::json!({"seat": d.seat, "cause": cause})
         })
