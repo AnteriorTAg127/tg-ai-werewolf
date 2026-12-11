@@ -202,7 +202,7 @@ async fn run() -> Result<()> {
                 &config.llm.base_url,
                 &config.llm.model,
                 ai_key.trim(),
-                60,
+                u64::from(config.llm.timeout_sec),
             );
             if !config.net.proxy_url.is_empty() {
                 provider = provider.with_proxy(Some(&config.net.proxy_url));
@@ -235,6 +235,7 @@ async fn run() -> Result<()> {
             Some(persist),
             werewolf_app::room::RoomSetup {
                 enforce_delete: config.speech.enforce_delete,
+                allow_abstain: config.vote.allow_abstain,
                 ai,
                 sheriff: Some(sheriff),
             },

@@ -173,6 +173,24 @@ fn speaking_unmutes_one_and_revokes_after_turn() {
 }
 
 #[test]
+fn allow_abstain_off_refuses_empty_vote() {
+    let mut table = table();
+    table.set_allow_abstain(false);
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    match table.run_command(user_of(2), false, "/vote") {
+        CommandOutcome::Refused(text) => assert!(text.contains("不允许弃票"), "实际：{text}"),
+        other => panic!("{other:?}"),
+    }
+    // 正常投别人仍可行。
+    match table.run_command(user_of(2), false, "/vote 3") {
+        CommandOutcome::Ok(text) => assert!(text.contains("3 号")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn enforce_delete_off_keeps_messages_but_still_warns() {
     let mut table = table();
     table.set_enforce_delete(false);

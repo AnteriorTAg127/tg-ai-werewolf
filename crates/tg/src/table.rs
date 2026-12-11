@@ -66,6 +66,8 @@ pub struct Table<P: BotPort> {
     demo_allowed: bool,
     /// 非发言/超限消息是否撤回（`speech.enforce_delete`）。
     enforce_delete: bool,
+    /// 是否允许弃票（`vote.allow_abstain`）。
+    allow_abstain: bool,
     /// 豁免禁言的用户（管理员玩家；Telegram 不允许禁言群主/管理员）。
     exempt: BTreeSet<UserId>,
 }
@@ -117,6 +119,7 @@ impl<P: BotPort> Table<P> {
             demo_allowed: false,
             exempt: BTreeSet::new(),
             enforce_delete: true,
+            allow_abstain: true,
         }
     }
 
@@ -149,6 +152,7 @@ impl<P: BotPort> Table<P> {
             demo_allowed: false,
             exempt: BTreeSet::new(),
             enforce_delete: true,
+            allow_abstain: true,
         };
         table.flush_after_action(None);
         table
@@ -299,6 +303,11 @@ impl<P: BotPort> Table<P> {
     /// 配置警长竞选（开局前调用；`Room` 从 `[sheriff]` 配置透传）。
     pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
         self.state.set_sheriff(enabled, badge, weight);
+    }
+
+    /// 本局是否允许弃票（`vote.allow_abstain`，默认允许）。
+    pub fn set_allow_abstain(&mut self, allowed: bool) {
+        self.allow_abstain = allowed;
     }
 
     /// 设置超限/非发言消息是否撤回（`speech.enforce_delete`）。
@@ -780,6 +789,9 @@ impl<P: BotPort> Table<P> {
         let Some(seat) = self.seat_of(user) else {
             return CommandOutcome::Refused("你不在本局中。".to_string());
         };
+        if target.is_none() && !self.allow_abstain {
+            return CommandOutcome::Refused("本局不允许弃票，请 /vote 座位。".to_string());
+        }
         match self.act(Some(seat), Action::Vote { seat, target }) {
             Ok(_) => CommandOutcome::Ok(match target {
                 Some(t) => format!("已投 {t} 号。"),

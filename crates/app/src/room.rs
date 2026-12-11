@@ -256,6 +256,11 @@ impl<P: BotPort> Room<P> {
         self.table.set_enforce_delete(enabled);
     }
 
+    /// 设置是否允许弃票。
+    pub fn set_allow_abstain(&mut self, allowed: bool) {
+        self.table.set_allow_abstain(allowed);
+    }
+
     /// 配置警长竞选（`[sheriff]` 配置透传；开局前调用）。
     pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
         self.table.set_sheriff(enabled, badge, weight);
@@ -671,6 +676,8 @@ pub struct RoomSetup {
     pub sheriff: Option<SheriffSetup>,
     /// 非发言/超限消息是否撤回（`speech.enforce_delete`）。
     pub enforce_delete: bool,
+    /// 是否允许弃票（`vote.allow_abstain`）。
+    pub allow_abstain: bool,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -713,6 +720,7 @@ where
                 room.enable_ai(ai);
             }
             room.set_enforce_delete(setup.enforce_delete);
+            room.set_allow_abstain(setup.allow_abstain);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }
