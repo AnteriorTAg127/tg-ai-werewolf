@@ -43,7 +43,7 @@ fn random_action_storm_keeps_state_consistent() {
             let seat: Seat = 1 + Seat::try_from(rng.below(u64::from(seats))).expect("座位");
             let target_seat: Seat = 1 + Seat::try_from(rng.below(u64::from(seats))).expect("座位");
             let target: Option<Seat> = Some(target_seat);
-            let action = match rng.below(14) {
+            let action = match rng.below(15) {
                 0 => Action::Advance,
                 1 => Action::WolfKill { seat, target },
                 2 => Action::SeerCheck {
@@ -71,7 +71,8 @@ fn random_action_storm_keeps_state_consistent() {
                     from: seat,
                     to: None,
                 },
-                12 => Action::Join { seat },
+                12 => Action::SelfExplode { seat },
+                13 => Action::Join { seat },
                 _ => Action::Start { seed },
             };
             // 非法动作必须安全失败；合法动作继续推进。
