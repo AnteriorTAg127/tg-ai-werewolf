@@ -38,6 +38,13 @@ pub enum RoomCmd {
         /// 选中的选项下标（空 = 撤票）。
         choices: Vec<usize>,
     },
+    /// 内联按钮投票（选项超过 10 时）。
+    CallbackVote {
+        /// 点击者。
+        user: UserId,
+        /// 投给的座位。
+        target: Seat,
+    },
     /// 深链入座（私聊 `/start join_<chat>_<seat>`）。
     JoinLink {
         /// 玩家。
@@ -400,6 +407,13 @@ impl<P: BotPort> Room<P> {
             }
             RoomCmd::PollAnswer { user, choices } => {
                 Some(if self.table.record_poll_answer(user, &choices) {
+                    RoomReply::VoteAccepted
+                } else {
+                    RoomReply::VoteRejected
+                })
+            }
+            RoomCmd::CallbackVote { user, target } => {
+                Some(if self.table.record_button_vote(user, target) {
                     RoomReply::VoteAccepted
                 } else {
                     RoomReply::VoteRejected

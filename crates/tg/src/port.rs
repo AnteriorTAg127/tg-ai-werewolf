@@ -29,8 +29,22 @@ pub trait BotPort {
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId);
     /// 在群里发起非匿名单选举投票，返回 Poll id。
     fn create_poll(&mut self, chat: ChatId, question: &str, options: &[String]) -> PollId;
-    /// 关闭投票。
+    /// 关闭投票。`poll_id == 0`（内联按钮票）时调用方应跳过。
     fn stop_poll(&mut self, chat: ChatId, poll_id: PollId);
+    /// 选项超过 10 时用内联按钮代替原生 Poll；返回消息 id（失败 `None`）。
+    ///
+    /// 按钮入参为 `(label, callback_data)`。默认实现退化为普通文本（无按钮），
+    /// 供不关心投票介质的测试桩使用。
+    fn send_buttons(
+        &mut self,
+        chat: ChatId,
+        text: &str,
+        _buttons: &[(String, String)],
+    ) -> Option<MessageId> {
+        self.send_text(chat, text)
+    }
+    /// 回应内联按钮回调（清除“转圈”），`text` 为空则仅确认。
+    fn answer_callback(&mut self, _callback_id: &str, _text: &str) {}
     /// 发一条可后续编辑的「状态板」消息；返回消息 id（失败返回 `None`）。
     ///
     /// 默认实现退化为 [`BotPort::send_text`]（不可编辑）。

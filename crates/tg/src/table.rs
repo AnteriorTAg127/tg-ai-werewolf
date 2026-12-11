@@ -18,6 +18,12 @@ use crate::commands::{self, AdminPlayerPolicy, Command, CommandOutcome};
 use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
 use crate::vote_poll::{PollPlan, PollVotes};
 
+/// Telegram 原生 Poll 的选项上限（超过则改用内联按钮计票）。
+pub const POLL_OPTION_LIMIT: usize = 10;
+
+/// 内联按钮投票的 callback_data 前缀：`wv:<chat_id>:<seat>`。
+pub const CALLBACK_PREFIX: &str = "wv:";
+
 /// 正在进行的 Poll 会话（一个投票同一时刻只允许一份）。
 #[derive(Debug)]
 struct PollSession {
@@ -835,15 +841,77 @@ impl<P: BotPort> Table<P> {
         if plan.is_empty() {
             return None;
         }
-        let id = self
-            .port
-            .create_poll(self.chat, plan.question(), &plan.labels());
+        // 原生 Poll 最多 10 个选项；11+ 改用内联按钮，计票走同一条 vote 路径。
+        let id = if plan.len() <= POLL_OPTION_LIMIT {
+            self.port
+                .create_poll(self.chat, plan.question(), &plan.labels())
+        } else {
+            let buttons: Vec<(String, String)> = plan
+                .seats()
+                .iter()
+                .map(|seat| {
+                    (
+                        format!("{seat} 号"),
+                        format!("{CALLBACK_PREFIX}{}:{seat}", self.chat),
+                    )
+                })
+                .collect();
+            let text = format!(
+                "{}（候选 {} 人，超过原生 Poll 上限，改用按钮；可重复点击改票）",
+                plan.question(),
+                plan.len()
+            );
+            self.port.send_buttons(self.chat, &text, &buttons);
+            0
+        };
         self.poll = Some(PollSession {
             id,
             plan: plan.clone(),
             votes: PollVotes::new(),
         });
         Some((id, plan))
+    }
+
+    /// 处理一次内联按钮点击：`target` 必须是当前选项表里的座位。
+    ///
+    /// 非法点击会私聊提示原因（不静默），合法点击覆盖该座位上一票。
+    pub fn record_button_vote(&mut self, user: UserId, target: Seat) -> bool {
+        let Some(seat) = self
+            .users
+            .iter()
+            .find(|(_, u)| **u == user)
+            .map(|(s, _)| *s)
+        else {
+            self.port.send_private(user, "你还没入座，不能投票。");
+            return false;
+        };
+        let Some(session) = self.poll.as_mut() else {
+            self.port.send_private(user, "现在没有进行中的投票。");
+            return false;
+        };
+        if !session.plan.seats().contains(&target) {
+            self.port
+                .send_private(user, &format!("{target} 号不在本次投票候选里。"));
+            return false;
+        }
+        let Some(index) = session.plan.seats().iter().position(|s| *s == target) else {
+            return false;
+        };
+        if session
+            .votes
+            .record(seat, &[index], &session.plan)
+            .is_some()
+        {
+            self.port.send_private(
+                user,
+                &format!("已记录你的票：{target} 号（可再次点击改票）。"),
+            );
+            true
+        } else {
+            self.port
+                .send_private(user, "这张票无效（可能你已出局或该座位不可投）。");
+            false
+        }
     }
 
     /// 处理一条 `PollAnswer`；返回是否被接受（非法选项/无进行中的投票 → `false`）。
@@ -884,7 +952,9 @@ impl<P: BotPort> Table<P> {
                 actual: self.state.phase(),
             });
         };
-        self.port.stop_poll(self.chat, session.id);
+        if session.id != 0 {
+            self.port.stop_poll(self.chat, session.id);
+        }
         let votes = session.votes.to_votes();
         for vote in votes {
             self.act(

@@ -22,9 +22,11 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use teloxide_core::Bot;
-use teloxide_core::payloads::GetUpdatesSetters;
+use teloxide_core::payloads::{AnswerCallbackQuerySetters, GetUpdatesSetters};
 use teloxide_core::prelude::Requester;
-use teloxide_core::types::{ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId};
+use teloxide_core::types::{
+    CallbackQuery, ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId,
+};
 use tracing::{info, warn};
 
 use werewolf_app::{
@@ -268,6 +270,41 @@ struct Ctx {
     game_id_of: String,
 }
 
+/// 处理内联按钮投票：`callback_data = wv:<chat>:<seat>`。
+async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
+    let answer = ctx.bot.answer_callback_query(query.id.clone());
+    let data = query.data.as_deref().unwrap_or_default();
+    let parsed = data
+        .strip_prefix(werewolf_tg::table::CALLBACK_PREFIX)
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(chat, seat)| {
+            let chat = chat.parse::<i64>().ok()?;
+            let seat = seat.parse::<werewolf_core::Seat>().ok()?;
+            (seat != 0).then_some((chat, seat))
+        });
+    let Some((chat, seat)) = parsed else {
+        let _ = answer.text("无效的投票按钮。").await;
+        return;
+    };
+    if !ctx.allowed.contains(&chat) {
+        let _ = answer.text("这个群未在允许列表里。").await;
+        return;
+    }
+    let user = i64::try_from(query.from.id.0).unwrap_or_default();
+    let sent = ctx
+        .rooms
+        .lock()
+        .expect("rooms")
+        .get(&chat)
+        .is_some_and(|room| room.send(RoomCmd::CallbackVote { user, target: seat }));
+    let text = if sent {
+        format!("已收到对 {seat} 号的票（可再次点击改票）")
+    } else {
+        "本群没有进行中的对局。".to_string()
+    };
+    let _ = answer.text(text).await;
+}
+
 async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
     let mut offset: i32 = 0;
     loop {
@@ -300,6 +337,10 @@ async fn poll_loop(bot: Bot, ctx: Ctx) -> Result<()> {
 async fn handle_update(ctx: &Ctx, update: Update) -> Result<()> {
     match update.kind {
         UpdateKind::Message(msg) => handle_message(ctx, msg).await,
+        UpdateKind::CallbackQuery(query) => {
+            handle_callback(ctx, query).await;
+            Ok(())
+        }
         UpdateKind::PollAnswer(answer) => {
             let Some(voter) = answer.voter.user() else {
                 return Ok(());

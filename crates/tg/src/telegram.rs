@@ -13,11 +13,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use teloxide_core::Bot;
-use teloxide_core::payloads::SendPollSetters;
+use teloxide_core::payloads::{AnswerCallbackQuerySetters, SendMessageSetters, SendPollSetters};
 use teloxide_core::prelude::Requester;
 use teloxide_core::types::{
-    ChatId as TgChatId, ChatPermissions, InputPollOption, MessageId as TgMessageId, PollType,
-    UserId as TgUserId,
+    CallbackQueryId, ChatId as TgChatId, ChatPermissions, InlineKeyboardButton, InputPollOption,
+    MessageId as TgMessageId, PollType, ReplyMarkup, UserId as TgUserId,
 };
 
 use tokio::runtime::Handle;
@@ -133,6 +133,44 @@ impl BotPort for TeloxidePort {
                 tracing::warn!(%err, chat, "发起投票失败");
                 0
             }
+        }
+    }
+
+    fn send_buttons(
+        &mut self,
+        chat: ChatId,
+        text: &str,
+        buttons: &[(String, String)],
+    ) -> Option<MessageId> {
+        let bot = self.bot.clone();
+        let text = text.to_string();
+        // 每行一个按钮：12 人局最多 12 行，手机端也无需横向滚动。
+        let rows: Vec<Vec<InlineKeyboardButton>> = buttons
+            .iter()
+            .map(|(label, data)| vec![InlineKeyboardButton::callback(label.clone(), data.clone())])
+            .collect();
+        match self.rt.block_on(async move {
+            bot.send_message(TgChatId(chat), text)
+                .reply_markup(ReplyMarkup::inline_kb(rows))
+                .await
+        }) {
+            Ok(message) => Some(i64::from(message.id.0)),
+            Err(err) => {
+                tracing::warn!(%err, chat, "发送按钮投票失败");
+                None
+            }
+        }
+    }
+
+    fn answer_callback(&mut self, callback_id: &str, text: &str) {
+        let bot = self.bot.clone();
+        let id = CallbackQueryId(callback_id.to_string());
+        let text = text.to_string();
+        if let Err(err) = self
+            .rt
+            .block_on(async move { bot.answer_callback_query(id).text(text).await })
+        {
+            tracing::debug!(%err, "回应按钮回调失败");
         }
     }
 
