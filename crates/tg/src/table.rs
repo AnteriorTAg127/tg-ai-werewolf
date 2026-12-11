@@ -411,8 +411,15 @@ impl<P: BotPort> Table<P> {
     }
 
     fn command_start(&mut self, _user: UserId, is_admin: bool) -> CommandOutcome {
-        if !is_admin {
-            return CommandOutcome::Refused("只有管理员能开局。".to_string());
+        // 管理员随时可开局；**满员后任何玩家**都能开（避免管理员不在线就卡死）。
+        let full = self.users.len() == usize::from(self.state.board().seats());
+        if !is_admin && !full {
+            return CommandOutcome::Refused(format!(
+                "只有管理员能开局；或等满 {} 人后任意玩家开（当前 {}/{})。",
+                self.state.board().seats(),
+                self.users.len(),
+                self.state.board().seats()
+            ));
         }
         if self.state.phase() != Phase::Lobby {
             return CommandOutcome::Refused("本局已经在进行中。".to_string());

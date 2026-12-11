@@ -376,27 +376,24 @@ fn commands_respect_permissions_and_reply_in_private() {
         ),
         "人数不足不能开局"
     );
-    for (user, seat) in [
-        (2, 2),
-        (3, 3),
-        (4, 4),
-        (5, 1),
-        (6, 6),
-        (7, 7),
-        (8, 8),
-        (9, 9),
-    ] {
+    for (user, seat) in [(2, 2), (3, 3), (4, 4), (5, 1), (6, 6), (7, 7), (8, 8)] {
         assert!(matches!(
             table.run_command(user, false, &format!("/join {seat}")),
             CommandOutcome::Ok(_)
         ));
     }
+    // 8/9：差一人时非管理员不能开。
     assert!(matches!(
         table.run_command(2, false, "/start"),
         CommandOutcome::Refused(_)
     ));
     assert!(matches!(
-        table.run_command(1, true, "/start"),
+        table.run_command(9, false, "/join 9"),
+        CommandOutcome::Ok(_)
+    ));
+    // 9/9 满员：非管理员也能开（管理員不在线不阻塞）。
+    assert!(matches!(
+        table.run_command(2, false, "/start"),
         CommandOutcome::Ok(_)
     ));
     assert!(matches!(
@@ -568,4 +565,31 @@ fn unlock_all_releases_everyone_and_is_admin_only() {
         .filter(|c| matches!(c, Call::Restrict(_, _)))
         .count();
     assert_eq!(extra_restrict, 0, "无人在禁言时不应重复调用");
+}
+
+#[test]
+fn non_admin_can_start_only_when_lobby_full() {
+    let mut table = Table::new(
+        by_id("six").expect("six 板子"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=5 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    let refused = table.run_command(user_of(1), false, "/start");
+    assert!(
+        matches!(refused, CommandOutcome::Refused(_)),
+        "5/6 人时非管理员不能开：{refused:?}"
+    );
+    assert_eq!(table.state().phase(), Phase::Lobby);
+
+    table.seat(6, user_of(6)).expect("第 6 人");
+    let ok = table.run_command(user_of(1), false, "/start");
+    assert!(
+        matches!(ok, CommandOutcome::Ok(_)),
+        "满员后非管理员可开：{ok:?}"
+    );
+    assert_ne!(table.state().phase(), Phase::Lobby, "确实开局了");
 }

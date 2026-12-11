@@ -51,14 +51,14 @@ pub fn parse(text: &str) -> Option<Command> {
     match name.as_str() {
         "werewolf" => parse(&format!("/{args}")),
         "demo" | "演示" | "演示局" => Some(Command::Demo),
-        "join" | "j" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
+        "join" | "加入" | "上车" => Some(Command::Join(if args.is_empty() {
             None
         } else {
             Some(seat(args)?)
         })),
         "leave" | "退出" | "下车" => Some(Command::Leave),
         "start" | "开始" | "开局" => Some(Command::Start),
-        "vote" | "v" | "投" | "投票" => {
+        "vote" | "投" | "投票" => {
             if args.is_empty() {
                 Some(Command::Vote(None))
             } else {
@@ -85,7 +85,6 @@ pub fn looks_like_command(text: &str) -> bool {
     matches!(
         name.as_str(),
         "join"
-            | "j"
             | "加入"
             | "上车"
             | "leave"
@@ -95,7 +94,6 @@ pub fn looks_like_command(text: &str) -> bool {
             | "开始"
             | "开局"
             | "vote"
-            | "v"
             | "投"
             | "投票"
             | "kick"
@@ -123,8 +121,11 @@ pub fn looks_like_command(text: &str) -> bool {
 /// 帮助文本（私聊发送）。
 #[must_use]
 pub fn help_text() -> &'static str {
-    "可用命令：\n/join [座位] 入座\n/leave 离座\n/start 开局（仅管理员）\n\
-     /vote [座位] 投票，不带座位号=弃票\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n/help 本条帮助"
+    "可用命令：\n/join [座位] 入座（别名 /加入 /上车）\n/leave 离座\n\
+     /start 开局（管理员随时可开；满员后任意玩家可开）\n\
+     /vote [座位] 投票，不带座位号=弃票（别名 /投票 /投）\n\
+     /kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
+     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/help 本条帮助"
 }
 
 #[cfg(test)]
@@ -140,6 +141,9 @@ mod tests {
             Some(Command::Join(Some(12)))
         );
         assert_eq!(parse("  /加入 5  "), Some(Command::Join(Some(5))));
+        // 单字母别名已移除，避免误触：/j 与 /v 不再生效。
+        assert_eq!(parse("/j"), None);
+        assert_eq!(parse("/v 3"), None);
         assert_eq!(parse("/vote"), Some(Command::Vote(None)));
         assert_eq!(parse("/vote 7"), Some(Command::Vote(Some(7))));
         assert_eq!(parse("/kick 4"), Some(Command::Kick(4)));
