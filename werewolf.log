@@ -20,3 +20,14 @@
 2026-12-11T16:49:20.205214Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
 2026-12-11T16:49:20.205304Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830
 2026-12-11T16:49:20.205466Z  INFO werewolf_app::room: 已从快照恢复对局 phase="报名中" day=0
+2026-12-11T16:53:46.504697Z  WARN werewolf_app: 已开启启动自检：请确认 BotFather 的 privacy mode 已关闭，否则 Bot 收不到群里的普通发言（只收命令）。
+2026-12-11T16:53:46.539177Z  INFO werewolf_app: 使用自定义 Bot API 基址 api_base=https://tg.bot.helper.telegram.baifeng.skin
+2026-12-11T16:53:49.318291Z  INFO werewolf_app: Bot 已上线 username=ai_werewolf_bot
+2026-12-11T16:53:49.320046Z  INFO werewolf_app: 快照库就绪 path=data/werewolf.db
+2026-12-11T16:53:49.320086Z  INFO werewolf_app: 监看面板就绪（只读，Bearer 鉴权） url=http://0.0.0.0:8787/?token=smoke-D8SWlanRKRMWemYz
+2026-12-11T16:53:49.320097Z  WARN werewolf_app: AI 已开启但没有读到 API key：AI 补位/对局暂时停用（只影响 AI 玩家） env=LLM_API_KEY
+2026-12-11T16:53:49.320103Z  INFO werewolf_app: AI 装配 ai=false fill=true
+2026-12-11T16:53:49.320170Z  INFO werewolf_app: 发现未完成的局，从快照恢复 chat=-1005631116830
+2026-12-11T16:53:49.320275Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830
+2026-12-11T16:53:49.320282Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
+2026-12-11T16:53:49.320548Z  INFO werewolf_app::room: 已从快照恢复对局 phase="报名中" day=0
