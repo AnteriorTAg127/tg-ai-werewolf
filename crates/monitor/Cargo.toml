@@ -1,0 +1,11 @@
+[package]
+name = "werewolf-monitor"
+description = "后台监看：axum 面板、Bearer 鉴权、SSE 实时流"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

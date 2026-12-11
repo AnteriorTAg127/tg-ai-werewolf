@@ -1,0 +1,11 @@
+[package]
+name = "werewolf-app"
+description = "装配层：配置、启动、调度、优雅关闭"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

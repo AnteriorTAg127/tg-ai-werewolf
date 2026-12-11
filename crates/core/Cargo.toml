@@ -1,0 +1,13 @@
+[package]
+name = "werewolf-core"
+description = "纯狼人杀引擎：板子、角色、夜间结算、计票、胜负（无 I/O、无 async）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

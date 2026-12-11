@@ -1,0 +1,11 @@
+[package]
+name = "werewolf-ai"
+description = "AI 层：Provider trait、Prompt 组装、Tool 循环、mock provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

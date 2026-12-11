@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/ai",
+    "crates/store",
+    "crates/monitor",
+    "crates/tg",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/AnteriorTAg127/tg-ai-werewolf"
+authors = ["AnteriorTAg127"]
+
+[workspace.dependencies]
+# 运行时（版本已实测解析，见 docs/PLAN.md §20）
+teloxide = { version = "0.17", default-features = false, features = ["macros", "throttle", "rustls", "webhooks-axum"] }
+teloxide-core = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-stream = "0.1"
+axum = "0.8"
+tower-http = { version = "0.6", features = ["trace", "limit"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "macros", "migrate", "chrono", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+async-trait = "0.1"
+
+# dev
+wiremock = "0.6"
+insta = { version = "1", features = ["json"] }
+proptest = "1"
+
+# workspace 内部
+werewolf-core = { path = "crates/core" }
+werewolf-ai = { path = "crates/ai" }
+werewolf-store = { path = "crates/store" }
+werewolf-monitor = { path = "crates/monitor" }
+werewolf-tg = { path = "crates/tg" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace.lints.cargo]
+# 依赖表按 docs/PLAN.md §11 预先声明，里程碑按序启用；未用到之前不报告警
+unused_workspace_dependency = "allow"
