@@ -27,7 +27,8 @@ use teloxide_core::prelude::Requester;
 use teloxide_core::types::{ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId};
 use tracing::{info, warn};
 
-use werewolf_app::{Config, RoomCmd, RoomHandle, Timings, spawn_room};
+use werewolf_app::{Config, RoomCmd, RoomHandle, Timings, room::Persist, spawn_room};
+use werewolf_store::Store;
 use werewolf_tg::telegram::PollRegistry;
 use werewolf_tg::{TeloxidePort, join_link, parse_start};
 
@@ -72,15 +73,31 @@ async fn run() -> Result<()> {
     let timings = Timings::from_config(&config);
     let polls: PollRegistry = Arc::new(Mutex::new(HashMap::new()));
     let rooms: Rooms = Arc::new(Mutex::new(HashMap::new()));
+    let db_path = if config.storage.path.is_empty() {
+        "werewolf.db".to_string()
+    } else {
+        config.storage.path.clone()
+    };
+    let store = Arc::new(Store::open(std::path::Path::new(&db_path)).context("打开 SQLite 失败")?);
+    info!(path = %db_path, "快照库就绪");
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
+        let restore = werewolf_app::room::restore_from_store(&store, *chat);
+        if restore.is_some() {
+            info!(chat, "发现未完成的局，从快照恢复");
+        }
+        let persist = Persist {
+            store: Arc::clone(&store),
+            restore,
+        };
         let (handle, join) = spawn_room(
             board.clone(),
             *chat,
             config.perm.admin_player_policy,
             timings,
             port,
+            Some(persist),
         );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
         rooms.lock().expect("rooms").insert(*chat, handle);

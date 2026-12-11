@@ -1,12 +1,18 @@
 [package]
 name = "werewolf-store"
-description = "持久层：sqlx(sqlite) 迁移、game/event/seat 表、事件日志"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "SQLite 持久化：局面快照与事件日志（MIT OR Apache-2.0）"
+license = "MIT"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+werewolf-core = { path = "../core" }
 
 [lints]
 workspace = true

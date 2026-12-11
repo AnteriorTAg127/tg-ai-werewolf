@@ -96,6 +96,54 @@ impl<P: BotPort> Table<P> {
         }
     }
 
+    /// 从动作历史恢复一局（崩溃恢复，`docs/PLAN.md` M3 / D6）。
+    ///
+    /// 恢复后**不重放事件**（不刷屏），只按当前阶段重新对齐发言权：该禁言的禁、
+    /// 该解禁的解。`poll` 不恢复——正在进行的投票由计时器重新开。
+    #[must_use]
+    pub fn restore(
+        board: Board,
+        max_days: u32,
+        chat: ChatId,
+        users: BTreeMap<Seat, UserId>,
+        actions: &[werewolf_core::Action],
+        port: P,
+    ) -> Self {
+        let state = GameState::replay(board, max_days, actions);
+        let voice = VoiceEngine::new(users.keys().copied().collect());
+        let mut table = Table {
+            chat,
+            state,
+            voice,
+            users,
+            port,
+            warnings: BTreeMap::new(),
+            poll: None,
+            admin_policy: AdminPlayerPolicy::default(),
+            board: None,
+        };
+        table.flush_after_action(None);
+        table
+    }
+
+    /// 座位 → 用户映射（快照用）。
+    #[must_use]
+    pub fn users(&self) -> &BTreeMap<Seat, UserId> {
+        &self.users
+    }
+
+    /// 本桌所属群。
+    #[must_use]
+    pub fn chat_id(&self) -> ChatId {
+        self.chat
+    }
+
+    /// 当前管理员策略。
+    #[must_use]
+    pub fn admin_policy(&self) -> AdminPlayerPolicy {
+        self.admin_policy
+    }
+
     /// 局面（只读）。
     #[must_use]
     pub fn state(&self) -> &GameState {

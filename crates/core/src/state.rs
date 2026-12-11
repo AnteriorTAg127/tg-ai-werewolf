@@ -61,7 +61,8 @@ impl GameResult {
 }
 
 /// 玩家/系统动作。所有状态迁移只能通过它发生。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     /// 大厅入座（座位号 1..=12，不可重复）。
     Join {
@@ -293,6 +294,12 @@ impl GameState {
             let _ = state.apply(action.clone());
         }
         state
+    }
+
+    /// 天数上限（用于快照恢复）。
+    #[must_use]
+    pub fn max_days(&self) -> u32 {
+        self.max_days
     }
 
     /// 板子定义。

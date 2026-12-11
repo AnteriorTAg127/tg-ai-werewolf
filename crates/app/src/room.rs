@@ -4,11 +4,14 @@
 //! 把 [`RoomCmd`] 投递进来、把 [`Table`] 的输出发出去（`Table` 内部通过 [`BotPort`] 同步发）。
 //! 这样「同步主持层」与「async IO」彻底分离，见 `crates/tg/src/telegram.rs` 的模块注释。
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use werewolf_core::{Board, Phase, Seat};
+use werewolf_core::{Action, Board, Phase, Seat};
+use werewolf_store::{Snapshot, Store};
 use werewolf_tg::{
     AdminPlayerPolicy, BotPort, ChatId, CommandOutcome, PollId, PollPlan, Table, UserId,
 };
@@ -110,9 +113,32 @@ impl Default for Timings {
     }
 }
 
+/// 恢复一局所需的数据（从 `werewolf_store` 读出来、解码完成后）。
+#[derive(Clone, Debug)]
+pub struct RestoreData {
+    /// 板子。
+    pub board: Board,
+    /// 天数上限。
+    pub max_days: u32,
+    /// 座位 → 用户。
+    pub users: BTreeMap<Seat, UserId>,
+    /// 动作历史。
+    pub actions: Vec<Action>,
+}
+
+/// 持久化配置：一个共享的 store + 可选的恢复数据。
+#[derive(Clone)]
+pub struct Persist {
+    /// 数据库句柄。
+    pub store: Arc<Store>,
+    /// 启动时恢复一局（`None` = 新开一局）。
+    pub restore: Option<RestoreData>,
+}
+
 /// 一场对局。
 pub struct Room<P: BotPort> {
     table: Table<P>,
+    persist: Option<Persist>,
     timings: Timings,
     /// 当前阶段的起点（阶段签名变化时重置）。
     started: Instant,
@@ -143,6 +169,7 @@ impl<P: BotPort> Room<P> {
         let stamp = (table.state().phase(), table.state().day());
         Room {
             table,
+            persist: None,
             timings,
             started: Instant::now(),
             stamp,
@@ -157,7 +184,38 @@ impl<P: BotPort> Room<P> {
         self.sync_stamp();
         let changed = self.stamp != before;
         self.maybe_refresh_board(changed);
+        self.persist();
         reply
+    }
+
+    /// 把当前局面写成快照（没有 store 时跳过）。
+    /// 当前局面的快照行（持久化 / 测试用）。
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.table.state();
+        Snapshot {
+            game_id: self.table.chat_id().to_string(),
+            chat: self.table.chat_id(),
+            board_id: state.board().id.to_string(),
+            phase: serde_json::to_value(state.phase())
+                .ok()
+                .and_then(|value| value.as_str().map(ToString::to_string))
+                .unwrap_or_else(|| "unknown".to_string()),
+            max_days: state.max_days(),
+            day: state.day(),
+            actions: serde_json::to_string(state.history()).unwrap_or_else(|_| "[]".to_string()),
+            users: serde_json::to_string(self.table.users()).unwrap_or_else(|_| "{}".to_string()),
+        }
+    }
+
+    fn persist(&self) {
+        let Some(persist) = &self.persist else {
+            return;
+        };
+        let snapshot = self.snapshot();
+        if let Err(err) = persist.store.save(&snapshot) {
+            tracing::warn!(%err, game = snapshot.game_id, "保存快照失败");
+        }
     }
 
     /// 按最小间隔刷新状态板；`force` 用于阶段变化。
@@ -169,6 +227,40 @@ impl<P: BotPort> Room<P> {
         let window = self.phase_window();
         self.table.refresh_board(window);
         self.board_at = Instant::now();
+    }
+
+    /// 用动作历史新建一个已恢复的房间（替换牌桌，不做原地交换）。
+    #[must_use]
+    pub fn restored(
+        timings: Timings,
+        admin_policy: AdminPlayerPolicy,
+        chat: ChatId,
+        port: P,
+        data: RestoreData,
+    ) -> Self {
+        let mut table = Table::restore(
+            data.board,
+            data.max_days,
+            chat,
+            data.users,
+            &data.actions,
+            port,
+        );
+        table.set_admin_policy(admin_policy);
+        let stamp = (table.state().phase(), table.state().day());
+        tracing::info!(
+            phase = table.state().phase().zh(),
+            day = table.state().day(),
+            "已从快照恢复对局"
+        );
+        Room {
+            table,
+            persist: None,
+            timings,
+            started: Instant::now(),
+            stamp,
+            board_at: Instant::now() - Duration::from_millis(timings.board_ms),
+        }
     }
 
     /// 立即刷新一次状态板（房间启动时用）。
@@ -261,6 +353,7 @@ impl<P: BotPort> Room<P> {
                 self.auto_open_poll();
                 self.sync_stamp();
                 self.maybe_refresh_board(true);
+                self.persist();
                 Some(RoomReply::TimedOut(phase.zh().to_string()))
             }
             Err(err) => {
@@ -337,6 +430,7 @@ pub fn spawn_room<P>(
     admin_policy: AdminPlayerPolicy,
     timings: Timings,
     port: P,
+    persist: Option<Persist>,
 ) -> (RoomHandle, JoinHandle<()>)
 where
     P: BotPort + Send + 'static,
@@ -345,7 +439,12 @@ where
     let handle = std::thread::Builder::new()
         .name(format!("room-{chat}"))
         .spawn(move || {
-            let mut room = Room::with_timings(board, chat, admin_policy, port, timings);
+            let restore = persist.as_ref().and_then(|p| p.restore.clone());
+            let mut room = match restore {
+                Some(data) => Room::restored(timings, admin_policy, chat, port, data),
+                None => Room::with_timings(board, chat, admin_policy, port, timings),
+            };
+            room.persist = persist;
             room.show_board();
             run_loop(&mut room, &rx);
         })
@@ -376,6 +475,24 @@ fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
             }
         }
     }
+}
+
+/// 从快照库恢复某个群的未完成局；没有或已结束则 `None`。
+#[must_use]
+pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option<RestoreData> {
+    let snapshot = store.load(&chat.to_string()).ok()?;
+    if snapshot.phase == "finished" {
+        return None;
+    }
+    let board = werewolf_core::by_id(&snapshot.board_id)?;
+    let actions = serde_json::from_str(&snapshot.actions).ok()?;
+    let users = serde_json::from_str(&snapshot.users).ok()?;
+    Some(RestoreData {
+        board,
+        max_days: snapshot.max_days,
+        users,
+        actions,
+    })
 }
 
 #[cfg(test)]
