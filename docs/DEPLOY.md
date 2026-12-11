@@ -160,7 +160,7 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 
 | 项 | 位置 | 备份 |
 |---|---|---|
-| SQLite | `storage.path`（默认 `data/werewolf.db`） | `sqlite3 werewolf.db ".backup /backup/w.db"`（WAL 下必须用 `.backup`，不要直接 cp） |
+| SQLite | `storage.path`（默认 `data/werewolf.db`） | `./scripts/backup.sh config.toml backups/`（自动选 `sqlite3 .backup` 或 python `VACUUM INTO`；WAL 下不要直接 cp） |
 | 迁移 | 启动时自动跑 `migrations/*.sql` | 迁移前自动留 `.bak` |
 | 保留 | `storage.retain_days=30` 自动清理 prompt 日志 | 对局事件长期保留（体积小） |
 
