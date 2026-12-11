@@ -251,6 +251,11 @@ impl<P: BotPort> Room<P> {
         }
     }
 
+    /// 设置超限/非发言消息是否撤回。
+    pub fn set_enforce_delete(&mut self, enabled: bool) {
+        self.table.set_enforce_delete(enabled);
+    }
+
     /// 配置警长竞选（`[sheriff]` 配置透传；开局前调用）。
     pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
         self.table.set_sheriff(enabled, badge, weight);
@@ -664,6 +669,8 @@ pub struct RoomSetup {
     pub ai: Option<AiSetup>,
     /// 警长配置。
     pub sheriff: Option<SheriffSetup>,
+    /// 非发言/超限消息是否撤回（`speech.enforce_delete`）。
+    pub enforce_delete: bool,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -705,6 +712,7 @@ where
             if let Some(ai) = setup.ai {
                 room.enable_ai(ai);
             }
+            room.set_enforce_delete(setup.enforce_delete);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }

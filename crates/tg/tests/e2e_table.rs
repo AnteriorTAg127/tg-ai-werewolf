@@ -173,6 +173,53 @@ fn speaking_unmutes_one_and_revokes_after_turn() {
 }
 
 #[test]
+fn enforce_delete_off_keeps_messages_but_still_warns() {
+    let mut table = table();
+    table.set_enforce_delete(false);
+    table.act(None, Action::Advance).expect("结算");
+    while table.state().phase() != Phase::Speaking {
+        table.act(None, Action::Advance).expect("推进");
+    }
+    let first = table.speaker().expect("发言者");
+    let other = (1..=9).find(|s| *s != first).expect("其他人");
+
+    // 非发言者：不撤回，但照样私聊提醒（不说“已撤回”）。
+    let calls_before = table.port().calls.len();
+    assert_eq!(
+        table.on_group_message(user_of(other), 4242),
+        HandleMessage::Muted { warnings: 1 }
+    );
+    let new_calls = &table.port().calls[calls_before..];
+    assert!(
+        !new_calls.iter().any(|c| matches!(c, Call::Delete(_, 4242))),
+        "enforce_delete=false 时不该删消息"
+    );
+    assert!(new_calls.iter().any(|c| matches!(
+        c,
+        Call::Private(u, t) if *u == user_of(other) && t.contains("还没轮到") && !t.contains("撤回")
+    )));
+
+    // 发言配额：第 4 条不删，只私聊提示。
+    for _ in 0..3 {
+        let _ = table.on_group_message(user_of(first), 1);
+    }
+    let calls_before = table.port().calls.len();
+    assert_eq!(
+        table.on_group_message(user_of(first), 9),
+        HandleMessage::QuotaExhausted
+    );
+    let new_calls = &table.port().calls[calls_before..];
+    assert!(
+        !new_calls.iter().any(|c| matches!(c, Call::Delete(_, 9))),
+        "配额超限也不该删消息"
+    );
+    assert!(new_calls.iter().any(|c| matches!(
+        c,
+        Call::Private(u, t) if *u == user_of(first) && t.contains("用完") && !t.contains("撤回")
+    )));
+}
+
+#[test]
 fn unseated_members_are_never_touched() {
     let mut table = table();
     let stranger: UserId = 99_999;

@@ -59,6 +59,7 @@ fn eight_groups_run_concurrently() {
                 restore: None,
             }),
             werewolf_app::room::RoomSetup {
+                enforce_delete: true,
                 ai: None,
                 sheriff: None,
             },

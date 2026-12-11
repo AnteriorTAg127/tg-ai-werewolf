@@ -234,6 +234,7 @@ async fn run() -> Result<()> {
             port,
             Some(persist),
             werewolf_app::room::RoomSetup {
+                enforce_delete: config.speech.enforce_delete,
                 ai,
                 sheriff: Some(sheriff),
             },

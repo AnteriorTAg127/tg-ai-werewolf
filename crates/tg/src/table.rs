@@ -64,6 +64,8 @@ pub struct Table<P: BotPort> {
     board: Option<MessageId>,
     /// 是否允许 `/werewolf demo`（`ai.demo_mode`）。
     demo_allowed: bool,
+    /// 非发言/超限消息是否撤回（`speech.enforce_delete`）。
+    enforce_delete: bool,
     /// 豁免禁言的用户（管理员玩家；Telegram 不允许禁言群主/管理员）。
     exempt: BTreeSet<UserId>,
 }
@@ -114,6 +116,7 @@ impl<P: BotPort> Table<P> {
             board: None,
             demo_allowed: false,
             exempt: BTreeSet::new(),
+            enforce_delete: true,
         }
     }
 
@@ -145,6 +148,7 @@ impl<P: BotPort> Table<P> {
             board: None,
             demo_allowed: false,
             exempt: BTreeSet::new(),
+            enforce_delete: true,
         };
         table.flush_after_action(None);
         table
@@ -295,6 +299,11 @@ impl<P: BotPort> Table<P> {
     /// 配置警长竞选（开局前调用；`Room` 从 `[sheriff]` 配置透传）。
     pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
         self.state.set_sheriff(enabled, badge, weight);
+    }
+
+    /// 设置超限/非发言消息是否撤回（`speech.enforce_delete`）。
+    pub fn set_enforce_delete(&mut self, enabled: bool) {
+        self.enforce_delete = enabled;
     }
 
     /// 设置管理员入座策略（`admin_player_policy`）。
@@ -1019,16 +1028,32 @@ impl<P: BotPort> Table<P> {
                 *count += 1;
                 let warnings = *count;
                 let (chat, user) = (self.chat, user);
-                self.port.delete_message(chat, message);
-                self.port
-                    .send_private(user, "现在还没轮到你发言，消息已撤回；轮到你会通知你。");
+                if self.enforce_delete {
+                    self.port.delete_message(chat, message);
+                }
+                self.port.send_private(
+                    user,
+                    if self.enforce_delete {
+                        "现在还没轮到你发言，消息已撤回；轮到你会通知你。"
+                    } else {
+                        "现在还没轮到你发言；轮到你会通知你。"
+                    },
+                );
                 HandleMessage::Muted { warnings }
             }
             MessageVerdict::OutOfQuota => {
                 let (chat, user) = (self.chat, user);
-                self.port.delete_message(chat, message);
-                self.port
-                    .send_private(user, "本轮发言条数已用完，消息已撤回。");
+                if self.enforce_delete {
+                    self.port.delete_message(chat, message);
+                }
+                self.port.send_private(
+                    user,
+                    if self.enforce_delete {
+                        "本轮发言条数已用完，消息已撤回。"
+                    } else {
+                        "本轮发言条数已用完。"
+                    },
+                );
                 HandleMessage::QuotaExhausted
             }
         }
