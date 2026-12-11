@@ -157,6 +157,28 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 
 ---
 
+## 6.9 日志与轮转
+
+- 日志默认打到 stdout（systemd 下由 journald 收集，无需轮转）。
+- 自管日志文件（如 `nohup ./tg-ai-werewolf >> werewolf.log`）请配 logrotate：
+
+```conf
+# /etc/logrotate.d/tg-ai-werewolf
+/home/werewolf/werewolf.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+```
+
+- 级别用环境变量 `WEREWOLF_LOG` 控制（`info,wolf=debug` 这种 `tracing` 语法）；排查问题临时调 `debug`，事后调回 `info`。
+
+---
+
 ## 7. 数据与备份
 
 | 项 | 位置 | 备份 |

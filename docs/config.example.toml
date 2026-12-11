@@ -5,6 +5,12 @@
 # 标 [BOOT] 的键只能在启动时读取，改后需重启。
 #
 # 秘密（Bot token、LLM key）只从环境变量读取，不入库、不入日志、不进面板。
+#
+# 环境变量速查：
+#   TG_BOT_TOKEN   A1 的 token 本体（必填）
+#   LLM_API_KEY    AI 大脑 key（不填 = 纯真人模式）
+#   WEREWOLF_LOG   日志级别/过滤，如 "info,werewolf=debug"；缺省 "info"
+#   https_proxy/http_proxy  与 [net] proxy_url 二选一即可（程序内部走 reqwest 代理设置）
 
 [telegram]
 # A1 [BOOT] Bot token 所在环境变量名（不要在此写明文 token）
