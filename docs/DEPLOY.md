@@ -124,7 +124,7 @@ systemd-analyze verify deploy/tg-ai-werewolf.service
 
 - `deploy/docker-config.toml` 是容器内兜底配置；真实部署用 `./config.toml` 挂载覆盖。
 - 容器以 uid 10001 运行，SQLite 在 `/data` 卷；面板默认映射到 `127.0.0.1:8787`。
-- 本地已验证：`--check` 对 `docs/config.example.toml` 输出 `config check ok：板子 nine（9 人）`；`systemd-analyze verify` 仅因沙箱内无 `/usr/local/bin/tg-ai-werewolf` 报不可执行（语法通过）。
+- 本地已验证：`--check docs/config.example.toml` 会因 `telegram.allowed_chats` 为空而**明确报错**（安全默认，防止误起）；把白名单群 id 填进去后输出 `config check ok：board=nine（9 人）`。`systemd-analyze verify` 仅因本机无 `/usr/local/bin/tg-ai-werewolf` 报不可执行（语法通过）。
 
 ---
 
