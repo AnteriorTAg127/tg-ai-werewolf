@@ -38,6 +38,8 @@ pub enum Command {
     Kick(Seat),
     /// 查看当前座位/阶段。
     Status,
+    /// 最近战绩（本群，最多 N 局）。
+    History,
     /// 命令帮助。
     Help,
     /// 全 AI 演示局（仅管理员；`ai.demo_mode`）。
@@ -134,6 +136,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "pause" => Some(Command::PauseTimer),
         "resume" => Some(Command::ResumeTimer),
         "status" | "状态" | "板子" => Some(Command::Status),
+        "history" | "战绩" | "历史" => Some(Command::History),
         "help" | "帮助" => Some(Command::Help),
         _ => None,
     }
@@ -199,7 +202,7 @@ pub fn help_text() -> &'static str {
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
      /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
-     /extend [秒] 延长当前阶段（默认 60 秒，仅管理员）\n     /pause 暂停计时 /resume 恢复计时（仅管理员）\n     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n\
+     /extend [秒] 延长当前阶段（默认 60 秒，仅管理员）\n     /pause 暂停计时 /resume 恢复计时（仅管理员）\n     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/history 私聊查看本群最近战绩\n\
      /demo 全 AI 演示局（仅管理员，ai.demo_mode=true）\n/help 本条帮助"
 }
 
@@ -234,6 +237,7 @@ mod tests {
             "/resume",
             "/unlock-all",
             "/doctor",
+            "/history",
             "/demo",
             "/help",
         ] {
@@ -280,6 +284,7 @@ mod tests {
         assert_eq!(parse("/status"), Some(Command::Status));
         assert_eq!(parse("/help"), Some(Command::Help));
         assert_eq!(parse("/doctor"), Some(Command::Doctor));
+        assert_eq!(parse("/history"), Some(Command::History));
         assert_eq!(parse("/自检"), Some(Command::Doctor));
         assert_eq!(parse("/unlock-all"), Some(Command::UnlockAll));
         // 带 @bot 后缀的两种写法都要能解析（群内多 Bot 共存的标准形式）。

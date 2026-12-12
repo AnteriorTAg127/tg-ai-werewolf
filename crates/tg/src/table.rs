@@ -637,6 +637,9 @@ impl<P: BotPort> Table<P> {
             Command::Extend(_) | Command::PauseTimer | Command::ResumeTimer => {
                 CommandOutcome::Ok("计时命令由房间层执行".to_string())
             }
+            Command::History => {
+                CommandOutcome::Refused("战绩由房间层查询（需要持久化）。".to_string())
+            }
             Command::Sheriff => self.command_sheriff(user),
             Command::Badge(target) => self.command_badge(user, target),
             Command::Join(seat) => self.command_join(user, is_admin, seat),

@@ -387,6 +387,39 @@ impl<P: BotPort> Room<P> {
         self.events_persisted = 0;
     }
 
+    /// 最近战绩文本（本群，最多 `limit` 局，含进行中）。
+    fn history_text(&self, limit: usize) -> String {
+        let Some(persist) = &self.persist else {
+            return "本群未开启持久化（`persist.enabled`），查不到战绩。".to_string();
+        };
+        let rows = match persist.store.for_chat(self.table.chat_id()) {
+            Ok(rows) => rows,
+            Err(err) => return format!("读取战绩失败：{err}"),
+        };
+        if rows.is_empty() {
+            return "本群还没有对局记录。".to_string();
+        }
+        let total = rows.len();
+        let shown = limit.min(total);
+        let mut out = format!("📜 本群最近 {shown} 局（共 {total} 局）\n");
+        for (idx, row) in rows.iter().take(shown).enumerate() {
+            let n = total - idx;
+            let board = werewolf_core::board::by_id(&row.board_id)
+                .map_or_else(|| "自定义".to_string(), |b| b.name.to_string());
+            let winner = match row.winner.as_deref() {
+                Some("good") => "好人胜",
+                Some("wolf") => "狼人胜",
+                Some("draw") => "平局",
+                _ => "进行中",
+            };
+            out.push_str(&format!(
+                "· 第{n}局 · {board} · {} 天 · {winner}\n",
+                row.day
+            ));
+        }
+        out.trim_end().to_string()
+    }
+
     fn persist(&mut self) {
         let Some(persist) = &self.persist else {
             return;
@@ -632,6 +665,13 @@ impl<P: BotPort> Room<P> {
                 if let Some(reply) = self.try_timing_command(&text, is_admin) {
                     return Some(reply);
                 }
+                if matches!(commands::parse(&text), Some(Command::History)) {
+                    let card = self.history_text(8);
+                    self.table.say_private(user, &card);
+                    return Some(RoomReply::Command(CommandOutcome::Ok(
+                        "📜 已私聊发你最近战绩。".to_string(),
+                    )));
+                }
                 if self.ai_fill
                     && self.table.state().phase() == Phase::Lobby
                     && matches!(commands::parse(&text), Some(Command::Start))
@@ -676,6 +716,11 @@ impl<P: BotPort> Room<P> {
             RoomCmd::PrivateText { user, text } => {
                 // 只处理“本局玩家”的私聊指令；非玩家不回应，避免多群房间串台。
                 self.table.seat_of(user)?;
+                if matches!(commands::parse(&text), Some(Command::History)) {
+                    let card = self.history_text(8);
+                    self.table.say_private(user, &card);
+                    return Some(RoomReply::Command(CommandOutcome::Ok(card)));
+                }
                 let outcome = self.table.run_command(user, false, &text);
                 let stamp_now = (
                     self.table.state().phase(),
@@ -912,11 +957,8 @@ impl<P: BotPort> Room<P> {
         self.announced_vote = Some(key);
         let day = state.day();
         let voting = matches!(phase, Phase::Voting | Phase::PkVoting);
-        let secs = if voting {
-            self.timings.voting_sec
-        } else {
-            self.timings.speech_sec
-        };
+        // 三种投票阶段都用投票窗口时长（Room 的 deadline() 同源）。
+        let secs = self.timings.voting_sec;
         let targets: Vec<Seat> = state
             .alive_seats()
             .into_iter()
@@ -1707,6 +1749,47 @@ mod tests {
                 "{seat} 号应收到投票提醒"
             );
         }
+    }
+
+    #[test]
+    fn history_command_lists_recent_games() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::board::by_id("six").expect("六人局"),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(600),
+        );
+        room.attach(Arc::clone(&store));
+        for seat in 1..=6 {
+            room.table_mut()
+                .seat(seat, 5000 + i64::from(seat))
+                .expect("入座");
+            room.table_mut().note_dm(5000 + i64::from(seat));
+        }
+        room.handle(RoomCmd::Text {
+            user: 5000,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        room.persist();
+        room.handle(RoomCmd::Text {
+            user: 5001,
+            is_admin: false,
+            text: "/history".to_string(),
+        });
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(u, t)
+                if *u == 5001 && t.contains("本群最近 1 局") && t.contains("进行中"))),
+            "应私聊战绩：{calls:?}"
+        );
+        assert!(
+            store.for_chat(CHAT).is_ok_and(|rows| rows.len() == 1),
+            "库里应有一局"
+        );
     }
 
     #[test]

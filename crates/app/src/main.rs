@@ -181,13 +181,13 @@ async fn run() -> Result<()> {
     let username = me.username.clone().unwrap_or_default();
     info!(username = %username, "Bot 已上线");
     // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
-    // 命令菜单：手机端输入 "/" 就能看到全部命令（Telegram 原生 UX）。
     let commands = vec![
         teloxide_core::types::BotCommand::new("werewolf", "主命令：/werewolf <子命令>"),
         teloxide_core::types::BotCommand::new("join", "入座（可带座位号）"),
         teloxide_core::types::BotCommand::new("leave", "离座"),
         teloxide_core::types::BotCommand::new("start", "开局"),
         teloxide_core::types::BotCommand::new("status", "查看阶段与座位"),
+        teloxide_core::types::BotCommand::new("history", "私聊查看本群最近战绩"),
         teloxide_core::types::BotCommand::new("my", "私聊查看自己的身份"),
         teloxide_core::types::BotCommand::new("vote", "投票（不带座位=弃票）"),
         teloxide_core::types::BotCommand::new("end", "结束发言"),
