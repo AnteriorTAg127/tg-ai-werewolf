@@ -713,6 +713,9 @@ impl<P: BotPort> Table<P> {
                 .result()
                 .map_or("进行中".to_string(), |r| r.zh().to_string())
         )];
+        if let Some(speaker) = self.state.speaker() {
+            lines.push(format!("当前发言：{speaker} 号"));
+        }
         lines.push(format!(
             "警长：{} · 存活 {} 人",
             self.state
