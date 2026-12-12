@@ -461,6 +461,7 @@ tg-ai-werewolf/
 | `GET /api/games/{id}` | 单局详情：快照、已落库事件数、Trace 数、是否结束 |
 | `GET /api/games/{id}/replay?from=&to=` | 回放：按序号区间返回事件（时间轴拖动 = 改 `from`） |
 | `GET /api/games/{id}/prompts` | AI 每次决策的 prompt/响应（`monitor.expose_ai_prompts=false` 时只回 `enabled:false`） |
+| `GET /api/stats` | 全历史聚合：`finished`/`wins{good,wolf,draw,unknown}`/`boards`/`roles[{role,games,survived}]`/`ai_seats`/`sheriff_games`/`avg_days`（只读，Bearer 鉴权） |
 | `POST /api/games/{id}/admin` | 面板操作台：`{"action":"finish"\|"unlock_all"\|"kick","seat":7}`；202=已下发，501=只读面板（`allow_admin=false` 或未接 Bot 进程） |
 | `GET /api/games/{id}/stream` | SSE 实时流：每 400ms 拉增量；支持 `Last-Event-ID`/`?from=` 续传，终局补推完余量后发 `done` 关流 |
 
@@ -553,6 +554,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v0.94** | 2026-12-12 | **历史统计**：快照新增 `winner`（good/wolf/draw，SQLite 自动补列）→ `Store::stats()` 聚合胜负/角色存活/AI 席位/警长场次/平均天数；`GET /api/stats`；面板「历史统计」条（无已完成局自动隐藏）；demo-end 改为狼胜 + 1 AI 席 |
 | **v0.93** | 2026-12-12 | **面板操作台**：`POST /api/games/{id}/admin`（`finish`/`unlock_all`/`kick`，202 下发、501 只读、401 无 token）+ `monitor.allow_admin`（A60）；执行侧新增 `RoomCmd::Admin{text}`（等价管理员在群里发命令），面板 → mpsc → 房间线程复用 `run_command`；演示面板带 stub 通道并打印操作 |
 | **v0.81** | 2026-12-12 | **「默认禁言」语义修正**：真机反馈“小号发言结束后还能说话”。根因是 `Phase::Finished` 把入座玩家全部放行 + 入座时禁言；改为：**入座即禁言**（`join_as_player` 立刻 `restrict_text(false)`，管理员豁免）、**局终保持禁言**（需要放行由管理员 `/unlock-all`）；同步 `docs/TESTVECTORS.md` §6 矩阵与 FAQ 1c，更新 6 个测试；182 测试全过 |
 | v0.1-draft | 2026-12-11 | 首版，含 8 项需求问答结论；待审批 |

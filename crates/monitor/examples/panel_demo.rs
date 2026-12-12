@@ -26,11 +26,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         day: 1,
         sheriff: None,
         actions: "[]".into(),
-        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":19}"#.into(),
+        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":0}"#.into(),
         deadline_at: Some(i64::try_from(now + 90).unwrap_or(i64::MAX)),
         alive: r#"[1,2,3,5,7,8,9]"#.into(),
         roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
         votes: r#"[[3,2],[5,2],[8,2],[1,1],[7,1]]"#.into(),
+        winner: None,
     })?;
     let events = [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
@@ -73,11 +74,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         day: 2,
         sheriff: Some(3),
         actions: "[]".into(),
-        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":19}"#.into(),
+        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":0}"#.into(),
         deadline_at: None,
         alive: r#"[1,2,5]"#.into(),
         roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
         votes: "[]".into(),
+        winner: Some("wolf".into()),
     })?;
     for (seq, kind, text, vis) in [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),

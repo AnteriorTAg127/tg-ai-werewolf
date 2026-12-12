@@ -102,6 +102,7 @@ pub async fn serve_on_with_admin(
         .route("/", get(index))
         .route("/healthz", get(healthz))
         .route("/api/games", get(games))
+        .route("/api/stats", get(stats))
         .route("/api/games/{id}", get(detail))
         .route("/api/games/{id}/stream", get(stream_events))
         .route("/api/games/{id}/replay", get(replay))
@@ -221,6 +222,21 @@ fn unauthorized() -> Response {
         Json(json!({"error": "unauthorized：需要 Authorization: Bearer <token> 或 ?token="})),
     )
         .into_response()
+}
+
+/// `GET /api/stats`：已结束对局的聚合统计（胜负/角色存活/AI 席位）。
+async fn stats(
+    State(state): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers, &q) {
+        return unauthorized();
+    }
+    match state.store.stats() {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => error_json(err),
+    }
 }
 
 async fn games(
@@ -514,6 +530,7 @@ mod tests {
             alive: "[]".to_string(),
             roles: "{}".to_string(),
             votes: "[]".to_string(),
+            winner: None,
         };
         store.save(&snapshot).expect("save");
         let state = App {
@@ -587,6 +604,7 @@ mod tests {
                 alive: "[]".into(),
                 roles: "{}".into(),
                 votes: "[]".into(),
+                winner: None,
             })
             .expect("save");
         store
@@ -645,6 +663,7 @@ mod tests {
                 alive: "[]".into(),
                 roles: "{}".into(),
                 votes: "[]".into(),
+                winner: None,
             })
             .expect("save");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -687,6 +706,45 @@ mod tests {
     fn payload_parsing_is_total() {
         assert_eq!(parse_payload("{\"a\":1}"), json!({"a": 1}));
         assert_eq!(parse_payload("not json"), json!({"raw": "not json"}));
+    }
+
+    #[tokio::test]
+    async fn stats_endpoint_shape_and_auth() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let mut snap = werewolf_store::Snapshot {
+            game_id: "done".to_string(),
+            chat: -1,
+            board_id: "nine".to_string(),
+            phase: "finished".to_string(),
+            max_days: 3,
+            day: 2,
+            sheriff: Some(2),
+            actions: "[]".to_string(),
+            users: r#"{"1":0,"2":7}"#.to_string(),
+            deadline_at: None,
+            alive: "[2]".to_string(),
+            roles: r#"{"1":"狼人","2":"村民"}"#.to_string(),
+            votes: "[]".to_string(),
+            winner: Some("good".to_string()),
+        };
+        snap.game_id = "done".to_string();
+        store.save(&snap).expect("save");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t0k".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        let no_token = http_get(addr, "/api/stats", None).await;
+        assert!(no_token.starts_with("HTTP/1.1 401"), "{no_token}");
+        let ok = http_get(addr, "/api/stats", Some("t0k")).await;
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(ok.contains(r#""finished":1"#), "{ok}");
+        assert!(ok.contains(r#""good":1"#), "{ok}");
+        assert!(ok.contains(r#""ai_seats":1"#), "{ok}");
+        server.abort();
     }
 
     #[tokio::test]
@@ -853,6 +911,7 @@ mod tests {
                 alive: "[]".to_string(),
                 roles: "{}".to_string(),
                 votes: "[]".to_string(),
+                winner: None,
             })
             .expect("save");
     }
@@ -889,6 +948,7 @@ mod tests {
                 alive: "[]".into(),
                 roles: "{}".into(),
                 votes: "[]".into(),
+                winner: None,
             })
             .expect("save");
         store.append_event("g1", 1, "\"GameStarted\"").expect("ev");

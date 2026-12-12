@@ -320,6 +320,14 @@ impl<P: BotPort> Room<P> {
                     .unwrap_or(0)
             }),
             sheriff: self.table.state().sheriff(),
+            winner: self.table.state().result().map(|r| {
+                match r {
+                    werewolf_core::GameResult::GoodWin => "good",
+                    werewolf_core::GameResult::WolfWin => "wolf",
+                    werewolf_core::GameResult::Draw => "draw",
+                }
+                .to_string()
+            }),
         }
     }
 
@@ -1063,6 +1071,7 @@ mod tests {
             alive: "[]".to_string(),
             roles: "{}".to_string(),
             votes: "[]".to_string(),
+            winner: None,
         };
         store.save(&snap).expect("save");
         assert!(

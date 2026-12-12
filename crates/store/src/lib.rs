@@ -51,6 +51,9 @@ pub struct Snapshot {
     /// 当前警长座位（无则 `None`）。
     #[serde(default)]
     pub sheriff: Option<u8>,
+    /// 终局结果：`good` / `wolf` / `draw`（进行中 = `None`）。
+    #[serde(default)]
+    pub winner: Option<String>,
     /// 动作历史 JSON（`Vec<werewolf_core::Action>`）。
     pub actions: String,
     /// 座位 → 用户 id 的映射 JSON。
@@ -129,6 +132,7 @@ impl Store {
                  roles     TEXT NOT NULL DEFAULT '{}',
                  votes     TEXT NOT NULL DEFAULT '[]',
                  sheriff   INTEGER,
+                 winner    TEXT,
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
              CREATE TABLE IF NOT EXISTS events (
@@ -175,6 +179,7 @@ impl Store {
                 "votes",
                 "ALTER TABLE games ADD COLUMN votes TEXT NOT NULL DEFAULT '[]';",
             ),
+            ("winner", "ALTER TABLE games ADD COLUMN winner TEXT;"),
         ] {
             let exists: bool = conn
                 .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = ?1")?
@@ -192,8 +197,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -207,6 +212,7 @@ impl Store {
                  alive = excluded.alive,
                  roles = excluded.roles,
                  votes = excluded.votes,
+                 winner = excluded.winner,
                  updated_at = unixepoch()",
             params![
                 snapshot.game_id,
@@ -222,6 +228,7 @@ impl Store {
                 snapshot.alive,
                 snapshot.roles,
                 snapshot.votes,
+                snapshot.winner,
             ],
         )?;
         Ok(())
@@ -234,7 +241,7 @@ impl Store {
     pub fn load(&self, game_id: &str) -> Result<Snapshot, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
              FROM games WHERE game_id = ?1",
         )?;
         let snapshot = stmt.query_row([game_id], |row| {
@@ -252,6 +259,7 @@ impl Store {
                 alive: row.get(10)?,
                 roles: row.get(11)?,
                 votes: row.get(12)?,
+                winner: row.get(13)?,
             })
         })?;
         Ok(snapshot)
@@ -264,7 +272,7 @@ impl Store {
     pub fn all(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
              FROM games ORDER BY rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -282,9 +290,91 @@ impl Store {
                 alive: row.get(10)?,
                 roles: row.get(11)?,
                 votes: row.get(12)?,
+                winner: row.get(13)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 面板统计：已结束对局的胜负 / 角色存活 / AI 席位 / 平均天数。
+    ///
+    /// # Errors
+    /// SQL 失败或历史 JSON 无法解析时返回错误（不 panic）。
+    pub fn stats(&self) -> Result<serde_json::Value, StoreError> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let all = self.all()?;
+        let mut finished = 0u32;
+        let (mut good, mut wolf, mut draw, mut unknown) = (0u32, 0u32, 0u32, 0u32);
+        let mut boards: BTreeMap<String, (u32, u32, u32)> = BTreeMap::new();
+        let mut role_total: BTreeMap<String, u32> = BTreeMap::new();
+        let mut role_alive: BTreeMap<String, u32> = BTreeMap::new();
+        let (mut ai_seats, mut seats, mut sheriff_games, mut day_sum) = (0u32, 0u32, 0u32, 0u32);
+        for snap in all.iter().filter(|s| s.phase == "finished") {
+            finished += 1;
+            day_sum += snap.day;
+            if snap.sheriff.is_some() {
+                sheriff_games += 1;
+            }
+            let board = boards.entry(snap.board_id.clone()).or_insert((0, 0, 0));
+            board.0 += 1;
+            match snap.winner.as_deref() {
+                Some("good") => {
+                    good += 1;
+                    board.1 += 1;
+                }
+                Some("wolf") => {
+                    wolf += 1;
+                    board.2 += 1;
+                }
+                Some("draw") => draw += 1,
+                _ => unknown += 1,
+            }
+            let users: BTreeMap<String, i64> =
+                serde_json::from_str(&snap.users).unwrap_or_default();
+            seats += u32::try_from(users.len()).unwrap_or(0);
+            ai_seats += u32::try_from(users.values().filter(|uid| **uid == 0).count()).unwrap_or(0);
+            let alive: BTreeSet<u8> = serde_json::from_str(&snap.alive).unwrap_or_default();
+            let roles: BTreeMap<String, String> =
+                serde_json::from_str(&snap.roles).unwrap_or_default();
+            for (seat, role) in &roles {
+                *role_total.entry(role.clone()).or_insert(0) += 1;
+                if seat
+                    .parse::<u8>()
+                    .map(|s| alive.contains(&s))
+                    .unwrap_or(false)
+                {
+                    *role_alive.entry(role.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        let roles: Vec<serde_json::Value> = role_total
+            .iter()
+            .map(|(role, total)| {
+                let survived = role_alive.get(role).copied().unwrap_or(0);
+                serde_json::json!({"role": role, "games": total, "survived": survived})
+            })
+            .collect();
+        let boards: Vec<serde_json::Value> = boards
+            .iter()
+            .map(|(id, (games, w, l))| {
+                serde_json::json!({"board": id, "games": games, "good": w, "wolf": l})
+            })
+            .collect();
+        let avg_days = if finished == 0 {
+            0.0
+        } else {
+            f64::from(day_sum) / f64::from(finished)
+        };
+        Ok(serde_json::json!({
+            "finished": finished,
+            "wins": {"good": good, "wolf": wolf, "draw": draw, "unknown": unknown},
+            "boards": boards,
+            "roles": roles,
+            "ai_seats": ai_seats,
+            "total_seats": seats,
+            "sheriff_games": sheriff_games,
+            "avg_days": avg_days,
+        }))
     }
 
     /// 未结束的局（`phase != 'finished'`），按更新时间倒序。
@@ -294,7 +384,7 @@ impl Store {
     pub fn unfinished(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
              FROM games WHERE phase != 'finished' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -312,6 +402,7 @@ impl Store {
                 alive: row.get(10)?,
                 roles: row.get(11)?,
                 votes: row.get(12)?,
+                winner: row.get(13)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -503,6 +594,7 @@ mod tests {
             alive: "[]".to_string(),
             roles: "{}".to_string(),
             votes: "[]".to_string(),
+            winner: None,
         }
     }
 
@@ -549,6 +641,36 @@ mod tests {
         assert!(list
             .iter()
             .any(|s| s.game_id == "g2" && s.phase == "finished"));
+    }
+
+    #[test]
+    fn stats_counts_finished_games() {
+        let store = Store::open_in_memory().expect("open");
+        let mut win = snap("finished", 2);
+        win.winner = Some("wolf".to_string());
+        win.users = r#"{"1":0,"2":0,"3":0}"#.to_string();
+        win.roles = r#"{"1":"狼人","2":"村民","3":"预言家"}"#.to_string();
+        win.alive = "[1]".to_string();
+        store.save(&win).expect("save");
+        let mut lose = snap("finished", 3);
+        lose.game_id = "g2".to_string();
+        lose.winner = Some("good".to_string());
+        lose.users = r#"{"1":1}"#.to_string();
+        lose.roles = r#"{"1":"女巫"}"#.to_string();
+        lose.alive = "[]".to_string();
+        store.save(&lose).expect("save");
+        let mut running = snap("night", 1);
+        running.game_id = "run".to_string();
+        store.save(&running).expect("running");
+        let st = store.stats().expect("stats");
+        assert_eq!(st["finished"], 2);
+        assert_eq!(st["wins"]["wolf"], 1);
+        assert_eq!(st["wins"]["good"], 1);
+        assert_eq!(st["ai_seats"], 3, "uid=0 视作 AI 座位");
+        assert_eq!(st["total_seats"], 4);
+        assert!(st["roles"].as_array().expect("roles").len() >= 3);
+        let avg = st["avg_days"].as_f64().expect("avg");
+        assert!((avg - 2.5).abs() < 1e-9, "平均天数 = (2+3)/2");
     }
 
     #[test]

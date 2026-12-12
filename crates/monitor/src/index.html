@@ -151,6 +151,13 @@ main{min-width:0;padding:22px clamp(14px,3vw,34px) 40px}
 .stat{border:1px solid var(--line);background:var(--panel2);border-radius:14px;padding:10px 12px;display:grid;gap:2px}
 .stat .k{font-size:11px;color:var(--faint);letter-spacing:.06em}
 .stat .v{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums}
+#stats-card{margin-top:16px}
+.stats-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.stat-cell{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.stat-cell .k{font-size:12px;color:var(--muted)}
+.stat-cell .v{font-size:20px;font-weight:750;margin-top:2px;font-variant-numeric:tabular-nums}
+.stat-cell .s{font-size:11px;color:var(--faint);margin-top:2px}
+@media (max-width:900px){.stats-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .stat .s{font-size:11px;color:var(--dim)}
 @media (max-width:700px){.hero .stats{grid-template-columns:repeat(2,1fr)}.ring{width:76px;height:76px}.ring .t{font-size:17px}}
 
@@ -374,6 +381,11 @@ header h3{font-size:14px;letter-spacing:.04em}
           <div class="stat"><div class="k">警长</div><div class="v" id="s-sheriff">—</div><div class="s" id="s-votes">—</div></div>
         </div>
       </div>
+
+      <section class="card stats-card" id="stats-card" hidden>
+        <header><h3>历史统计</h3><span class="hint" id="stats-hint">—</span></header>
+        <div class="body stats-row" id="stats"></div>
+      </section>
 
       <div class="grid">
         <div style="display:grid;gap:16px;min-width:0">
@@ -752,12 +764,39 @@ async function loadEvents(from) {
   if (state.replay != null && state.replay > state.maxSeq) state.replay = state.maxSeq;
   if (state.paintReplay) state.paintReplay();
 }
+function pct(n, d) { return d > 0 ? Math.round((n / d) * 100) : 0; }
+async function loadStats() {
+  try {
+    const st = await api("/api/stats");
+    if (!st || !st.finished) { $("stats-card").hidden = true; return; }
+    const wins = st.wins || {};
+    const total = st.finished;
+    const rows = [
+      ["已结束对局", String(total), "全历史"],
+      ["好人胜率", pct(wins.good || 0, total) + "%", (wins.good || 0) + " 胜"],
+      ["狼人胜率", pct(wins.wolf || 0, total) + "%", (wins.wolf || 0) + " 胜"],
+      ["平局", String(wins.draw || 0), "达到天数上限/和牌"],
+      ["平均天数", (st.avg_days || 0).toFixed(1), "已结束局"],
+    ];
+    const box = $("stats");
+    box.replaceChildren();
+    for (const [k, v, sub] of rows) {
+      const c = el("div", "stat-cell");
+      c.append(el("div", "k", k), el("div", "v", v), el("div", "s", sub));
+      box.append(c);
+    }
+    $("stats-hint").textContent = "警长局 " + (st.sheriff_games || 0) + " · AI " + (st.ai_seats || 0) + " 席";
+    $("stats-card").hidden = false;
+  } catch { $("stats-card").hidden = true; }
+}
+
 async function refresh() {
   try {
     const h = await api("/healthz");
     state.adminEnabled = !!h.admin;
     setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
     setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
+    loadStats();
     state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));
     renderGames();
     $("dot").className = "dot"; setText($("conn"), "在线");
