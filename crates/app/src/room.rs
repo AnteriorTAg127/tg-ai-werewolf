@@ -2125,4 +2125,30 @@ mod tests {
             "非管理员应收到权限提示"
         );
     }
+
+    #[test]
+    fn history_command_without_rows_says_empty() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::board::by_id("six").expect("六人局"),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(600),
+        );
+        room.attach(Arc::clone(&store));
+        room.handle(RoomCmd::Text {
+            user: 5000,
+            is_admin: true,
+            text: "/history".to_string(),
+        });
+        let calls = bot.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, Call::Private(_, t) if t.contains("还没有对局记录"))),
+            "空库应回无记录：{calls:?}"
+        );
+    }
 }

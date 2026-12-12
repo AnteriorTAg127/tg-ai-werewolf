@@ -1203,3 +1203,20 @@ fn rules_command_lists_board_and_win_condition() {
     assert!(text.contains("狼人 ×3"), "{text}");
     assert!(text.contains("屠边"), "{text}");
 }
+
+#[test]
+fn rules_command_covers_twelve_guard_board() {
+    let mut table = Table::new(
+        by_id("twelve_guard").expect("十二人守卫局"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    let text = match table.run_command(user_of(1), true, "/rules") {
+        CommandOutcome::Ok(t) => t,
+        other => panic!("{other:?}"),
+    };
+    assert!(text.contains("12"), "{text}");
+    assert!(text.contains("守卫 ×1"), "{text}");
+    assert!(text.contains("屠边") || text.contains("屠城"), "{text}");
+}
