@@ -58,6 +58,15 @@ pub struct Snapshot {
     /// 当前阶段截止时刻（unix 秒；面板倒计时用；无则 `None`）。
     #[serde(default)]
     pub deadline_at: Option<i64>,
+    /// 存活座位 JSON 数组（面板棋盘用）。
+    #[serde(default)]
+    pub alive: String,
+    /// 座位 → 角色中文名 JSON 映射（管理员面板用，含夜间身份）。
+    #[serde(default)]
+    pub roles: String,
+    /// 当前投票 JSON 数组 `[[from,to]]`（面板实时计票）。
+    #[serde(default)]
+    pub votes: String,
 }
 
 /// 持久化句柄。
@@ -116,6 +125,9 @@ impl Store {
                  day       INTEGER NOT NULL,
                  actions   TEXT NOT NULL,
                  users     TEXT NOT NULL,
+                 alive     TEXT NOT NULL DEFAULT '[]',
+                 roles     TEXT NOT NULL DEFAULT '{}',
+                 votes     TEXT NOT NULL DEFAULT '[]',
                  sheriff   INTEGER,
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
@@ -150,6 +162,27 @@ impl Store {
         if !has_deadline {
             conn.execute_batch("ALTER TABLE games ADD COLUMN deadline_at INTEGER;")?;
         }
+        for (name, ddl) in [
+            (
+                "alive",
+                "ALTER TABLE games ADD COLUMN alive TEXT NOT NULL DEFAULT '[]';",
+            ),
+            (
+                "roles",
+                "ALTER TABLE games ADD COLUMN roles TEXT NOT NULL DEFAULT '{}';",
+            ),
+            (
+                "votes",
+                "ALTER TABLE games ADD COLUMN votes TEXT NOT NULL DEFAULT '[]';",
+            ),
+        ] {
+            let exists: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = ?1")?
+                .exists([name])?;
+            if !exists {
+                conn.execute_batch(ddl)?;
+            }
+        }
         Ok(())
     }
 
@@ -159,8 +192,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -171,6 +204,9 @@ impl Store {
                  users = excluded.users,
                  deadline_at = excluded.deadline_at,
                  sheriff = excluded.sheriff,
+                 alive = excluded.alive,
+                 roles = excluded.roles,
+                 votes = excluded.votes,
                  updated_at = unixepoch()",
             params![
                 snapshot.game_id,
@@ -183,6 +219,9 @@ impl Store {
                 snapshot.users,
                 snapshot.deadline_at,
                 snapshot.sheriff,
+                snapshot.alive,
+                snapshot.roles,
+                snapshot.votes,
             ],
         )?;
         Ok(())
@@ -195,7 +234,7 @@ impl Store {
     pub fn load(&self, game_id: &str) -> Result<Snapshot, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
              FROM games WHERE game_id = ?1",
         )?;
         let snapshot = stmt.query_row([game_id], |row| {
@@ -210,6 +249,9 @@ impl Store {
                 users: row.get(7)?,
                 deadline_at: row.get(8)?,
                 sheriff: row.get(9)?,
+                alive: row.get(10)?,
+                roles: row.get(11)?,
+                votes: row.get(12)?,
             })
         })?;
         Ok(snapshot)
@@ -222,7 +264,7 @@ impl Store {
     pub fn unfinished(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
              FROM games WHERE phase != 'finished' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -237,6 +279,9 @@ impl Store {
                 users: row.get(7)?,
                 deadline_at: row.get(8)?,
                 sheriff: row.get(9)?,
+                alive: row.get(10)?,
+                roles: row.get(11)?,
+                votes: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -425,6 +470,9 @@ mod tests {
             actions: "[]".to_string(),
             users: "{}".to_string(),
             deadline_at: None,
+            alive: "[]".to_string(),
+            roles: "{}".to_string(),
+            votes: "[]".to_string(),
         }
     }
 

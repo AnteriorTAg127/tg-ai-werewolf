@@ -1047,6 +1047,27 @@ impl<P: BotPort> Table<P> {
 
     /// 当前是否有进行中的 Poll。
     #[must_use]
+    pub fn has_poll(&self) -> bool {
+        self.poll.is_some()
+    }
+
+    /// 当前投票（投票人 → 目标；未投票/弃票不出现在结果里）。
+    #[must_use]
+    pub fn current_votes(&self) -> Vec<(Seat, Seat)> {
+        self.poll
+            .as_ref()
+            .map(|session| {
+                session
+                    .votes
+                    .to_votes()
+                    .into_iter()
+                    .filter_map(|vote| vote.target.map(|target| (vote.seat, target)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 当前投票是否还开着。
     pub fn poll_open(&self) -> bool {
         self.poll.is_some()
     }

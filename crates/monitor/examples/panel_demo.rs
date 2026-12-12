@@ -13,6 +13,10 @@ use werewolf_store::{Snapshot, Store};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = Arc::new(Store::open_in_memory()?);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     store.save(&Snapshot {
         game_id: "demo".into(),
         chat: -100,
@@ -22,31 +26,60 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         day: 1,
         sheriff: None,
         actions: "[]".into(),
-        users: "{}".into(),
-        deadline_at: None,
+        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":19}"#.into(),
+        deadline_at: Some(i64::try_from(now + 90).unwrap_or(i64::MAX)),
+        alive: r#"[1,2,5]"#.into(),
+        roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
+        votes: r#"[[1,4],[2,1],[3,4],[5,2]]"#.into(),
     })?;
-    for (seq, kind, text) in [
-        (1, "GameStarted", "第 1 天"),
-        (2, "Muted", "全员静场"),
-        (3, "Spoke", "3 号：我是预言家"),
-        (4, "VotingOpened", "开票"),
-    ] {
+    let events = [
+        (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
+        (2, "Night", "天黑请闭眼", r#""Public""#),
+        (3, "Muted", "全员静场，禁止群内发言", r#""Public""#),
+        (
+            4,
+            "Spoke",
+            "3 号：我是预言家，1 号我验的是好人",
+            r#""Public""#,
+        ),
+        (
+            5,
+            "SeatWhisper",
+            "4 号：今晚可以毒 2 号吗？",
+            r#"{"Seat":4}"#,
+        ),
+        (6, "WolfChat", "1 号：明晚刀 4 号，别分票", r#""Wolves""#),
+        (
+            7,
+            "VotingOpened",
+            "开票：4 号 2 票，2 号 1 票",
+            r#""Public""#,
+        ),
+    ];
+    for (seq, kind, text, vis) in events {
         store.append_event(
             "demo",
             seq,
-            &format!(r#"{{"seq":{seq},"kind":"{kind}","data":{{"text":"{text}"}}}}"#),
+            &format!(r#"{{"seq":{seq},"kind":"{kind}","text":"{text}","visibility":{vis}}}"#),
         )?;
     }
     store.append_trace(
         "demo",
         3,
-        &serde_json::json!({"request": {"system": "你是 3 号 AI 玩家", "user": "昨夜平安夜"}, "raw_response": "{\"speech\":\"我是预言家\"}"}).to_string(),
+        &serde_json::json!({
+            "seat": 3,
+            "action": "speech",
+            "kind": "ai_decision",
+            "request": {"system": "你是 3 号 AI 玩家（预言家）", "user": "昨夜平安夜，轮到你发言"},
+            "raw_response": "{\"speech\":\"我是预言家，1 号我验的是好人\"}"
+        })
+        .to_string(),
     )?;
     println!("面板：http://127.0.0.1:8990/?token=demo");
     serve(
         store,
         MonitorConfig {
-            bind: "127.0.0.1:8990".into(),
+            bind: "0.0.0.0:8990".into(),
             token: "demo".into(),
             expose_ai_prompts: true,
         },

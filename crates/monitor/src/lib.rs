@@ -421,6 +421,9 @@ mod tests {
             actions: "[]".to_string(),
             users: r#"{"1":7,"2":8}"#.to_string(),
             deadline_at: None,
+            alive: "[]".to_string(),
+            roles: "{}".to_string(),
+            votes: "[]".to_string(),
         };
         store.save(&snapshot).expect("save");
         let state = App {
@@ -490,6 +493,9 @@ mod tests {
                 actions: "[]".into(),
                 users: "{}".into(),
                 deadline_at: Some(unix_now() + 120),
+                alive: "[]".into(),
+                roles: "{}".into(),
+                votes: "[]".into(),
             })
             .expect("save");
         store
@@ -545,6 +551,9 @@ mod tests {
                 actions: "[]".into(),
                 users: "{}".into(),
                 deadline_at: Some(unix_now() + 90),
+                alive: "[]".into(),
+                roles: "{}".into(),
+                votes: "[]".into(),
             })
             .expect("save");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -696,6 +705,9 @@ mod tests {
                 actions: "[]".into(),
                 users: "{}".into(),
                 deadline_at: None,
+                alive: "[]".into(),
+                roles: "{}".into(),
+                votes: "[]".into(),
             })
             .expect("save");
         store.append_event("g1", 1, "\"GameStarted\"").expect("ev");

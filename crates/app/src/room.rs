@@ -284,6 +284,17 @@ impl<P: BotPort> Room<P> {
             max_days: state.max_days(),
             day: state.day(),
             actions: serde_json::to_string(state.history()).unwrap_or_else(|_| "[]".to_string()),
+            alive: serde_json::to_string(&state.alive_seats()).unwrap_or_else(|_| "[]".to_string()),
+            roles: serde_json::to_string(
+                &state
+                    .players()
+                    .iter()
+                    .map(|p| (p.seat, p.role.zh()))
+                    .collect::<std::collections::BTreeMap<u8, &str>>(),
+            )
+            .unwrap_or_else(|_| "{}".to_string()),
+            votes: serde_json::to_string(&self.table.current_votes())
+                .unwrap_or_else(|_| "[]".to_string()),
             users: serde_json::to_string(self.table.users()).unwrap_or_else(|_| "{}".to_string()),
             deadline_at: self.deadline().map(|d| {
                 let now = std::time::SystemTime::now();
@@ -1028,6 +1039,9 @@ mod tests {
             actions: "[]".to_string(),
             users: "{}".to_string(),
             deadline_at: None,
+            alive: "[]".to_string(),
+            roles: "{}".to_string(),
+            votes: "[]".to_string(),
         };
         store.save(&snap).expect("save");
         assert!(
