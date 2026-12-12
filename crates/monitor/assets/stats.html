@@ -32,6 +32,12 @@ tr.rowlink{cursor:pointer}
 tr.rowlink:hover td{background:color-mix(in srgb,var(--acc) 7%,transparent)}
 .win-good{color:var(--ok);font-weight:650}.win-wolf{color:var(--wolf);font-weight:650}.win-draw{color:var(--muted);font-weight:650}
 .empty{color:var(--faint);padding:10px 8px;font-size:13px}
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.toolbar h2{margin:0}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:4px 11px;font-size:12px;cursor:pointer}
+.chip.on{border-color:var(--acc);color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,transparent)}
+select{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:4px 8px;font-size:12px}
 .tag{display:inline-block;padding:1px 7px;border-radius:99px;border:1px solid var(--line);font-size:11px;color:var(--muted)}
 </style>
 </head>
@@ -53,7 +59,20 @@ tr.rowlink:hover td{background:color-mix(in srgb,var(--acc) 7%,transparent)}
     <table><thead><tr><th>角色</th><th>出场</th><th>存活到终局</th><th>存活率</th></tr></thead><tbody id="roles" data-testid="stats-roles"></tbody></table>
   </section>
   <section>
-    <h2>最近结束的对局</h2>
+    <div class="toolbar">
+      <h2>最近结束的对局</h2>
+      <div class="chips" id="win-filter" data-testid="stats-filter">
+        <button class="chip on" data-win="all">全部</button>
+        <button class="chip" data-win="good">好人胜</button>
+        <button class="chip" data-win="wolf">狼人胜</button>
+        <button class="chip" data-win="draw">平局</button>
+      </div>
+      <select id="sort" aria-label="排序">
+        <option value="recent">最新优先</option>
+        <option value="days-desc">天数多→少</option>
+        <option value="days-asc">天数少→多</option>
+      </select>
+    </div>
     <table><thead><tr><th>对局</th><th>板子</th><th>胜者</th><th>天数</th><th>警长</th><th>AI 席</th></tr></thead><tbody id="history" data-testid="stats-history"></tbody></table>
   </section>
 </div>
@@ -67,6 +86,7 @@ const ask = qs.get("token");
 if (ask) { try { localStorage.setItem("werewolf.monitor.token", ask); } catch {} }
 const token = (() => { try { return localStorage.getItem("werewolf.monitor.token") || ""; } catch { return ""; } })();
 const WIN = { good: ["good", "好人胜"], wolf: ["wolf", "狼人胜"], draw: ["draw", "平局"] };
+const state = { finished: [], win: "all", sort: "recent", es: [], timer: null };
 async function api(path) {
   const sep = path.includes("?") ? "&" : "?";
   const res = await fetch(path + (token ? sep + "token=" + encodeURIComponent(token) : ""));
@@ -105,10 +125,19 @@ async function load() {
     roles.append(tr);
   }
   const games = await api("/api/games?scope=all");
-  const finished = games.filter((g) => g.phase === "finished");
+  const active = games.filter((g) => g.phase !== "finished");
+  if (active.length) $("live").textContent = "进行中 " + active.length + " 局 · 已结束 " + total + " 局";
+  watch(active);
+  state.finished = games.filter((g) => g.phase === "finished");
+  renderHistory();
+}
+function renderHistory() {
   const hist = $("history"); hist.replaceChildren();
-  if (!finished.length) emptyRow(hist, 6, "还没有结束的对局。");
-  for (const g of finished.slice(0, 20)) {
+  let rows = state.finished.filter((g) => state.win === "all" || g.winner === state.win);
+  if (state.sort === "days-desc") rows = rows.slice().sort((a, b) => (b.day || 0) - (a.day || 0));
+  if (state.sort === "days-asc") rows = rows.slice().sort((a, b) => (a.day || 0) - (b.day || 0));
+  if (!rows.length) { emptyRow(hist, 6, state.finished.length ? "没有符合筛选的对局。" : "还没有结束的对局。"); return; }
+  for (const g of rows.slice(0, 20)) {
     const [cls, label] = WIN[g.winner] || ["", g.winner || "—"];
     let seats = 0, ais = 0;
     try { const u = JSON.parse(g.users || "{}"); seats = Object.keys(u).length; ais = Object.values(u).filter((v) => Number(v) === 0).length; } catch {}
@@ -118,6 +147,29 @@ async function load() {
     hist.append(tr);
   }
 }
+function watch(active) {
+  for (const s of state.es) { try { s.close(); } catch {} }
+  state.es = [];
+  for (const g of active.slice(0, 8)) {
+    const url = "/api/games/" + encodeURIComponent(g.game_id) + "/stream" + (token ? "?token=" + encodeURIComponent(token) : "");
+    const es = new EventSource(url);
+    es.onmessage = (ev) => {
+      let d = null;
+      try { d = JSON.parse(ev.data); } catch { return; }
+      if (!d) return;
+      const t = d.type || d.kind;
+      if (t === "tick") return;
+      if (t === "done") es.close();
+      clearTimeout(state.timer);
+      state.timer = setTimeout(() => { load().catch(() => {}); }, 500);
+    };
+    es.onerror = () => { try { es.close(); } catch {} };
+    state.es.push(es);
+  }
+}
+const chips = $("win-filter").querySelectorAll(".chip");
+for (const c of chips) c.addEventListener("click", () => { for (const x of chips) x.classList.toggle("on", x === c); state.win = c.dataset.win; renderHistory(); });
+$("sort").addEventListener("change", () => { state.sort = $("sort").value; renderHistory(); });
 load().catch((err) => { $("live").textContent = "加载失败：" + err.message; });
 })();
 </script>
