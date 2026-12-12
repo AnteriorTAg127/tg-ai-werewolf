@@ -1098,8 +1098,9 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
     let board = werewolf_core::by_id(&snapshot.board_id)?;
     let actions: Vec<Action> = serde_json::from_str(&snapshot.actions).ok()?;
     let users: BTreeMap<Seat, UserId> = serde_json::from_str(&snapshot.users).ok()?;
-    // 空报名单是上一次演示/残留的快照：不恢复，按新局处理（避免带上错误的 max_days 等）。
-    if snapshot.phase == "lobby" && actions.is_empty() && users.is_empty() {
+    // 报名阶段没有任何玩家：无论 actions 里剩多少 join，都不恢复——
+    // 否则会恢复出一个 0 人「幽灵房间」（曾因残留 join 动作污染过线上库）。
+    if snapshot.phase == "lobby" && users.is_empty() {
         return None;
     }
     Some(RestoreData {
@@ -1541,6 +1542,17 @@ mod tests {
         finished.actions = "[]".to_string();
         store.save(&finished).expect("save finished");
         assert!(restore_from_store(&store, -100).is_none());
+        // 3.5) 空报名单 + 残留 join 动作：不恢复（幽灵房间回归）。
+        let mut ghost = base.clone();
+        ghost.phase = "lobby".to_string();
+        ghost.actions = r#"[{"kind":"join","seat":1}]"#.to_string();
+        ghost.users = "{}".to_string();
+        store.save(&ghost).expect("save ghost lobby");
+        assert!(
+            restore_from_store(&store, -100).is_none(),
+            "0 人报名不漏幽灵"
+        );
+
         // 4) 正常快照仍能恢复（对照组）。
         let mut healthy = base.clone();
         healthy.actions = "[]".to_string();
