@@ -643,13 +643,13 @@ mod tests {
             assert!(html.contains(hook), "页面缺少可测标记 {hook}");
         }
         for needle in [
-            "prefers-color-scheme",   // 深/浅色自适应
-            r#"aria-live="polite""#,  // 倒计时/状态播报
-            "textContent",            // 只用 textContent 写入服务端数据
+            "prefers-color-scheme",  // 深/浅色自适应
+            r#"aria-live="polite""#, // 倒计时/状态播报
+            "textContent",           // 只用 textContent 写入服务端数据
             "/healthz",
             "/api/games",
             "/replay?from=",
-            "fetch(",                 // 原生 fetch 轮询
+            "fetch(", // 原生 fetch 轮询
         ] {
             assert!(html.contains(needle), "页面缺少关键实现 {needle}");
         }
@@ -657,7 +657,10 @@ mod tests {
             !html.contains("innerHTML"),
             "禁止用 innerHTML 拼接服务端数据"
         );
-        assert!(!html.contains("http://") && !html.contains("https://"), "页面不得引用外部资源（离线可用）");
+        assert!(
+            !html.contains("http://") && !html.contains("https://"),
+            "页面不得引用外部资源（离线可用）"
+        );
     }
 
     async fn http_get(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> String {

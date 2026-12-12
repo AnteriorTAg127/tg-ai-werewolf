@@ -41,9 +41,22 @@ impl TeloxidePort {
         TeloxidePort { bot, rt, polls }
     }
 
-    /// 只允许发文字时使用的权限位（对应 `perm.unmute_scope = "text_only"`）。
-    fn text_only() -> ChatPermissions {
-        ChatPermissions::SEND_MESSAGES | ChatPermissions::ADD_WEB_PAGE_PREVIEWS
+    /// 发言窗口内的权限：文字 + 表情贴纸/GIF + 图片/文件/语音 + 投票 + 链接预览。
+    ///
+    /// 之前只给 `SEND_MESSAGES`，玩家一发表情就吃
+    /// “管理员已限制您发送贴纸”；用户真机反馈后放开（R5 的“仅文字”只针对
+    /// **禁言态**，发言态本就该能发贴纸）。
+    fn speaker_permissions() -> ChatPermissions {
+        ChatPermissions::SEND_MESSAGES
+            | ChatPermissions::SEND_POLLS
+            | ChatPermissions::SEND_OTHER_MESSAGES
+            | ChatPermissions::ADD_WEB_PAGE_PREVIEWS
+            | ChatPermissions::SEND_AUDIOS
+            | ChatPermissions::SEND_DOCUMENTS
+            | ChatPermissions::SEND_PHOTOS
+            | ChatPermissions::SEND_VIDEOS
+            | ChatPermissions::SEND_VIDEO_NOTES
+            | ChatPermissions::SEND_VOICE_NOTES
     }
 }
 
@@ -85,7 +98,7 @@ impl BotPort for TeloxidePort {
         };
         let bot = self.bot.clone();
         let permissions = if can_speak {
-            Self::text_only()
+            Self::speaker_permissions()
         } else {
             ChatPermissions::empty()
         };
@@ -233,5 +246,24 @@ impl BotPort for TeloxidePort {
         {
             tracing::warn!(%err, chat, poll_id, "关闭投票失败");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaker_permissions_allow_stickers_and_media() {
+        let p = TeloxidePort::speaker_permissions();
+        for flag in [
+            ChatPermissions::SEND_MESSAGES,
+            ChatPermissions::SEND_OTHER_MESSAGES,
+            ChatPermissions::SEND_PHOTOS,
+            ChatPermissions::SEND_POLLS,
+        ] {
+            assert!(p.contains(flag.clone()), "权限位缺失：{flag:?}");
+        }
+        assert!(ChatPermissions::empty().is_empty());
     }
 }

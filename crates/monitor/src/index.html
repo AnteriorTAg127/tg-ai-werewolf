@@ -129,15 +129,17 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:12px 15px}
 .stat{background:var(--panel-2);border:1px solid var(--line-soft);border-radius:11px;padding:7px 9px;min-width:0}
 .stat .k{display:block;font-size:11px;font-weight:700;color:var(--fg-dim);letter-spacing:.04em}
-.stat .v{display:block;margin-top:1px;font-size:16px;font-weight:800;overflow-wrap:anywhere}
+.stat .v{display:block;margin-top:1px;font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .s{display:block;font-size:11px;font-weight:600;color:var(--fg-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat .v.ok{color:var(--ok)}
 .stat .v.bad{color:var(--bad)}
-.stat .v.mono{font-size:19px;line-height:1.25}
+.stat .v.mono{font-size:18px;line-height:1.3;font-variant-numeric:tabular-nums}
+#countdown[data-soon="true"]{color:var(--warn)}
 #countdown[data-zero="true"]{color:var(--bad)}
 
 .sec-title{display:flex;align-items:baseline;gap:8px;padding:0 15px 6px;font-size:12.5px;color:var(--fg-dim);font-weight:800;letter-spacing:.05em}
 .seats{
-  display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:8px;
+  display:grid;grid-template-columns:repeat(var(--cols,5),minmax(0,1fr));gap:8px;
   padding:0 15px 14px;
 }
 .seat{
@@ -146,7 +148,10 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
   background:var(--panel-2);transition:border-color .15s,background .15s;
 }
 .seat-no{font-size:15px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
-.seat-marks{min-height:13px;font-size:11px;line-height:13px;letter-spacing:-.5px}
+.seat-marks{display:flex;align-items:center;justify-content:center;gap:3px;min-height:14px;line-height:1}
+.ic{display:block;flex:0 0 auto}
+.ic-crown{color:var(--gold)}
+.ic-robot{color:var(--acc)}
 .seat[data-sheriff="true"]{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 10%,var(--panel-2))}
 .seat[data-ai="true"]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,var(--panel-2))}
 .seat[data-empty="true"]{border-style:dashed;background:transparent;opacity:.6}
@@ -154,10 +159,14 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
 .seat[data-dead="true"]{background:var(--panel-3);border-color:var(--line);opacity:.7}
 .seat[data-dead="true"] .seat-no{color:var(--fg-dim);text-decoration:line-through;text-decoration-thickness:2px}
 .seat-dead{display:none}
-.seat[data-dead="true"] .seat-dead{
-  display:block;position:absolute;inset:0;color:var(--bad);opacity:.5;
-  font-size:26px;font-weight:800;line-height:54px;text-align:center;pointer-events:none;
+/* 出局 ✕ 用两根旋转的横线画，避免依赖字体里的 U+2715 字形 */
+.seat[data-dead="true"] .seat-dead{display:block;position:absolute;inset:0;pointer-events:none}
+.seat-dead::before,.seat-dead::after{
+  content:"";position:absolute;left:26%;right:26%;top:50%;height:2px;margin-top:-1px;border-radius:2px;
+  background:var(--bad);opacity:.5;
 }
+.seat-dead::before{transform:rotate(45deg)}
+.seat-dead::after{transform:rotate(-45deg)}
 
 .timeline{
   list-style:none;margin:0;padding:0 15px 14px;display:flex;flex-direction:column;gap:6px;
@@ -305,7 +314,7 @@ footer{
       <span class="phase-badge" data-ref="phase" data-testid="phase-badge" data-tone="over">—</span>
     </header>
     <div class="stats">
-      <div class="stat"><span class="k">进度</span><span class="v" data-ref="day" data-testid="day">—</span></div>
+      <div class="stat"><span class="k">进度</span><span class="v" data-ref="day" data-testid="day">—</span><span class="s" data-ref="day-sub" data-testid="day-sub">—</span></div>
       <div class="stat"><span class="k">存活</span><span class="v ok" data-ref="alive" data-testid="alive">—</span></div>
       <div class="stat"><span class="k">死亡</span><span class="v bad" data-ref="dead" data-testid="dead">—</span></div>
       <div class="stat"><span class="k">倒计时</span><span class="v mono" data-ref="countdown" data-testid="countdown" role="timer" aria-live="polite" aria-atomic="true">—</span></div>
@@ -325,7 +334,7 @@ footer{
   <div class="seat" role="listitem" data-testid="seat" data-dead="false" data-ai="false" data-sheriff="false" data-empty="false">
     <span class="seat-no" data-ref="no">1</span>
     <span class="seat-marks" data-ref="marks" aria-hidden="true"></span>
-    <span class="seat-dead" aria-hidden="true">✕</span>
+    <span class="seat-dead" data-ref="dead-mark" aria-hidden="true"></span>
   </div>
 </template>
 
@@ -444,14 +453,87 @@ footer{
 
   function pad2(n) { return (n < 10 ? '0' : '') + String(n); }
 
-  function fmtClock(sec) {
-    if (sec === null || sec === undefined || !isFinite(sec)) { return '—'; }
-    var total = Math.max(0, Math.floor(sec));
-    var h = Math.floor(total / 3600);
-    var m = Math.floor((total % 3600) / 60);
-    var s = total % 60;
-    if (h > 0) { return h + ':' + pad2(m) + ':' + pad2(s); }
-    return pad2(m) + ':' + pad2(s);
+  // 倒计时统一按“秒”播报：< 60 秒显示 “23 秒”，否则 m:ss（仍是秒级倒数）。
+  function countdownText(sec) {
+    var total = Math.max(0, Math.ceil(sec));
+    if (total < 60) { return total + ' 秒'; }
+    var m = Math.floor(total / 60);
+    if (m < 60) { return m + ':' + pad2(total % 60); }
+    return Math.floor(m / 60) + ':' + pad2(m % 60) + ':' + pad2(total % 60);
+  }
+
+  function paintCountdown(card, sec) {
+    var text = (sec === null) ? '—' : countdownText(sec);
+    if (card.countText !== text) {
+      card.countText = text;
+      setText(card.refs.countdown, text);
+      if (sec === null) {
+        card.refs.countdown.removeAttribute('aria-label');
+      } else {
+        card.refs.countdown.setAttribute('aria-label', '剩余 ' + Math.max(0, Math.ceil(sec)) + ' 秒');
+      }
+    }
+    if (sec === null) {
+      card.refs.countdown.removeAttribute('data-zero');
+      card.refs.countdown.removeAttribute('data-soon');
+      return;
+    }
+    var left = Math.max(0, sec);
+    if (left <= 0) {
+      card.refs.countdown.setAttribute('data-zero', 'true');
+      card.refs.countdown.removeAttribute('data-soon');
+    } else {
+      card.refs.countdown.removeAttribute('data-zero');
+      if (left <= 10) {
+        card.refs.countdown.setAttribute('data-soon', 'true');
+      } else {
+        card.refs.countdown.removeAttribute('data-soon');
+      }
+    }
+  }
+
+  // 警长 👑 / AI 🤖 用内联 SVG 画，避免依赖设备上的 emoji 字体（离线可用、任意 DPI 清晰）。
+  // 语义（含 emoji 本身）保留在 aria-label / title 里。
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var ICONS = {
+    crown: [
+      { d: 'M1.6 4.6 4.4 6.9 7 2.1l2.6 4.8 2.8-2.3-1.3 6.7H2.9z', fill: true }
+    ],
+    robot: [
+      {
+        d: 'M3.3 4.5h7.4a1.7 1.7 0 0 1 1.7 1.7v4.1a1.7 1.7 0 0 1-1.7 1.7H3.3a1.7 1.7 0 0 1-1.7-1.7V6.2a1.7 1.7 0 0 1 1.7-1.7zM5.1 6.7a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zm3.8 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z',
+        fill: true,
+        evenodd: true
+      },
+      { d: 'M7 1.2v1.7', stroke: true }
+    ]
+  };
+
+  function iconSvg(name) {
+    var spec = ICONS[name] || [];
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 14 14');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('class', 'ic ic-' + name);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (var i = 0; i < spec.length; i += 1) {
+      var item = spec[i];
+      var path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', item.d);
+      if (item.stroke) {
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.3');
+        path.setAttribute('stroke-linecap', 'round');
+      } else {
+        path.setAttribute('fill', 'currentColor');
+        path.setAttribute('fill-rule', item.evenodd ? 'evenodd' : 'nonzero');
+      }
+      svg.appendChild(path);
+    }
+    return svg;
   }
 
   function fmtUptime(sec) {
@@ -633,25 +715,33 @@ footer{
       node.setAttribute('data-sheriff', sheriff === seat ? 'true' : 'false');
       node.setAttribute('data-empty', joined ? 'false' : 'true');
       setText(refs.no, seat);
-      var marks = '';
-      if (sheriff === seat) { marks += '👑'; }
-      if (joined && !human) { marks += '🤖'; }
-      setText(refs.marks, marks);
+      refs.marks.replaceChildren();
+      if (sheriff === seat) { refs.marks.appendChild(iconSvg('crown')); }
+      if (joined && !human) { refs.marks.appendChild(iconSvg('robot')); }
       var uid = model.users[String(seat)];
       var label = [];
       if (!joined) { label.push('空位'); }
       else if (uid !== undefined && uid !== null) { label.push('玩家 ' + uid); }
       else { label.push('AI 玩家'); }
       if (isDead) { label.push('已出局'); }
-      if (sheriff === seat) { label.push('警长'); }
+      if (sheriff === seat) { label.push('警长 👑'); }
+      if (joined && !human) { label.push('AI 🤖'); }
       node.title = seat + ' 号 · ' + label.join(' · ');
       node.setAttribute('aria-label', seat + ' 号，' + label.join('，'));
       frag.appendChild(node);
     }
     card.refs.seats.replaceChildren(frag);
+    card.refs.seats.style.setProperty('--cols', String(seatColumns(model.count)));
     setText(card.refs['seat-note'], model.count
       ? '1–' + model.count + ' 号 · ' + model.joined.size + ' 人入座'
       : '暂无入座信息');
+  }
+
+  // 桌面端按板子大小选列数（6/12 人两行排满），手机端 CSS 固定 4 列。
+  function seatColumns(count) {
+    if (count <= 6) { return 6; }
+    if (count <= 9) { return 5; }
+    return 6;
   }
 
   function refreshSeats(card, snap) {
