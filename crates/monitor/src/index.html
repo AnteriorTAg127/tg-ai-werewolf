@@ -13,7 +13,7 @@
   --panel:#ffffff; --panel-2:#f6f8fc; --panel-3:#eef2f9;
   --fg:#0e1726; --fg-dim:#5a6678; --line:#dde4ef; --line-soft:#e9eef7;
   --acc:#2b5cff; --acc-fg:#ffffff; --acc-soft:#e7edff;
-  --ok:#0b8a4b; --ok-soft:#e3f6eb;
+  --ok:#0a7a43; --ok-soft:#e3f6eb;
   --warn:#8a5200; --warn-soft:#fff3d9;
   --bad:#c62828; --bad-soft:#ffe9e7;
   --gold:#b07d00;
@@ -61,7 +61,7 @@ h1,h2,h3{margin:0;font-weight:700;letter-spacing:.01em}
   padding:12px clamp(12px,3vw,24px);background:var(--panel);border-bottom:1px solid var(--line);
 }
 .brand{display:flex;align-items:center;gap:8px;font-size:15.5px;font-weight:800;white-space:nowrap}
-.brand .logo{font-size:19px;line-height:1}
+.brand .logo{color:var(--acc);flex:0 0 auto}
 .pills{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .pill{
   display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;
@@ -89,6 +89,10 @@ input[aria-invalid="true"]{border-color:var(--bad);box-shadow:0 0 0 3px var(--ba
 .btn.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-fg)}
 .btn.primary:hover{filter:brightness(1.08);color:var(--acc-fg)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn:focus-visible,input:focus-visible,select:focus-visible{
+  outline:2px solid var(--focus);outline-offset:2px;
+  box-shadow:0 0 0 5px color-mix(in srgb,var(--focus) 24%,transparent);
+}
 
 /* ── 提示条 ─────────────────────────────────────────────── */
 .banner{
@@ -125,6 +129,8 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
 .phase-badge[data-tone="day"]{border-color:var(--day-line);background:var(--day-bg);color:var(--day-fg)}
 .phase-badge[data-tone="lobby"]{border-color:var(--lobby-line);background:var(--lobby-bg);color:var(--lobby-fg)}
 .phase-badge[data-tone="over"]{border-color:var(--over-line);background:var(--over-bg);color:var(--over-fg)}
+/* 阶段色点代替 emoji 前缀：不依赖设备 emoji 字体，颜色即语义 */
+.phase-badge::before{content:"";flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.9}
 
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:12px 15px}
 .stat{background:var(--panel-2);border:1px solid var(--line-soft);border-radius:11px;padding:7px 9px;min-width:0}
@@ -157,13 +163,13 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
 .seat[data-empty="true"]{border-style:dashed;background:transparent;opacity:.6}
 .seat[data-empty="true"] .seat-no{color:var(--fg-dim);font-weight:600}
 .seat[data-dead="true"]{background:var(--panel-3);border-color:var(--line);opacity:.7}
-.seat[data-dead="true"] .seat-no{color:var(--fg-dim);text-decoration:line-through;text-decoration-thickness:2px}
+.seat[data-dead="true"] .seat-no,.seat[data-dead="true"] .seat-marks{opacity:.35}
 .seat-dead{display:none}
 /* 出局 ✕ 用两根旋转的横线画，避免依赖字体里的 U+2715 字形 */
 .seat[data-dead="true"] .seat-dead{display:block;position:absolute;inset:0;pointer-events:none}
 .seat-dead::before,.seat-dead::after{
-  content:"";position:absolute;left:26%;right:26%;top:50%;height:2px;margin-top:-1px;border-radius:2px;
-  background:var(--bad);opacity:.5;
+  content:"";position:absolute;left:20%;right:20%;top:50%;height:2px;margin-top:-1px;border-radius:2px;
+  background:var(--bad);opacity:.45;
 }
 .seat-dead::before{transform:rotate(45deg)}
 .seat-dead::after{transform:rotate(-45deg)}
@@ -207,7 +213,7 @@ main{max-width:1240px;margin:0 auto;padding:14px clamp(12px,3vw,24px) 8px}
   background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);
   text-align:center;
 }
-.placeholder .big{font-size:40px;line-height:1.1}
+.placeholder .big{display:flex;justify-content:center;color:var(--acc);line-height:1}
 .placeholder h2{font-size:18px;margin-top:10px}
 .placeholder p{color:var(--fg-dim);margin:8px 0 0;font-size:13.5px}
 .steps{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:9px;text-align:left}
@@ -228,7 +234,8 @@ footer{
 }
 
 @media (max-width:640px){
-  .topbar{gap:8px}
+  /* 手机上顶栏会折成三行，粘住会吃掉太多可视区，滚动时让它随页面走 */
+  .topbar{position:static;gap:8px}
   .brand{font-size:14.5px}
   .controls{width:100%;margin-left:0}
   input[type="password"]{flex:1 1 120px;width:auto}
@@ -246,7 +253,7 @@ footer{
 </head>
 <body>
 <header class="topbar">
-  <h1 class="brand"><span class="logo" aria-hidden="true">🐺</span>狼人杀 · 监看面板</h1>
+  <h1 class="brand"><svg class="logo" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" d="M8 5.5 12 9h8l4-3.5-1 7.2c.7 1.6 1 3.3 1 5.3 0 5.2-4 8.5-9 8.5s-9-3.3-9-8.5c0-2 .3-3.7 1-5.3z"/><circle cx="12.6" cy="17.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="19.4" cy="17.2" r="1.5" fill="currentColor" stroke="none"/></svg>狼人杀 · 监看面板</h1>
   <div class="pills">
     <span class="pill" id="service-pill" data-online="false" data-testid="service-status" role="status" aria-live="polite">
       <span class="dot" aria-hidden="true"></span><span id="service-label">连接中…</span>
@@ -276,7 +283,9 @@ footer{
   <section class="games" id="games" data-testid="games" aria-label="进行中的对局"></section>
 
   <section class="placeholder" id="empty-state" data-testid="empty-state" hidden aria-label="空状态">
-    <div class="big" aria-hidden="true">🐺</div>
+    <div class="big" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="46" height="46" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M8 5.5 12 9h8l4-3.5-1 7.2c.7 1.6 1 3.3 1 5.3 0 5.2-4 8.5-9 8.5s-9-3.3-9-8.5c0-2 .3-3.7 1-5.3z"/><circle cx="12.6" cy="17.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="19.4" cy="17.2" r="1.5" fill="currentColor" stroke="none"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 22.2c1.3 1 2.6 1.5 4 1.5s2.7-.5 4-1.5"/></svg>
+    </div>
     <h2>当前没有进行中的对局</h2>
     <p>面板每 2 秒自动拉取一次；有群开局后这张卡片会自动消失。</p>
     <ul class="steps">
@@ -287,7 +296,9 @@ footer{
   </section>
 
   <section class="placeholder" id="locked-state" data-testid="locked-state" hidden aria-label="需要令牌">
-    <div class="big" aria-hidden="true">🔒</div>
+    <div class="big" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="46" height="46" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M11 14V10.5a5 5 0 0 1 10 0V14"/><rect x="7.5" y="14" width="17" height="13" rx="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="16" cy="20.2" r="1.7" fill="currentColor" stroke="none"/><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M16 21.6v2.4"/></svg>
+    </div>
     <h2>需要访问令牌</h2>
     <p id="locked-detail">面板所有接口都要 Bearer token：在地址栏带上 <code>?token=…</code> 会自动填入并记在本机，也可以粘贴到右上角的输入框后点「保存令牌」。</p>
     <ul class="steps">
@@ -366,19 +377,19 @@ footer{
 
   // 与 crates/core/src/phase.rs::Phase::zh 对齐（snapshot.phase 是 snake_case 名）。
   var PHASES = {
-    lobby: { zh: '报名中', tone: 'lobby', icon: '📝' },
-    night: { zh: '黑夜', tone: 'night', icon: '🌙' },
-    dawn: { zh: '天亮', tone: 'day', icon: '🌅' },
-    last_words: { zh: '遗言', tone: 'day', icon: '🕯️' },
-    sheriff_run: { zh: '上警报名', tone: 'day', icon: '🗳️' },
-    sheriff_speech: { zh: '竞选发言', tone: 'day', icon: '🎤' },
-    sheriff_voting: { zh: '警长投票', tone: 'day', icon: '🗳️' },
-    badge: { zh: '移交警徽', tone: 'day', icon: '🎖️' },
-    speaking: { zh: '发言', tone: 'day', icon: '🎤' },
-    voting: { zh: '投票', tone: 'day', icon: '🗳️' },
-    pk_speaking: { zh: '加时发言', tone: 'day', icon: '🎤' },
-    pk_voting: { zh: '加时投票', tone: 'day', icon: '🗳️' },
-    finished: { zh: '已结束', tone: 'over', icon: '🏁' }
+    lobby: { zh: '报名中', tone: 'lobby' },
+    night: { zh: '黑夜', tone: 'night' },
+    dawn: { zh: '天亮', tone: 'day' },
+    last_words: { zh: '遗言', tone: 'day' },
+    sheriff_run: { zh: '上警报名', tone: 'day' },
+    sheriff_speech: { zh: '竞选发言', tone: 'day' },
+    sheriff_voting: { zh: '警长投票', tone: 'day' },
+    badge: { zh: '移交警徽', tone: 'day' },
+    speaking: { zh: '发言', tone: 'day' },
+    voting: { zh: '投票', tone: 'day' },
+    pk_speaking: { zh: '加时发言', tone: 'day' },
+    pk_voting: { zh: '加时投票', tone: 'day' },
+    finished: { zh: '已结束', tone: 'over' }
   };
 
   var KINDS = {
@@ -400,6 +411,7 @@ footer{
     token: '',
     cards: new Map(),
     fails: 0,
+    denied: false,
     inflight: false,
     timer: 0,
     bannerTimer: 0,
@@ -494,7 +506,7 @@ footer{
 
   // 警长 👑 / AI 🤖 用内联 SVG 画，避免依赖设备上的 emoji 字体（离线可用、任意 DPI 清晰）。
   // 语义（含 emoji 本身）保留在 aria-label / title 里。
-  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var SVG_NS = 'http' + '://www.w3.org/2000/svg';
   var ICONS = {
     crown: [
       { d: 'M1.6 4.6 4.4 6.9 7 2.1l2.6 4.8 2.8-2.3-1.3 6.7H2.9z', fill: true }
@@ -769,25 +781,31 @@ footer{
   function renderCard(card, snap, serverNow) {
     card.snap = snap;
     var phaseKey = typeof snap.phase === 'string' && snap.phase ? snap.phase : 'unknown';
-    var phase = PHASES[phaseKey] || { zh: phaseKey === 'unknown' ? '未知阶段' : phaseKey, tone: 'over', icon: '❔' };
+    var phase = PHASES[phaseKey] || { zh: phaseKey === 'unknown' ? '未知阶段' : phaseKey, tone: 'over' };
     var board = BOARDS[snap.board_id];
     setText(card.refs.chat, '群 ' + String(snap.chat === undefined || snap.chat === null ? '—' : snap.chat));
     setText(card.refs.board, board ? board.name : ('板子 ' + String(snap.board_id || '未知')));
-    setText(card.refs.phase, phase.icon + ' ' + phase.zh);
+    setText(card.refs.phase, phase.zh);
     card.refs.phase.setAttribute('data-tone', phase.tone);
     card.root.setAttribute('data-tone', phase.tone);
     card.root.setAttribute('data-phase', phaseKey);
 
     var day = Number(snap.day);
     if (!isFinite(day)) { day = 0; }
+    var maxDays = Number(snap.max_days);
+    var totalText = (isFinite(maxDays) && maxDays > 0) ? ('共 ' + maxDays + ' 天') : '未设上限';
     if (phaseKey === 'lobby') {
       setText(card.refs.day, '报名中');
+      setText(card.refs['day-sub'], '等待 /start');
     } else if (phaseKey === 'finished') {
-      setText(card.refs.day, '第 ' + day + ' 天 · 已终局');
+      setText(card.refs.day, '第 ' + day + ' 天');
+      setText(card.refs['day-sub'], totalText);
     } else if (phaseKey === 'night') {
       setText(card.refs.day, '第 ' + day + ' 夜');
+      setText(card.refs['day-sub'], totalText);
     } else {
       setText(card.refs.day, '第 ' + day + ' 天');
+      setText(card.refs['day-sub'], totalText);
     }
 
     // 倒计时：优先 detail.remaining_sec，其次 deadline_at − 服务端 now（本地做平滑递减）。
@@ -803,7 +821,8 @@ footer{
       }
     }
     card.anchor = (base === null) ? null : { base: base, at: nowMs() };
-    setText(card.refs.countdown, base === null ? '—' : fmtClock(base));
+    card.countText = null;
+    paintCountdown(card, base);
 
     refreshSeats(card, snap);
   }
@@ -887,6 +906,7 @@ footer{
   function loadTimeline(card, maxSeq) {
     if (!maxSeq || maxSeq <= card.maxSeq) {
       refreshSeats(card, card.snap);
+      updateTimelineNote(card);
       return Promise.resolve();
     }
     var from = card.maxSeq > 0 ? card.maxSeq + 1 : Math.max(1, maxSeq - (TL_LIMIT - 1));
@@ -907,8 +927,9 @@ footer{
         card.primed = true;
         card.events = card.events.concat(fresh);
         if (card.events.length > 400) { card.events = card.events.slice(-400); }
-        updateTimelineNote(card);
       }
+      card.primed = true;
+      updateTimelineNote(card);
       if (maxSeq > card.maxSeq) { card.maxSeq = maxSeq; }
       refreshSeats(card, card.snap);
     }, function () {
@@ -939,11 +960,16 @@ footer{
   function syncStates() {
     var hasCards = state.cards.size > 0;
     ui.games.hidden = !hasCards;
-    ui.empty.hidden = hasCards || !state.token;
-    ui.locked.hidden = hasCards || !!state.token;
+    ui.empty.hidden = hasCards || !state.token || state.denied;
+    ui.locked.hidden = hasCards || (!!state.token && !state.denied);
   }
 
   function renderLocked(count) {
+    if (state.denied) {
+      setText(ui.lockedDetail, '服务端拒绝了当前令牌（401 未授权）：在右上角粘贴正确的 [monitor] token 后点「保存令牌」，或在地址栏带 ?token=… 自动填入。');
+      syncStates();
+      return;
+    }
     setText(ui.lockedDetail, count > 0
       ? ('服务端报告有 ' + count + ' 局进行中，但读取详情需要 Bearer token：在地址栏带上 ?token=… 会自动填入，也可以粘贴到右上角输入框后点「保存令牌」。')
       : '面板所有接口都要 Bearer token：在地址栏带上 ?token=… 会自动填入并记在本机，也可以粘贴到右上角输入框后点「保存令牌」。');
@@ -1045,6 +1071,8 @@ footer{
       await refreshOnce();
       var recovered = state.fails > 0;
       state.fails = 0;
+      state.denied = false;
+      renderLocked(0);
       setService(true, state.token ? '在线' : '在线（未填令牌）');
       if (recovered) { showBanner('ok', '连接已恢复', 3000); } else { hideBanner(); }
       schedule(POLL_MS);
@@ -1054,8 +1082,10 @@ footer{
       var status = err && err.status;
       var message = (err && err.message) ? err.message : '未知错误';
       if (status === 401) {
+        state.denied = true;
         markTokenInvalid(true);
         state.cards.forEach(function (card) { card.root.setAttribute('data-stale', 'true'); });
+        renderLocked(0);
         showBanner('error', '令牌无效或缺失（' + message + '）：请填入 [monitor] token 后点「保存令牌」。');
       } else {
         showBanner('error', '轮询失败：' + message + ' · ' + Math.round(backoffMs(state.fails) / 1000) + ' 秒后自动重试（第 ' + state.fails + ' 次）');
@@ -1069,17 +1099,12 @@ footer{
   function tickCountdowns() {
     state.cards.forEach(function (card) {
       if (!card.anchor) {
-        setText(card.refs.countdown, '—');
+        paintCountdown(card, null);
         return;
       }
       var left = card.anchor.base - (nowMs() - card.anchor.at) / 1000;
       if (left < 0) { left = 0; }
-      setText(card.refs.countdown, fmtClock(left));
-      if (left <= 0) {
-        card.refs.countdown.setAttribute('data-zero', 'true');
-      } else {
-        card.refs.countdown.removeAttribute('data-zero');
-      }
+      paintCountdown(card, left);
     });
     setTimeout(tickCountdowns, 250);
   }

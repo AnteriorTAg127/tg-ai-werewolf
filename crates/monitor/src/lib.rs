@@ -639,12 +639,16 @@ mod tests {
             r#"data-testid="locked-state""#,
             r#"data-testid="refresh""#,
             r#"data-testid="token-input""#,
+            r#"data-testid="event-scope""#,
+            r#"data-testid="updated""#,
+            r#"data-testid="day-sub""#,
         ] {
             assert!(html.contains(hook), "页面缺少可测标记 {hook}");
         }
         for needle in [
             "prefers-color-scheme",  // 深/浅色自适应
             r#"aria-live="polite""#, // 倒计时/状态播报
+            r#"role="timer""#,       // 倒计时语义
             "textContent",           // 只用 textContent 写入服务端数据
             "/healthz",
             "/api/games",
