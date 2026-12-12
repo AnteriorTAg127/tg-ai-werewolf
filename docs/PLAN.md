@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v1.09** | 2026-12-12 | **HTTP 传输集成测试**：新增 `crates/ai/tests/http_client.rs`——本地起 OpenAI 兼容端点，断言 `POST /v1/chat/completions`、`Authorization: Bearer`、请求体 model/system 文本，返回 content+usage 正确解析；另测 content=null 且只有 reasoning_content 时返回明确错误。连跑 10 次无 flake（修过一次服务端未读完 body 就 close 导致的 RST 竞态） |
 | **v1.08** | 2026-12-12 | **文档索引补全**：README 文档表补 QUICKSTART/FAQ/SMOKE/REHEARSAL/RELEASE_NOTES 五行；config.example 标注从「草案待审批」改为「已批准，默认值即线上默认」 |
 | **v1.07** | 2026-12-12 | **发布产物验收**：从 Release 下载 tar.gz → `sha256sum -c` 通过 → 解包 `./tg-ai-werewolf --version` = `1.3.0（MIT）`；示例配置空白名单按预期拒绝启动；填白名单后 `--check` 通过（含恢复体检「无快照」）；README 增「方式 A：下载二进制」并验证打包内容 |
 | **v1.06** | 2026-12-12 | **发布流水线**：CI 增 `publish` job（tag `v*` 触发，`contents:write`，打包 Linux x86_64 二进制 + 示例配置 + 文档 + sha256，`softprops/action-gh-release` 自动发布）；首版 tag `v1.3.0` |
