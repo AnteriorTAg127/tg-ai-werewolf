@@ -546,7 +546,9 @@ mod tests {
         store.save(&done).expect("save");
         let list = store.all().expect("all");
         assert_eq!(list.len(), 2, "历史列表要包含已结束的局");
-        assert!(list.iter().any(|s| s.game_id == "g2" && s.phase == "finished"));
+        assert!(list
+            .iter()
+            .any(|s| s.game_id == "g2" && s.phase == "finished"));
     }
 
     #[test]
