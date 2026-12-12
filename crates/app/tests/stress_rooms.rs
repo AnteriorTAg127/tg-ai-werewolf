@@ -115,8 +115,8 @@ fn run_groups(group_count: usize, budget: Duration) {
             .iter()
             .filter(|(chat, _, _, _)| {
                 store
-                    .load(&chat.to_string())
-                    .map(|s| s.phase == "finished")
+                    .latest_for_chat(*chat)
+                    .map(|s| s.map(|s| s.phase == "finished").unwrap_or(false))
                     .unwrap_or(false)
             })
             .count();
@@ -141,9 +141,13 @@ fn run_groups(group_count: usize, budget: Duration) {
             .filter(|c| *c == "unmute")
             .count();
         assert!(unmutes >= 6, "停机应解禁全员（实际 {unmutes}）：{chat}");
-        let snap = store.load(&chat.to_string()).expect("snapshot");
+        let snap = store
+            .latest_for_chat(chat)
+            .expect("snapshot")
+            .expect("有快照行");
         assert!(snap.actions.len() > 2, "动作历史应非空：{snap:?}");
-        let events = store.events(&chat.to_string()).expect("events");
+        let game_id = snap.game_id.clone();
+        let events = store.events(&game_id).expect("events");
         assert!(!events.is_empty(), "事件应落库：{chat}");
     }
 }

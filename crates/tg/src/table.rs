@@ -93,6 +93,8 @@ pub struct Table<P: BotPort> {
     dm_preflight: bool,
     /// 每轮发言条数上限（`speech.max_messages_per_turn`），重建 VoiceEngine 时沿用。
     max_messages: u8,
+    /// 第几局（每次成功开局 +1）；Room 用它判断「是不是新的一局」。
+    round_no: u64,
 }
 
 fn seed_from_clock() -> u64 {
@@ -171,6 +173,7 @@ impl<P: BotPort> Table<P> {
             sheriff_hinted: false,
             dm_preflight: false,
             max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
+            round_no: 0,
         }
     }
 
@@ -214,6 +217,7 @@ impl<P: BotPort> Table<P> {
             sheriff_hinted: false,
             dm_preflight: false,
             max_messages,
+            round_no: 1,
         };
         table.flush_after_action(None);
         table
@@ -303,6 +307,12 @@ impl<P: BotPort> Table<P> {
         Ok(filled)
     }
 
+    /// 当前是第几局（0 = 还没开过）。
+    #[must_use]
+    pub fn round_no(&self) -> u64 {
+        self.round_no
+    }
+
     /// 是否允许演示局。
     pub fn set_demo_allowed(&mut self, allowed: bool) {
         self.demo_allowed = allowed;
@@ -353,6 +363,7 @@ impl<P: BotPort> Table<P> {
             )));
         }
         let events = self.state.apply(Action::Start { seed })?;
+        self.round_no += 1;
         self.flush_after_action(Some(&events));
         // ② 开局瞬间私聊下发身份卡（推迟到下一拍就是 bug：玩家第一眼就要知道身份）。
         self.send_identity_cards();
@@ -952,7 +963,8 @@ impl<P: BotPort> Table<P> {
                 self.users.len() + self.ai_seats.len()
             ));
         }
-        if self.state.phase() != Phase::Lobby {
+        // 大厅可以开；**终局后也可以直接再开一局**（内部会 reset_round）。
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("本局已经在进行中。".to_string());
         }
         let seed = seed_from_clock();

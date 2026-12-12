@@ -276,6 +276,37 @@ impl Store {
         Ok(snapshot)
     }
 
+    /// 某个群的全部对局（最近活动倒序），用于面板/统计页历史。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn for_chat(&self, chat: i64) -> Result<Vec<Snapshot>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare(
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+             FROM games WHERE chat = ?1 ORDER BY updated_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([chat], |row| snapshot_from_row(row))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 某个群最近的一局（重启恢复用）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn latest_for_chat(&self, chat: i64) -> Result<Option<Snapshot>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare(
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+             FROM games WHERE chat = ?1 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query([chat])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(snapshot_from_row(row)?)),
+            None => Ok(None),
+        }
+    }
+
     /// 所有对局（按最近活动倒序），含已结束，用于面板历史列表。
     ///
     /// # Errors
@@ -576,6 +607,26 @@ impl Store {
     }
 }
 
+/// 行 → 快照（列顺序见各 SELECT）。
+fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
+    Ok(Snapshot {
+        game_id: row.get(0)?,
+        chat: row.get(1)?,
+        board_id: row.get(2)?,
+        phase: row.get(3)?,
+        max_days: row.get(4)?,
+        day: row.get(5)?,
+        actions: row.get(6)?,
+        users: row.get(7)?,
+        deadline_at: row.get(8)?,
+        sheriff: row.get(9)?,
+        alive: row.get(10)?,
+        roles: row.get(11)?,
+        votes: row.get(12)?,
+        winner: row.get(13)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +792,34 @@ mod tests {
         assert!(store.load("run").is_ok(), "未结束的局保留");
         assert!(store.load("done").is_err(), "老 finished 被清");
         assert_eq!(store.purge_finished(0).expect("off"), 0, "0 = 不清理");
+    }
+
+    #[test]
+    fn multi_round_history_stays_separate() {
+        let store = Store::open_in_memory().expect("open");
+        let mut first = snap("night", 1);
+        first.game_id = "-100-1".to_string();
+        let mut second = snap("finished", 2);
+        second.game_id = "-100-2".to_string();
+        second.winner = Some("good".to_string());
+        store.save(&first).expect("save1");
+        store
+            .append_event("-100-1", 1, "{\"kind\":\"first\"}")
+            .expect("e1");
+        store.save(&second).expect("save2");
+        store
+            .append_event("-100-2", 1, "{\"kind\":\"second\"}")
+            .expect("e2");
+        let rows = store.for_chat(-100).expect("for_chat");
+        assert_eq!(rows.len(), 2, "同一群的每局各一行，不互相覆盖");
+        let latest = store.latest_for_chat(-100).expect("latest").expect("有行");
+        assert_eq!(latest.game_id, "-100-2", "重启恢复取最新一局");
+        assert_eq!(store.events("-100-1").expect("events1").len(), 1);
+        assert_eq!(
+            store.events("-100-2").expect("events2").len(),
+            1,
+            "事件按局隔离"
+        );
     }
 
     #[test]

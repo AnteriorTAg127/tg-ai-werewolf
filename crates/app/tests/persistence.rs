@@ -119,9 +119,13 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         is_admin: false,
         text: "状态".to_string(),
     });
-    let snapshot = store.load(&CHAT.to_string()).expect("快照已落库");
+    let snapshot = store
+        .latest_for_chat(CHAT)
+        .expect("快照已落库")
+        .expect("有快照行");
+    let game_id = snapshot.game_id.clone();
     assert!(!snapshot.actions.is_empty());
-    let events_before = store.events(&CHAT.to_string()).expect("events");
+    let events_before = store.events(&game_id).expect("events");
     assert!(!events_before.is_empty(), "事件已增量落库");
     assert!(
         events_before.windows(2).all(|w| w[0].0 < w[1].0),
@@ -165,7 +169,7 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         is_admin: false,
         text: "状态".to_string(),
     });
-    let events_after = store.events(&CHAT.to_string()).expect("events");
+    let events_after = store.events(&game_id).expect("events");
     assert!(events_after.len() >= events_before.len(), "事件不丢");
     assert_eq!(
         events_after[0].0, events_before[0].0,

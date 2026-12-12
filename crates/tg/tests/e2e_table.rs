@@ -379,7 +379,14 @@ fn second_round_keeps_ai_seats() {
         }
     }
     assert_eq!(table.state().phase(), Phase::Finished);
-    table.start(13).expect("AI 座位保留后再开局");
+    let admin = user_of(1);
+    assert!(
+        matches!(
+            table.run_command(admin, true, "/start"),
+            CommandOutcome::Ok(_)
+        ),
+        "终局后 /start 命令必须能开第二局"
+    );
     assert_eq!(table.state().phase(), Phase::Night);
     assert_eq!(table.state().players().len(), 9);
 }

@@ -176,6 +176,8 @@ pub struct RestoreData {
     pub max_messages: u8,
     /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
     pub side_rules: werewolf_core::SideRules,
+    /// 最近一局的 game_id（恢复后继续写同一行）。
+    pub game_id: String,
     /// 投票介质（`vote.mode`）。
     pub vote_mode: werewolf_tg::VoteMode,
 }
@@ -222,6 +224,19 @@ pub struct Room<P: BotPort> {
     ai_fill: bool,
     /// 本局发言文本（AI 的公开上下文；人类发言与 AI 代发都记在这里）。
     speech_log: Vec<String>,
+    /// 本局唯一的 game_id（`{chat}-{毫秒时间戳}`）；换局时更换，多局历史互不覆盖。
+    game_id: String,
+    /// 已同步到的开局序号（`Table::round_no`）。
+    round_no: u64,
+}
+
+/// 生成一局唯一的 game_id。
+fn new_game_id(chat: ChatId) -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{chat}-{ms}")
 }
 
 impl<P: BotPort> Room<P> {
@@ -265,6 +280,8 @@ impl<P: BotPort> Room<P> {
             reviewed: false,
             ai_fill: false,
             speech_log: Vec::new(),
+            game_id: new_game_id(chat),
+            round_no: 0,
         }
     }
 
@@ -294,7 +311,7 @@ impl<P: BotPort> Room<P> {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.table.state();
         Snapshot {
-            game_id: self.table.chat_id().to_string(),
+            game_id: self.game_id.clone(),
             chat: self.table.chat_id(),
             board_id: state.board().id.to_string(),
             phase: serde_json::to_value(state.phase())
@@ -423,6 +440,7 @@ impl<P: BotPort> Room<P> {
         port: P,
         data: RestoreData,
     ) -> Self {
+        let game_id = data.game_id.clone();
         let mut table = Table::restore(
             werewolf_tg::TableRestore {
                 board: data.board,
@@ -465,6 +483,8 @@ impl<P: BotPort> Room<P> {
             reviewed: false,
             ai_fill: false,
             speech_log: Vec::new(),
+            game_id,
+            round_no: 0,
         }
     }
 
@@ -686,15 +706,17 @@ impl<P: BotPort> Room<P> {
             self.table.state().day(),
             self.table.speaker(),
         );
+        // 换局（/start 成功开新一局）：换 game_id、清上一局的复盘/播报/发言簿。
+        if self.table.round_no() != self.round_no {
+            self.round_no = self.table.round_no();
+            self.game_id = new_game_id(self.table.chat_id());
+            self.events_persisted = 0;
+            self.reviewed = false;
+            self.narrated.clear();
+            self.speech_log.clear();
+            self.last_board = None;
+        }
         if stamp != self.stamp {
-            // 终局 → 下一局（大厅已被 reset 成夜晚）：清掉上一局的复盘/播报/发言簿，
-            // 否则第二局的复盘会被 reviewed=true 吞掉、法官播报也会被去重键挡住。
-            if self.stamp.0 == Phase::Finished && stamp.0 != Phase::Finished {
-                self.reviewed = false;
-                self.narrated.clear();
-                self.speech_log.clear();
-                self.last_board = None;
-            }
             self.stamp = stamp;
             self.started = Instant::now();
             self.countdown_announced = false;
@@ -882,7 +904,7 @@ impl<P: BotPort> Room<P> {
             return;
         };
         let store = self.persist.as_ref().map(|p| p.store.clone());
-        let game_id = self.table.chat_id().to_string();
+        let game_id = self.game_id.clone();
         if let Some(text) = ai.review(&self.table, store.as_deref(), &game_id) {
             self.table.say(&format!("🧠 复盘：{text}"));
         }
@@ -1104,7 +1126,7 @@ fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
 /// 从快照库恢复某个群的未完成局；没有或已结束则 `None`。
 #[must_use]
 pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option<RestoreData> {
-    let snapshot = store.load(&chat.to_string()).ok()?;
+    let snapshot = store.latest_for_chat(chat).ok()??;
     if snapshot.phase == "finished" {
         return None;
     }
@@ -1126,6 +1148,7 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
         max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
         side_rules: werewolf_core::SideRules::default(),
         vote_mode: werewolf_tg::VoteMode::default(),
+        game_id: snapshot.game_id,
     })
 }
 
@@ -1273,6 +1296,63 @@ mod tests {
         assert_eq!(count(&bot), 1, "剩余 1 秒应播报一次");
         room.tick();
         assert_eq!(count(&bot), 1, "同一阶段不重复播报");
+    }
+
+    #[test]
+    fn second_round_gets_new_game_id() {
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::by_id("nine").expect("nine"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot,
+            Timings::uniform(1_000),
+        );
+        for seat in 1..=9 {
+            let user = 1000 + i64::from(seat);
+            room.table_mut().seat(seat, user).expect("入座");
+            room.table_mut().note_dm(user);
+        }
+        room.table_mut().start(7).expect("开局");
+        let wolf = room
+            .table()
+            .state()
+            .players()
+            .iter()
+            .find(|p| p.role == werewolf_core::Role::Wolf)
+            .map(|p| p.seat)
+            .expect("有狼");
+        let mut guard = 0;
+        while room.table().state().phase() != Phase::Finished && guard < 200 {
+            guard += 1;
+            if let Some(victim) = room
+                .table()
+                .state()
+                .players()
+                .iter()
+                .find(|p| p.alive && p.role != werewolf_core::Role::Wolf)
+                .map(|p| p.seat)
+            {
+                let _ = room.table_mut().act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(victim),
+                    },
+                );
+            }
+            let _ = room.table_mut().act(None, Action::Advance);
+        }
+        assert_eq!(room.table().state().phase(), Phase::Finished, "应打完一局");
+        let first = room.snapshot().game_id;
+        room.handle(RoomCmd::Text {
+            user: 1,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table().state().phase(), Phase::Night, "再开一局");
+        let second = room.snapshot().game_id;
+        assert_ne!(first, second, "第二局必须换 game_id，否则历史互相覆盖");
     }
 
     #[test]
