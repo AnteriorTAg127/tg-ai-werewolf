@@ -10,7 +10,7 @@
 |---|---|---|
 | 1.1 | `cargo fmt --all -- --check` | 无输出、退出码 0 |
 | 1.2 | `cargo clippy --workspace --all-targets -- -D warnings` | 无 warning |
-| 1.3 | `cargo test --workspace` | 173 例全绿（core 规则向量 / tg 主持 / app 房间 / ai） |
+| 1.3 | `cargo test --workspace` | 208 例全绿（core 规则向量 / tg 主持 / app 房间 / ai） |
 | 1.4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 无文档警告 |
 | 1.5 | CI（GitHub Actions `check`） | 最新 main 绿 |
 | 1.6 | `WEREWOLF_FUZZ_SEEDS=20000 cargo test --release -p werewolf-core --test fuzz_actions` | 深度浸泡：20000 种子 × 400 动作，无 panic（本机 0.8s） |
@@ -36,6 +36,12 @@
 | 3.5 | `/vote 12` 或投票按钮/原生投票 | 计票正确；平票→PK；再平→无人出局 |
 | 3.6 | 猎人死亡 | 私聊 `/shoot 座位`，超时自动放弃 |
 | 3.7 | 游戏结束 | 公布胜负与复盘；全员解除禁言 |
+| 3.8 | 第 1 夜与第 2 夜各看一次私聊 | 狼人（含队友列表）/预言家/女巫/守卫**每夜**都收到行动提示 |
+| 3.9 | 狼人 `/kill 4` 后问女巫 | 女巫私聊收到「4 号被狼人刀了」 |
+| 3.10 | 白天轮到你发言 | 私聊收到「🎤 轮到你发言（第 N 天，X 号）」 |
+| 3.11 | 投票开启 | 每个存活玩家私聊收到「🗳 投票开始」 |
+| 3.12 | 私聊 `/my` | 身份卡 + 当前阶段能做什么（狼人看到 /kill，女巫看到刀口） |
+| 3.13 | 发 `/history` | 私聊回「本群最近 N 局」，每行含板子/天数/胜负 |
 
 ## 4. 变体（可选抽查）
 
