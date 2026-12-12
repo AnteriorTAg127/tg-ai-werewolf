@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use werewolf_monitor::{MonitorConfig, serve};
+use werewolf_monitor::{AdminRequest, MonitorConfig, serve_with_admin};
 use werewolf_store::{Snapshot, Store};
 
 #[tokio::main]
@@ -134,13 +134,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     println!("面板：http://127.0.0.1:8990/?token=demo");
-    serve(
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AdminRequest>();
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            println!(
+                "[demo] 面板操作：chat={} action={} seat={:?}（演示模式不执行）",
+                req.chat, req.action, req.seat
+            );
+        }
+    });
+    serve_with_admin(
         store,
         MonitorConfig {
             bind: "0.0.0.0:8990".into(),
             token: "demo".into(),
             expose_ai_prompts: true,
         },
+        Some(tx),
     )
     .await?;
     Ok(())

@@ -276,12 +276,49 @@ async fn run() -> Result<()> {
             token,
             expose_ai_prompts: config.monitor.expose_ai_prompts,
         };
+        // 面板操作通道：面板只发意图，真正执行仍在房间线程里（复用管理员命令链路）。
+        let (admin_tx, mut admin_rx) =
+            tokio::sync::mpsc::unbounded_channel::<werewolf_monitor::AdminRequest>();
+        if config.monitor.allow_admin {
+            let rooms_ctl = Arc::clone(&rooms);
+            tokio::spawn(async move {
+                while let Some(req) = admin_rx.recv().await {
+                    let text = match req.action.as_str() {
+                        "finish" => "/werewolf end".to_string(),
+                        "unlock_all" => "/werewolf unlock-all".to_string(),
+                        "kick" => match req.seat {
+                            Some(seat) if (1..=20).contains(&seat) => {
+                                format!("/werewolf kick {seat}")
+                            }
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    let ok = match rooms_ctl.lock().expect("rooms").get(&req.chat) {
+                        Some(room) => room.admin(text),
+                        None => false,
+                    };
+                    info!(chat = req.chat, action = %req.action, ok, "面板操作已下发");
+                }
+            });
+        }
         let store_m = Arc::clone(&store);
+        let admin = config
+            .monitor
+            .allow_admin
+            .then_some(admin_tx)
+            .filter(|tx| !tx.is_closed());
         tokio::spawn(async move {
             // 旧进程刚退出时端口可能还没释放：重试几次再放弃（重启自愈）。
             let mut last_err = None;
             for attempt in 1..=5u32 {
-                match werewolf_monitor::serve(Arc::clone(&store_m), cfg.clone()).await {
+                match werewolf_monitor::serve_with_admin(
+                    Arc::clone(&store_m),
+                    cfg.clone(),
+                    admin.clone(),
+                )
+                .await
+                {
                     Ok(()) => return,
                     Err(err) => {
                         last_err = Some(err);

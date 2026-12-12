@@ -386,6 +386,10 @@ pub struct Llm {
     pub persona_per_seat: bool,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// `[monitor]`
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
@@ -398,6 +402,9 @@ pub struct Monitor {
     pub token: String,
     /// A55 面板可见完整 prompt。
     pub expose_ai_prompts: bool,
+    /// A60 面板操作台（结束本局/全员解禁/踢座位）；关掉即纯只读。
+    #[serde(default = "yes")]
+    pub allow_admin: bool,
 }
 
 /// `[storage]`
@@ -516,6 +523,7 @@ impl Default for Config {
                 bind: "127.0.0.1:8787".into(),
                 token: String::new(),
                 expose_ai_prompts: true,
+                allow_admin: true,
             },
             storage: Storage {
                 path: "data/werewolf.db".into(),
@@ -647,6 +655,19 @@ mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../../../docs/config.example.toml");
+
+    #[test]
+    fn monitor_allow_admin_defaults_on_when_absent() {
+        // 旧配置文件没有 allow_admin 这一行，也要默认开启操作台。
+        let cfg = Config::decode("").expect("空配置可解析");
+        assert!(cfg.monitor.allow_admin);
+        assert!(
+            !Config::decode("[monitor]\nallow_admin = false")
+                .expect("解析")
+                .monitor
+                .allow_admin
+        );
+    }
 
     #[test]
     fn example_matches_defaults() {

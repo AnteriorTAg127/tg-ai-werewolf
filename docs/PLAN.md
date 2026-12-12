@@ -346,6 +346,7 @@ Night(n) ──结算──▶ …直至 WinCheck / max_days
 | A57 | `storage.retain_days` | `30` | 对局与 prompt 日志保留 | 30 天 |
 | A58 | `bot.language` | `zh-CN` | 文案语言 | 中文 |
 | A59 | `bot.state_board_edit_interval_ms` | `3000` | 状态板合并编辑间隔 | 3 s |
+| A60 | `monitor.allow_admin` | `true` | 面板操作台（结束本局/全员解禁/踢座位） | 关掉即纯只读 |
 | A60 | `telegram.require_privacy_mode_off` | `true` | 启动自检：未关 privacy 直接报错 | 强制 |
 
 > 审批方式：直接在表里圈「改/保留」，或对我说「A11 改 90 秒，A32 改 12 人默认开」这类指令，我按你的批注更新为 v0.2 并锁定。
@@ -460,6 +461,7 @@ tg-ai-werewolf/
 | `GET /api/games/{id}` | 单局详情：快照、已落库事件数、Trace 数、是否结束 |
 | `GET /api/games/{id}/replay?from=&to=` | 回放：按序号区间返回事件（时间轴拖动 = 改 `from`） |
 | `GET /api/games/{id}/prompts` | AI 每次决策的 prompt/响应（`monitor.expose_ai_prompts=false` 时只回 `enabled:false`） |
+| `POST /api/games/{id}/admin` | 面板操作台：`{"action":"finish"\|"unlock_all"\|"kick","seat":7}`；202=已下发，501=只读面板（`allow_admin=false` 或未接 Bot 进程） |
 | `GET /api/games/{id}/stream` | SSE 实时流：每 400ms 拉增量；支持 `Last-Event-ID`/`?from=` 续传，终局补推完余量后发 `done` 关流 |
 
 - 鉴权：`Authorization: Bearer <token>`；`EventSource` 不能带 header，故同时接受 `?token=`；默认仅 `127.0.0.1:8787`，公网必须反代 + TLS。
@@ -551,6 +553,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v0.93** | 2026-12-12 | **面板操作台**：`POST /api/games/{id}/admin`（`finish`/`unlock_all`/`kick`，202 下发、501 只读、401 无 token）+ `monitor.allow_admin`（A60）；执行侧新增 `RoomCmd::Admin{text}`（等价管理员在群里发命令），面板 → mpsc → 房间线程复用 `run_command`；演示面板带 stub 通道并打印操作 |
 | **v0.81** | 2026-12-12 | **「默认禁言」语义修正**：真机反馈“小号发言结束后还能说话”。根因是 `Phase::Finished` 把入座玩家全部放行 + 入座时禁言；改为：**入座即禁言**（`join_as_player` 立刻 `restrict_text(false)`，管理员豁免）、**局终保持禁言**（需要放行由管理员 `/unlock-all`）；同步 `docs/TESTVECTORS.md` §6 矩阵与 FAQ 1c，更新 6 个测试；182 测试全过 |
 | v0.1-draft | 2026-12-11 | 首版，含 8 项需求问答结论；待审批 |
 | v0.2-draft | 2026-12-11 | 增补 §4.1 夜间结算算法与不变量 I1–I4、§7.3 全流程调用预算表；交付 `NOTICE`/`LICENSES/`/`LICENSE`/`docs/RULES.md`/`docs/UPSTREAM.md`/`docs/config.example.toml`/`docs/TESTVECTORS.md`/`README.md`；§9 键名与 TOML 样例对齐（60/60，A1–A60 无缺号）；审批项新增 B9（规则裁定）、B10（刀毒同人死因） |

@@ -160,6 +160,8 @@ bind = "127.0.0.1:8787"
 token = ""
 # A55 面板是否可见 AI 完整 prompt（god view，含私密信息）
 expose_ai_prompts = true
+# A60 面板操作台（结束本局 / 全员解禁 / 踢座位，走管理员命令链路）；false = 纯只读
+allow_admin = true
 
 [storage]
 # A56 [BOOT] SQLite 路径

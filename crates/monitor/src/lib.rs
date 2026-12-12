@@ -19,7 +19,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
 use serde_json::{Value, json};
@@ -42,12 +42,36 @@ struct App {
     started: std::time::Instant,
     token: String,
     expose_ai_prompts: bool,
+    admin: Option<AdminSender>,
 }
+
+/// 面板下发给房间的一条管理员操作。
+#[derive(Clone, Debug)]
+pub struct AdminRequest {
+    /// 群/频道 id（房间键）。
+    pub chat: i64,
+    /// 动作：`finish` / `unlock_all` / `kick`。
+    pub action: String,
+    /// `kick` 的目标座位。
+    pub seat: Option<u8>,
+}
+
+/// 面板 → 房间的控制通道。
+pub type AdminSender = tokio::sync::mpsc::UnboundedSender<AdminRequest>;
 
 /// 启动面板；`Err` 为端口占用/权限等 IO 失败。
 pub async fn serve(store: Arc<Store>, config: MonitorConfig) -> std::io::Result<()> {
+    serve_with_admin(store, config, None).await
+}
+
+/// 带操作通道的启动（Bot 进程里用；独立只读面板传 `None`）。
+pub async fn serve_with_admin(
+    store: Arc<Store>,
+    config: MonitorConfig,
+    admin: Option<AdminSender>,
+) -> std::io::Result<()> {
     let listener = TcpListener::bind(&config.bind).await?;
-    serve_on(listener, store, config).await
+    serve_on_with_admin(listener, store, config, admin).await
 }
 
 /// 在已绑定的 listener 上启动（测试/自定义端口复用）。
@@ -56,12 +80,23 @@ pub async fn serve_on(
     store: Arc<Store>,
     config: MonitorConfig,
 ) -> std::io::Result<()> {
+    serve_on_with_admin(listener, store, config, None).await
+}
+
+/// 在已绑定的 listener 上启动（可带操作通道）。
+pub async fn serve_on_with_admin(
+    listener: TcpListener,
+    store: Arc<Store>,
+    config: MonitorConfig,
+    admin: Option<AdminSender>,
+) -> std::io::Result<()> {
     assert!(!config.token.trim().is_empty(), "面板 token 不能为空");
     let state = Arc::new(App {
         store,
         started: std::time::Instant::now(),
         token: config.token.clone(),
         expose_ai_prompts: config.expose_ai_prompts,
+        admin,
     });
     let app = Router::new()
         .route("/", get(index))
@@ -71,10 +106,57 @@ pub async fn serve_on(
         .route("/api/games/{id}/stream", get(stream_events))
         .route("/api/games/{id}/replay", get(replay))
         .route("/api/games/{id}/prompts", get(prompts))
+        .route("/api/games/{id}/admin", post(admin_action))
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
         .with_state(state);
     tracing::info!(bind = %config.bind, "监看面板已启动（Bearer 鉴权）");
     axum::serve(listener, app).await
+}
+
+#[derive(serde::Deserialize)]
+struct AdminBody {
+    action: String,
+    seat: Option<u8>,
+}
+
+/// `POST /api/games/{id}/admin`：把操作转给 Bot 进程里的房间（异步执行，202）。
+async fn admin_action(
+    State(state): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<AdminBody>,
+) -> Response {
+    if !authorized(&state, &headers, &q) {
+        return unauthorized();
+    }
+    if !matches!(body.action.as_str(), "finish" | "unlock_all" | "kick") {
+        return (
+            StatusCode::BAD_REQUEST,
+            "action 只支持 finish / unlock_all / kick",
+        )
+            .into_response();
+    }
+    let snap = match state.store.load(&id) {
+        Ok(s) => s,
+        Err(_) => return (StatusCode::NOT_FOUND, "没这局").into_response(),
+    };
+    let Some(admin) = state.admin.as_ref() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "该面板是只读模式（未接 Bot 进程）",
+        )
+            .into_response();
+    };
+    let req = AdminRequest {
+        chat: snap.chat,
+        action: body.action,
+        seat: body.seat,
+    };
+    match admin.send(req) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({"ok": true}))).into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Bot 进程未接收操作").into_response(),
+    }
 }
 
 async fn index() -> Html<&'static str> {
@@ -115,6 +197,7 @@ fn build_healthz(state: &App) -> serde_json::Value {
     serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "admin": state.admin.is_some(),
         "uptime_sec": state.started.elapsed().as_secs(),
         "now": now,
         "games": games,
@@ -402,6 +485,7 @@ mod tests {
             started: std::time::Instant::now(),
             token: "secret-token".to_string(),
             expose_ai_prompts: true,
+            admin: None,
         }
     }
 
@@ -437,6 +521,7 @@ mod tests {
             started: std::time::Instant::now(),
             token: "t".to_string(),
             expose_ai_prompts: false,
+            admin: None,
         };
         let value = build_healthz(&state);
         assert_eq!(value["status"], "ok");
@@ -605,6 +690,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_requires_token_and_readonly_mode() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        saved_snapshot(&store);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t0k".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        let body = r#"{"action":"finish"}"#;
+        let no_token = http_post(addr, "/api/games/g1/admin", body).await;
+        assert!(no_token.starts_with("HTTP/1.1 401"), "{no_token}");
+        let readonly = http_post(addr, "/api/games/g1/admin?token=t0k", body).await;
+        assert!(
+            readonly.starts_with("HTTP/1.1 501"),
+            "只读面板应 501：{readonly}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_dispatches_to_room_channel() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        saved_snapshot(&store);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t0k".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on_with_admin(
+            listener,
+            Arc::clone(&store),
+            cfg,
+            Some(tx),
+        ));
+        let resp = http_post(
+            addr,
+            "/api/games/g1/admin?token=t0k",
+            r#"{"action":"finish"}"#,
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 202"), "{resp}");
+        let req = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("2 秒内应收到操作")
+            .expect("channel");
+        assert_eq!(req.chat, -7);
+        assert_eq!(req.action, "finish");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn http_auth_and_static_index() {
         let store = Arc::new(Store::open_in_memory().expect("store"));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -680,6 +822,39 @@ mod tests {
             !html.contains("http://") && !html.contains("https://"),
             "页面不得引用外部资源（离线可用）"
         );
+    }
+
+    async fn http_post(addr: std::net::SocketAddr, path: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.expect("write");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read");
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn saved_snapshot(store: &Store) {
+        store
+            .save(&werewolf_store::Snapshot {
+                game_id: "g1".to_string(),
+                chat: -7,
+                board_id: "six".to_string(),
+                phase: "night".to_string(),
+                max_days: 99,
+                day: 1,
+                sheriff: None,
+                actions: "[]".to_string(),
+                users: "{}".to_string(),
+                deadline_at: None,
+                alive: "[]".to_string(),
+                roles: "{}".to_string(),
+                votes: "[]".to_string(),
+            })
+            .expect("save");
     }
 
     async fn http_get(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> String {

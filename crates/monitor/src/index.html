@@ -322,6 +322,10 @@ header h3{font-size:14px;letter-spacing:.04em}
         <button class="btn" id="btn-token2" data-testid="token-input">令牌</button>
         <button class="btn" id="btn-export">导出 JSON</button>
         <button class="btn" id="btn-link">复制链接</button>
+        <span class="vsep"></span>
+        <button class="btn danger" id="admin-finish" hidden>结束本局</button>
+        <button class="btn" id="admin-unlock" hidden>全员解禁</button>
+        <button class="btn" id="admin-kick" hidden>踢座位</button>
         <button class="btn primary" id="refresh" data-testid="refresh">刷新</button>
       </div>
     </div>
@@ -497,7 +501,7 @@ const KIND_TONE = [
 const kindCls = (k) => KIND_TONE.find(([re]) => re.test(k || ""))?.[1] || "";
 
 const state = {
-  rolesVisible: true,
+  rolesVisible: true, adminEnabled: false,
   scope: "active", replay: null,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
@@ -593,6 +597,8 @@ function renderGames() {
 function renderHeader(snap, detail) {
   const phase = snap.phase || "unknown";
   $("gtitle").textContent = "对局 #" + (snap.game_id ?? "—");
+  const live = snap.phase !== "finished" && state.adminEnabled;
+  for (const id of ["admin-finish", "admin-unlock", "admin-kick"]) $(id).hidden = !live;
   $("gsub").replaceChildren();
   const pill = el("span", "pill"); pill.dataset.testid = "phase-badge"; pill.dataset.tone = PHASE_TONE[phase] || "over";
   pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[phase] || phase));
@@ -749,6 +755,7 @@ async function loadEvents(from) {
 async function refresh() {
   try {
     const h = await api("/healthz");
+    state.adminEnabled = !!h.admin;
     setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
     setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
     state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));
@@ -939,6 +946,27 @@ function bind() {
     store.theme = cur === "dark" ? "light" : "dark"; applyTheme();
   });
   $("btn-prompts").addEventListener("click", () => { state.promptsLoaded = false; loadPrompts(); });
+  const adminPost = async (action, seat) => {
+    if (!state.current) return;
+    try {
+      const r = await fetch(`/api/games/${encodeURIComponent(state.current)}/admin?token=${encodeURIComponent(state.token)}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, seat: seat ?? null }),
+      });
+      if (r.status === 202) { toast("已下发：" + action); setTimeout(refresh, 400); }
+      else { toast("操作失败：" + (await r.text()).slice(0, 80)); }
+    } catch (e) { toast("操作失败：" + (e.message || e)); }
+  };
+  $("admin-finish").addEventListener("click", () => {
+    if (confirm("结束本局？以「管理员结束」终局，玩家仍保持禁言。")) adminPost("finish");
+  });
+  $("admin-unlock").addEventListener("click", () => {
+    if (confirm("给所有人解禁？对局继续进行，但不再限制群内发言。")) adminPost("unlock_all");
+  });
+  $("admin-kick").addEventListener("click", () => {
+    const seat = Number(prompt("踢出哪个座位？（仅报名阶段可用）", ""));
+    if (Number.isInteger(seat) && seat > 0) adminPost("kick", seat);
+  });
   $("btn-export").addEventListener("click", async () => {
     try {
       const d = await api("/api/games/" + encodeURIComponent(state.current));

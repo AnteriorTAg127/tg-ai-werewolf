@@ -31,6 +31,11 @@ pub enum RoomCmd {
         /// 原文。
         text: String,
     },
+    /// 面板操作台下发的一条管理员命令（等价于管理员在群里发这行字）。
+    Admin {
+        /// 原文，如 `/werewolf end`。
+        text: String,
+    },
     /// 一条 `PollAnswer`。
     PollAnswer {
         /// 投票者。
@@ -259,6 +264,15 @@ impl<P: BotPort> Room<P> {
 
     /// 处理一条消息；返回 `None` 表示该关闭房间。
     pub fn handle(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
+        // 面板操作台：以“管理员在群里发这句话”的形式复用同一条命令链路。
+        let cmd = match cmd {
+            RoomCmd::Admin { text } => RoomCmd::Text {
+                user: 0,
+                is_admin: true,
+                text,
+            },
+            other => other,
+        };
         let before = self.stamp;
         let reply = self.handle_inner(cmd);
         self.drive_ai();
@@ -464,6 +478,8 @@ impl<P: BotPort> Room<P> {
 
     fn handle_inner(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
         match cmd {
+            // 已在 `handle` 里归一化成 `Text`，不会走到这里。
+            RoomCmd::Admin { .. } => None,
             RoomCmd::Text {
                 user,
                 is_admin,
@@ -777,6 +793,11 @@ impl RoomHandle {
     #[must_use]
     pub fn send(&self, cmd: RoomCmd) -> bool {
         self.tx.send(cmd).is_ok()
+    }
+
+    /// 面板操作台：以管理员身份执行一行命令（忽略失败）。
+    pub fn admin(&self, text: impl Into<String>) -> bool {
+        self.tx.send(RoomCmd::Admin { text: text.into() }).is_ok()
     }
 
     /// 投递 [`RoomCmd::Close`]（忽略失败）。
