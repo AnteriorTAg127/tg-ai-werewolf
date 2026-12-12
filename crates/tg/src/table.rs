@@ -914,7 +914,7 @@ impl<P: BotPort> Table<P> {
             _ => None,
         };
         if let Some(hint) = hint {
-            text.push_str("\n");
+            text.push('\n');
             text.push_str(&hint);
         }
         if self.state.speaker() == Some(seat) {
