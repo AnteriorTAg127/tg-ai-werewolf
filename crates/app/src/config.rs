@@ -537,6 +537,24 @@ impl Default for Config {
     }
 }
 
+/// 校验一个形如 `scheme://host:port/path` 的 URL（启动前体检用）。
+fn check_url(value: &str, schemes: &[&str]) -> Result<(), String> {
+    if value.trim() != value || value.chars().any(char::is_whitespace) {
+        return Err(format!("({value}) 含空白字符"));
+    }
+    let Some((scheme, _rest)) = value.split_once("://") else {
+        return Err(format!("({value}) 缺少 scheme://"));
+    };
+    if !schemes.contains(&scheme) {
+        return Err(format!("({value}) 的 scheme 只允许 {}", schemes.join("/")));
+    }
+    let host = value.trim_start_matches(&format!("{scheme}://"));
+    if host.is_empty() || host.starts_with('/') || host.starts_with(':') {
+        return Ok(()); // 交给 Telegram/reqwest 自己报错，这里只抓明显笔误
+    }
+    Ok(())
+}
+
 impl Config {
     /// 从 TOML 文本解析（不读环境变量）。
     ///
@@ -592,6 +610,23 @@ impl Config {
         }
         if !(self.llm.temperature >= 0.0 && self.llm.temperature <= 2.0) {
             problems.push("llm.temperature 需在 [0, 2]".to_string());
+        }
+        if !self.telegram.api_base.is_empty() {
+            if let Err(why) = check_url(&self.telegram.api_base, &["http", "https"]) {
+                problems.push(format!("telegram.api_base {why}"));
+            }
+            if self.telegram.api_base.trim_end_matches('/').ends_with("/bot") {
+                problems.push(
+                    "telegram.api_base 不要带 `/bot`（程序会自动拼 `{api_base}/bot<token>/<method>`）"
+                        .to_string(),
+                );
+            }
+        }
+        if !self.net.proxy_url.is_empty() {
+            if let Err(why) = check_url(&self.net.proxy_url, &["http", "https", "socks5", "socks5h"])
+            {
+                problems.push(format!("net.proxy_url {why}"));
+            }
         }
         if self.telegram.require_privacy_mode_off && self.telegram.allowed_chats.is_empty() {
             problems.push(
@@ -715,6 +750,31 @@ mod tests {
         config.vote.duration_sec = 120;
         config.game.board = "unknown".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn urls_are_checked_before_boot() {
+        let mut config = Config::default();
+        config.telegram.allowed_chats = vec![1];
+        config.telegram.api_base = "http://127.0.0.1:8081".to_string();
+        config.validate().expect("合法 api_base");
+        config.net.proxy_url = "socks5://127.0.0.1:1080".to_string();
+        config.validate().expect("socks5 代理合法");
+
+        config.telegram.api_base = "127.0.0.1:8081".to_string();
+        let err = config.validate().expect_err("缺 scheme");
+        assert!(err.to_string().contains("api_base"), "{err}");
+
+        config.telegram.api_base = "ftp://x".to_string();
+        assert!(config.validate().is_err(), "scheme 只允许 http/https");
+
+        config.telegram.api_base = "https://tg.example.skin/bot".to_string();
+        let err = config.validate().expect_err("/bot 不能手写");
+        assert!(err.to_string().contains("不要带 `/bot`"), "{err}");
+
+        config.telegram.api_base.clear();
+        config.net.proxy_url = "http://127.0.0.1:17890 x".to_string();
+        assert!(config.validate().is_err(), "含空白");
     }
 
     #[test]
