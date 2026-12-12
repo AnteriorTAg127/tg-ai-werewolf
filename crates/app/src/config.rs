@@ -615,7 +615,12 @@ impl Config {
             if let Err(why) = check_url(&self.telegram.api_base, &["http", "https"]) {
                 problems.push(format!("telegram.api_base {why}"));
             }
-            if self.telegram.api_base.trim_end_matches('/').ends_with("/bot") {
+            if self
+                .telegram
+                .api_base
+                .trim_end_matches('/')
+                .ends_with("/bot")
+            {
                 problems.push(
                     "telegram.api_base 不要带 `/bot`（程序会自动拼 `{api_base}/bot<token>/<method>`）"
                         .to_string(),
@@ -623,7 +628,8 @@ impl Config {
             }
         }
         if !self.net.proxy_url.is_empty() {
-            if let Err(why) = check_url(&self.net.proxy_url, &["http", "https", "socks5", "socks5h"])
+            if let Err(why) =
+                check_url(&self.net.proxy_url, &["http", "https", "socks5", "socks5h"])
             {
                 problems.push(format!("net.proxy_url {why}"));
             }
