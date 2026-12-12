@@ -45,3 +45,38 @@
 
 - `/status` 里「当前发言」已加；下一步可加「剩余秒数」（需要房间层把 deadline 传给 Table）
 - 面板：事件搜索、按座位过滤（纯前端）
+
+## 设计草案（待批准后实施）
+
+### A1 警左/警右发言顺序
+
+- 状态：`GameState.speech_order: SpeechOrder { Clockwise, WolfLeft, WolfRight, SheriffLeft, SheriffRight }`（配置 `speech.order`，默认 `clockwise`）。
+- 警长产生且选项为 `sheriff_left/right` 时，白天发言从警长座位起按方向枚举存活座位，跳过警长本人（若双警徽则按当前持有者）。
+- 首日未产生警长时回退 `clockwise`，日志 `phase=speaking reason=order_fallback`。
+- 现有 `next_speaker` 已有"跳过 sheriff 位"逻辑，改造点是把「谁先手」从固定 `snapshot.day` 顺序改为显式起点。
+- 测试：警长在 3 号、顺序 sheriff_right 时，发言序列应为 4,5,6,7,8,9,1,2；无警长时回退为 1,2,...。
+
+### A2 警徽流
+
+- 警长白天发言时可用 `/badgeflow 4 7` 登记「警徽流」；数据存 `GameState.badge_flow: Vec<Seat>`（只公开到监看/复盘，不公开到群）。
+- 警长死亡（夜间被刀/被放逐/猎人带走）时，`begin_badge` 已有移交窗口：
+  - 若警长已登记 `badge_flow` 且首位在世 → 自动按警徽流移交，群内发「🎖 警徽按警徽流移交给 N 号」，跳过手动窗口；
+  - 若警徽流全灭 → 按 `badge_on_death`（destory=撕毁）。
+- 撕毁/移交均写 `Event::Badge`，复盘可见「警徽流 4→7，最终移交 7」。
+- 测试：夜间刀警长 + 警徽流 4（在世）→ 白天无 `Phase::Badge`，直接公告移交 4；警徽流 4/7 都不在世 → 公告撕毁。
+
+### A3 退水
+
+- `Phase::SheriffRun` 期间，上警玩家可 `/quit`：从 `sheriff_candidates` 移除，广播「N 号退水」，若退到 0 人则跳过竞选直接 `Night`。
+- AI 上警者同样可退水（决策条件：发言被踩/警徽流冲突）。
+- 测试：3 人上警、1 人退水 → 剩余 2 人进 `SheriffVoting`；全员退水 → 次日直接 `Night`。
+
+### A4 12 人局验证
+
+- `twelve_guard` 已内置（4 狼 + 预/女/猎/守 + 4 民），需补 e2e：12 人满员开局、首夜、首日投票、胜负判定（屠边/屠城），断言 `table.voices` 无重复可发言。
+
+### 验收标准
+
+- 每个特性：单测 + 一条 e2e + 面板复盘可见 + `docs/ACCEPTANCE.md` 增补；
+- 默认配置保持 `speech.order = clockwise`、`sheriff.badge_on_death = transfer`，A1/A2/A3 走 opt-in 配置，不改变现有局体感。
+
