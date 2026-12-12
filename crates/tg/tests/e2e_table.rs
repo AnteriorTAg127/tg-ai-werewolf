@@ -1185,3 +1185,21 @@ fn start_warns_when_role_cards_undeliverable() {
         table.port().calls
     );
 }
+
+#[test]
+fn rules_command_lists_board_and_win_condition() {
+    let mut table = Table::new(
+        by_id("nine").expect("九人局"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    let out = table.run_command(user_of(1), true, "/rules");
+    let text = match out {
+        CommandOutcome::Ok(t) => t,
+        other => panic!("{other:?}"),
+    };
+    assert!(text.contains("9 人经典局"), "{text}");
+    assert!(text.contains("狼人 ×3"), "{text}");
+    assert!(text.contains("屠边"), "{text}");
+}

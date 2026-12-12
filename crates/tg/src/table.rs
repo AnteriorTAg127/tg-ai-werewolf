@@ -631,6 +631,7 @@ impl<P: BotPort> Table<P> {
         let outcome = match command {
             Command::Help => CommandOutcome::Ok(commands::help_text().to_string()),
             Command::Status => CommandOutcome::Ok(self.status_text()),
+            Command::Rules => CommandOutcome::Ok(self.rules_text()),
             Command::Doctor => self.command_doctor(user, is_admin),
             Command::UnlockAll => self.command_unlock_all(user, is_admin),
             // 计时类命令由房间层（`Room::try_timing_command`）优先拦截；走到这里说明角色层直调。
@@ -674,6 +675,33 @@ impl<P: BotPort> Table<P> {
         }
         // `/doctor` 自己会把详细结果私聊出去，这里的 Ok 只是「已发送」回执。
         outcome
+    }
+
+    fn rules_text(&self) -> String {
+        let board = self.state.board();
+        let mut order: Vec<&'static str> = Vec::new();
+        let mut counts: std::collections::BTreeMap<&'static str, usize> =
+            std::collections::BTreeMap::new();
+        for role in &board.roles {
+            let name = role.zh();
+            if !counts.contains_key(name) {
+                order.push(name);
+            }
+            *counts.entry(name).or_insert(0) += 1;
+        }
+        let mut out = format!("🎲 板子：{}（{} 人）\n", board.name, board.seats());
+        for name in order {
+            out.push_str(&format!(
+                "· {name} ×{}\n",
+                counts.get(name).copied().unwrap_or(0)
+            ));
+        }
+        let win = match board.win {
+            werewolf_core::WinCondition::Side => "屠边：神职全灭或平民全灭即狼胜",
+            werewolf_core::WinCondition::City => "屠城：非狼玩家全部死亡即狼胜",
+        };
+        out.push_str(&format!("胜负：好人放逐全部狼人；狼人{win}"));
+        out
     }
 
     fn status_text(&self) -> String {

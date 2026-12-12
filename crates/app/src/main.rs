@@ -188,6 +188,7 @@ async fn run() -> Result<()> {
         teloxide_core::types::BotCommand::new("start", "开局"),
         teloxide_core::types::BotCommand::new("status", "查看阶段与座位"),
         teloxide_core::types::BotCommand::new("history", "私聊查看本群最近战绩"),
+        teloxide_core::types::BotCommand::new("rules", "本局板子阵容与胜负条件"),
         teloxide_core::types::BotCommand::new("my", "私聊查看自己的身份"),
         teloxide_core::types::BotCommand::new("vote", "投票（不带座位=弃票）"),
         teloxide_core::types::BotCommand::new("end", "结束发言"),
