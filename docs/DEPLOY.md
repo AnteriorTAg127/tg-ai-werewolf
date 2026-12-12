@@ -218,3 +218,28 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 3. 二进制替换 + `systemctl restart`；启动日志会打印 schema 版本与自检结果。
 4. 回滚：换回旧二进制 + 还原备份库。
 5. 版本兼容策略：数据库迁移**只增不删**，旧版本读新库会被拒绝启动（避免半迁移损坏）。
+
+## 10. HTTPS / 局域网可信证书（手机装 PWA 需要）
+
+浏览器只在 **HTTPS 或 localhost** 下注册 Service Worker 与「添加到主屏幕」。内网直连 `http://<IP>:8787` 能看面板但不能安装。最小方案：本机跑一个 Caddy 反代（不装系统包、不改防火墙策略，按需手动执行）：
+
+```caddyfile
+# Caddyfile
+bot.lan {
+    reverse_proxy 127.0.0.1:8787
+    tls internal
+}
+```
+
+```bash
+caddy run --config Caddyfile        # 或 caddy start
+# 根证书（自签）位置：
+#   Linux/macOS: ~/.local/share/caddy/pki/authorities/local/root.crt
+# 手机安装并信任该证书后，访问 https://bot.lan/?token=… 即可「添加到主屏幕」。
+```
+
+要点：
+
+- SSE（`/api/games/{id}/stream`）走反代时需要关闭缓冲：Caddy 默认对 `text/event-stream` 已是 flush 行为；nginx 需 `proxy_buffering off;`。
+- 证书域名要和手机访问的域名一致（`bot.lan`），把 hosts/DNS 指到内网 IP。
+- 不想折腾证书就继续用 http——面板功能完整，只是不能装主屏、没有离线壳。

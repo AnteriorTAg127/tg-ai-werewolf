@@ -845,6 +845,8 @@ async function refresh() {
     hideBanner();
     if (!state.games.length) { showEmpty(true); showGame(false); showLocked(false); return; }
     showEmpty(false);
+    const want = new URLSearchParams(location.search).get("game");
+    if (want && state.games.some((g) => String(g.game_id) === String(want))) state.current = want;
     if (!state.current || !state.games.some((g) => String(g.game_id) === String(state.current))) {
       state.current = String(state.games[0].game_id);
     }

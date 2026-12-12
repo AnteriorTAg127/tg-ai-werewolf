@@ -81,6 +81,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         votes: "[]".into(),
         winner: Some("wolf".into()),
     })?;
+    store.save(&werewolf_store::Snapshot {
+        game_id: "demo-good".into(),
+        chat: -100,
+        board_id: "six".into(),
+        phase: "finished".into(),
+        max_days: 2,
+        day: 2,
+        sheriff: None,
+        actions: "[]".into(),
+        users: r#"{"1":21,"2":22,"3":23,"4":24,"5":25,"6":0}"#.into(),
+        deadline_at: None,
+        alive: r#"[1,2,3,4]"#.into(),
+        votes: "[]".into(),
+        roles: r#"{"1":"狼人","2":"预言家","3":"女巫","4":"猎人","5":"平民","6":"平民"}"#.into(),
+        winner: Some("good".into()),
+    })?;
     for (seq, kind, text, vis) in [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
         (2, "Night", "天黑请闭眼", r#""Public""#),

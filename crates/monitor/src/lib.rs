@@ -107,6 +107,7 @@ pub async fn serve_on_with_admin(
         .route("/sw.js", get(service_worker))
         .route("/icon-192.png", get(icon_192))
         .route("/icon-512.png", get(icon_512))
+        .route("/stats", get(stats_page))
         .route("/api/games/{id}", get(detail))
         .route("/api/games/{id}/stream", get(stream_events))
         .route("/api/games/{id}/replay", get(replay))
@@ -294,6 +295,18 @@ async fn icon_512() -> Response {
             (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         include_bytes!("../assets/icon-512.png").as_slice(),
+    )
+        .into_response()
+}
+
+/// `GET /stats`：独立的历史统计页。
+async fn stats_page() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../assets/stats.html"),
     )
         .into_response()
 }

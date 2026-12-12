@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>狼人杀 · 历史统计</title>
+<link rel="icon" href="/icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:#f2f5fa;--card:#fff;--line:#e3e8f1;--ink:#0f172a;--muted:#5b6478;--faint:#8b93a7;--acc:#6366f1;--dog:#64748b;--wolf:#7c3aed;--ok:#0f766e;--bad:#be123c}
+@media (prefers-color-scheme:dark){:root{--bg:#0a0d14;--card:#121722;--line:#222a39;--ink:#e8eefb;--muted:#9aa4b8;--faint:#6e788c;--acc:#818cf8;--dog:#94a3b8;--wolf:#a78bfa;--ok:#2dd4bf;--bad:#fb7185}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;padding:22px}
+.wrap{max-width:1120px;margin:0 auto}
+header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h1{font-size:20px;margin:0}
+a.back{margin-left:auto;color:var(--acc);text-decoration:none;font-size:13px}
+.sub{color:var(--muted);font-size:13px;margin:4px 0 18px}
+.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:18px}
+@media (max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cell{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.cell .k{font-size:12px;color:var(--muted)}
+.cell .v{font-size:22px;font-weight:750;margin-top:2px;font-variant-numeric:tabular-nums}
+.cell .s{font-size:11px;color:var(--faint)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:16px}
+h2{font-size:14px;margin:0 0 10px;color:var(--muted);font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--faint);font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:7px 8px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+tr.rowlink{cursor:pointer}
+tr.rowlink:hover td{background:color-mix(in srgb,var(--acc) 7%,transparent)}
+.win-good{color:var(--ok);font-weight:650}.win-wolf{color:var(--wolf);font-weight:650}.win-draw{color:var(--muted);font-weight:650}
+.empty{color:var(--faint);padding:10px 8px;font-size:13px}
+.tag{display:inline-block;padding:1px 7px;border-radius:99px;border:1px solid var(--line);font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>狼人杀 · 历史统计</h1>
+    <span class="tag" id="live">…</span>
+    <a class="back" href="/" id="back">← 返回面板</a>
+  </header>
+  <div class="sub">数据来自 SQLite 快照聚合；进行中的局不计入胜率。</div>
+  <div class="cards" id="cards" data-testid="stats-cards"></div>
+  <section>
+    <h2>按板子</h2>
+    <table><thead><tr><th>板子</th><th>局数</th><th>好人胜</th><th>狼人胜</th></tr></thead><tbody id="boards" data-testid="stats-boards"></tbody></table>
+  </section>
+  <section>
+    <h2>角色存活</h2>
+    <table><thead><tr><th>角色</th><th>出场</th><th>存活到终局</th><th>存活率</th></tr></thead><tbody id="roles" data-testid="stats-roles"></tbody></table>
+  </section>
+  <section>
+    <h2>最近结束的对局</h2>
+    <table><thead><tr><th>对局</th><th>板子</th><th>胜者</th><th>天数</th><th>警长</th><th>AI 席</th></tr></thead><tbody id="history" data-testid="stats-history"></tbody></table>
+  </section>
+</div>
+<script>
+(() => {
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const qs = new URLSearchParams(location.search);
+const ask = qs.get("token");
+if (ask) { try { localStorage.setItem("werewolf.monitor.token", ask); } catch {} }
+const token = (() => { try { return localStorage.getItem("werewolf.monitor.token") || ""; } catch { return ""; } })();
+const WIN = { good: ["good", "好人胜"], wolf: ["wolf", "狼人胜"], draw: ["draw", "平局"] };
+async function api(path) {
+  const sep = path.includes("?") ? "&" : "?";
+  const res = await fetch(path + (token ? sep + "token=" + encodeURIComponent(token) : ""));
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+function pct(n, d) { return d > 0 ? Math.round((n / d) * 100) : 0; }
+function cell(k, v, s) { const c = el("div", "cell"); c.append(el("div", "k", k), el("div", "v", v), el("div", "s", s)); return c; }
+function emptyRow(tbody, cols, text) { const tr = el("tr"); const td = el("td", null, text); td.colSpan = cols; tr.append(td); tbody.append(tr); }
+async function load() {
+  $("back").href = "/" + (token ? "?token=" + encodeURIComponent(token) : "");
+  const st = await api("/api/stats");
+  $("live").textContent = st.finished ? "已结束 " + st.finished + " 局" : "暂无已完成对局";
+  const wins = st.wins || {};
+  const total = st.finished || 0;
+  const cards = $("cards"); cards.replaceChildren();
+  cards.append(
+    cell("已结束对局", String(total), "全历史"),
+    cell("好人胜率", pct(wins.good || 0, total) + "%", (wins.good || 0) + " 胜"),
+    cell("狼人胜率", pct(wins.wolf || 0, total) + "%", (wins.wolf || 0) + " 胜"),
+    cell("平局", String(wins.draw || 0), "天数上限/和牌"),
+    cell("平均天数", (st.avg_days || 0).toFixed(1), "已结束局"),
+  );
+  const boards = $("boards"); boards.replaceChildren();
+  if (!(st.boards || []).length) emptyRow(boards, 4, "还没有数据。");
+  for (const b of st.boards || []) {
+    const tr = el("tr");
+    tr.append(el("td", null, b.board), el("td", null, String(b.games)), el("td", null, String(b.good)), el("td", null, String(b.wolf)));
+    boards.append(tr);
+  }
+  const roles = $("roles"); roles.replaceChildren();
+  if (!(st.roles || []).length) emptyRow(roles, 4, "还没有数据。");
+  for (const r of st.roles || []) {
+    const tr = el("tr");
+    tr.append(el("td", null, r.role), el("td", null, String(r.games)), el("td", null, String(r.survived)), el("td", null, (r.games ? Math.round((r.survived / r.games) * 100) : 0) + "%"));
+    roles.append(tr);
+  }
+  const games = await api("/api/games?scope=all");
+  const finished = games.filter((g) => g.phase === "finished");
+  const hist = $("history"); hist.replaceChildren();
+  if (!finished.length) emptyRow(hist, 6, "还没有结束的对局。");
+  for (const g of finished.slice(0, 20)) {
+    const [cls, label] = WIN[g.winner] || ["", g.winner || "—"];
+    let seats = 0, ais = 0;
+    try { const u = JSON.parse(g.users || "{}"); seats = Object.keys(u).length; ais = Object.values(u).filter((v) => Number(v) === 0).length; } catch {}
+    const tr = el("tr", "rowlink");
+    tr.append(el("td", null, "#" + g.game_id), el("td", null, g.board_id), el("td", cls ? "win-" + cls : null, label), el("td", null, String(g.day)), el("td", null, g.sheriff == null ? "—" : g.sheriff + " 号"), el("td", null, ais + " / " + seats));
+    tr.addEventListener("click", () => { location.href = "/" + (token ? "?token=" + encodeURIComponent(token) : "") + "&game=" + encodeURIComponent(g.game_id); });
+    hist.append(tr);
+  }
+}
+load().catch((err) => { $("live").textContent = "加载失败：" + err.message; });
+})();
+</script>
+</body>
+</html>
