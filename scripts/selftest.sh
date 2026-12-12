@@ -37,6 +37,13 @@ if curl -fsS --max-time 3 --noproxy '*' "http://127.0.0.1:8787/healthz" >/tmp/se
 else
   bad "/healthz（面板未启动？）"
 fi
+if curl -fsS --max-time 3 --noproxy '*' "http://127.0.0.1:8787/" 2>/dev/null | grep -q '复制复盘'; then
+  ok "面板 UI（时间线/复制复盘在页）"
+else
+  bad "面板 UI 缺内容"
+fi
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --noproxy '*' "http://127.0.0.1:8787/api/games" 2>/dev/null)
+[ "$code" = "401" ] && ok "API 鉴权（无 token → 401）" || bad "API 鉴权异常（$code）"
 if [ -f werewolf.pid ] && kill -0 "$(cat werewolf.pid)" 2>/dev/null; then
   ok "进程存活 PID $(cat werewolf.pid)"
 else
