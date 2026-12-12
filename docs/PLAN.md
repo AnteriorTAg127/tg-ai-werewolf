@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v1.06** | 2026-12-12 | **发布流水线**：CI 增 `publish` job（tag `v*` 触发，`contents:write`，打包 Linux x86_64 二进制 + 示例配置 + 文档 + sha256，`softprops/action-gh-release` 自动发布）；首版 tag `v1.3.0` |
 | **v1.05** | 2026-12-12 | **设计决策记录**：新增 `docs/DESIGN-NOTES.md`（禁言矩阵/身份隔离/纯状态机/原生 Poll/快照+事件/AI 校验回退/面板鉴权/命令入口/保守默认 9 条），README 文档表加链接；只写文档不动代码，190 tests 不变 |
 | **v1.04** | 2026-12-12 | **版本对齐 + 手机端质检**：workspace 版本 0.1.0 → 1.3.0（健康检查/面板页脚显示 v1.3.0，与迭代版本号对齐）；Playwright 390×844 手机视口实测仪表盘/统计页 `scrollWidth == innerWidth`（无横向溢出），操作台 chip 自动换行；截图留存 mobile_dash/mobile_stats |
 | **v1.03** | 2026-12-12 | **AI 缺 key 兜底提示**：`/healthz` 增 `ai_key`（只暴露 `LLM_API_KEY` 是否存在，不暴露值）；面板侧栏在缺 key 时显示「AI 未启用：未读到 LLM_API_KEY（只影响 AI 补位 / 全 AI 演示）」；Playwright 实测 `hint visible: True`、`ai_key: False` |
