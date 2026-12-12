@@ -3,8 +3,8 @@
 //! 不会把房间卡进非法状态。固定种子，失败可复现。
 
 use werewolf_app::AdminPlayerPolicy;
-use werewolf_app::room::{Room, Timings};
 use werewolf_app::RoomCmd;
+use werewolf_app::room::{Room, Timings};
 use werewolf_tg::port::{ChatId, PollId, UserId};
 
 #[derive(Debug, Default)]
@@ -45,11 +45,40 @@ impl Rng {
 }
 
 const COMMANDS: &[&str] = &[
-    "1", "2", "5", "9", "12", "/start", "/pass", "/vote 3", "/vote 9", "/vote 12",
-    "/kill 2", "/save", "/check 4", "/poison 3", "/guard 5", "/explode", "/sheriff 1",
-    "/sheriff 0", "/badge 2", "/badge 0", "/shoot 3", "/werewolf status", "/unlock-all",
-    "/help", "/my", "/j", "/leave", "/kick 3", "/demo", "/werewolf extend 30", "/pause",
-    "/resume", "随便说点什么", "8",
+    "1",
+    "2",
+    "5",
+    "9",
+    "12",
+    "/start",
+    "/pass",
+    "/vote 3",
+    "/vote 9",
+    "/vote 12",
+    "/kill 2",
+    "/save",
+    "/check 4",
+    "/poison 3",
+    "/guard 5",
+    "/explode",
+    "/sheriff 1",
+    "/sheriff 0",
+    "/badge 2",
+    "/badge 0",
+    "/shoot 3",
+    "/werewolf status",
+    "/unlock-all",
+    "/help",
+    "/my",
+    "/j",
+    "/leave",
+    "/kick 3",
+    "/demo",
+    "/werewolf extend 30",
+    "/pause",
+    "/resume",
+    "随便说点什么",
+    "8",
 ];
 
 #[test]
