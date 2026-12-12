@@ -414,6 +414,10 @@ impl<P: BotPort> Room<P> {
 
     /// 按最小间隔刷新状态板；`force` 用于阶段变化。
     fn maybe_refresh_board(&mut self, force: bool) {
+        // 报名阶段不刷板；由人发起 `/join`、`/start`，机器人在开局前保持静默。
+        if self.table.state().phase() == Phase::Lobby {
+            return;
+        }
         let due = self.board_at.elapsed() >= Duration::from_millis(self.timings.board_ms);
         if !(force || due) {
             return;
@@ -432,6 +436,18 @@ impl<P: BotPort> Room<P> {
     /// 空闲时按节拍刷新状态板（倒计时不掉帧）；阶段变化仍由各动作触发强制刷新。
     pub fn refresh_board_if_due(&mut self) {
         self.maybe_refresh_board(false);
+    }
+
+    /// 立刻发送/刷新状态板（大厅阶段不发，避免机器人自己刷群）。
+    pub fn show_board(&mut self) {
+        if self.table.state().phase() == Phase::Lobby {
+            return;
+        }
+        let window = self.phase_window();
+        let text = self.board_with_status();
+        self.table.refresh_board(window);
+        self.last_board = Some(text);
+        self.board_at = Instant::now();
     }
 
     /// 用动作历史新建一个已恢复的房间（替换牌桌，不做原地交换）。
@@ -512,15 +528,6 @@ impl<P: BotPort> Room<P> {
         self.ai_host_narration = setup.host_narration;
         self.ai_review = setup.review;
         self.table.set_demo_allowed(setup.demo);
-    }
-
-    /// 立即刷新一次状态板（房间启动时用）。
-    pub fn show_board(&mut self) {
-        let window = self.phase_window();
-        let text = self.board_with_status();
-        self.table.refresh_board(window);
-        self.last_board = Some(text);
-        self.board_at = Instant::now();
     }
 
     /// 状态板正文；暂停时在顶部标注冻结的剩余时间。
@@ -1090,7 +1097,8 @@ where
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
             }
-            room.show_board();
+            // 大厅保持安静：机器人不主动在群里发状态板/提示。
+            // 状态板在真正开局后才出现（用户 2026-12-12 反馈：不要一直刷群）。
             run_loop(&mut room, &rx);
         })
         .expect("无法创建房间线程");
@@ -1464,6 +1472,52 @@ mod tests {
 
     fn nine_board() -> Board {
         werewolf_core::by_id("nine").expect("九人板")
+    }
+
+    #[test]
+    fn lobby_stays_silent_until_game_starts() {
+        // 用户要求：机器人不要在大厅刷群，由玩家主动 /join、管理 /start。
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::board::by_id("six").expect("six"),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(60),
+        );
+        for seat in 1..=6 {
+            room.handle(RoomCmd::JoinLink {
+                user: 100 + i64::from(seat),
+                seat: Some(seat),
+            });
+        }
+        // 空闲 tick、刷新、普通消息都不应该产生任何群消息。
+        room.tick();
+        room.refresh_board_if_due();
+        room.handle(RoomCmd::Text {
+            user: 101,
+            is_admin: false,
+            text: "状态".to_string(),
+        });
+        assert!(
+            bot.calls()
+                .iter()
+                .all(|call| !matches!(call, Call::Board(_) | Call::Edit(_, _))),
+            "大厅阶段不应发送/编辑状态板"
+        );
+        // 开局之后才出现状态板。
+        room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table().state().phase(), Phase::Night);
+        assert!(
+            bot.calls()
+                .iter()
+                .any(|call| matches!(call, Call::Board(_) | Call::Edit(_, _))),
+            "开局后应出现状态板"
+        );
     }
 
     const CHAT: ChatId = -100;

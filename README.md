@@ -97,6 +97,8 @@ cargo build --release --locked
 
 非 Linux / 想用 Docker、systemd、反向代理：见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
+> **大厅静默**：机器人不会在报名阶段刷群——玩家自己 `/join`（或点深链）、管理 `/start` 才会开局；开局前群里不发状态板。
+
 ## 文档
 
 | 文档 | 内容 |
