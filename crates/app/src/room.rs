@@ -1507,6 +1507,57 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_snapshot_is_ignored_instead_of_panicking() {
+        use werewolf_store::Snapshot;
+        let store = werewolf_store::Store::open_in_memory().expect("store");
+        let base = Snapshot {
+            game_id: "-100".to_string(),
+            chat: -100,
+            board_id: "nine".to_string(),
+            phase: "night".to_string(),
+            max_days: 99,
+            day: 1,
+            actions: "[{\"broken\": true".to_string(),
+            users: "{}".to_string(),
+            deadline_at: None,
+            alive: "[]".to_string(),
+            roles: "{}".to_string(),
+            votes: "[]".to_string(),
+            sheriff: None,
+            winner: None,
+        };
+        // 1) 动作用 JSON 截断：不恢复、按新局处理（不能让 Bot 起不来）。
+        store.save(&base).expect("save corrupt actions");
+        assert!(restore_from_store(&store, -100).is_none());
+        // 2) 未知板子 id：同样忽略。
+        let mut unknown_board = base.clone();
+        unknown_board.board_id = "not_a_board".to_string();
+        unknown_board.actions = "[]".to_string();
+        store.save(&unknown_board).expect("save unknown board");
+        assert!(restore_from_store(&store, -100).is_none());
+        // 3) 已结束的局不再恢复。
+        let mut finished = base.clone();
+        finished.phase = "finished".to_string();
+        finished.actions = "[]".to_string();
+        store.save(&finished).expect("save finished");
+        assert!(restore_from_store(&store, -100).is_none());
+        // 4) 正常快照仍能恢复（对照组）。
+        let mut healthy = base.clone();
+        healthy.actions = "[]".to_string();
+        healthy.users = "{}".to_string();
+        healthy.phase = "lobby".to_string();
+        healthy.day = 0;
+        store.save(&healthy).expect("save healthy");
+        // 空大厅残留按新局处理，这里放一个真实入座动作验证可恢复。
+        healthy.actions = r#"[{"kind":"join","seat":1}]"#.to_string();
+        healthy.users = r#"{"1":101}"#.to_string();
+        store.save(&healthy).expect("save seats");
+        let restored = restore_from_store(&store, -100).expect("正常快照应恢复");
+        assert_eq!(restored.users.len(), 1);
+        assert_eq!(restored.actions.len(), 1);
+    }
+
+    #[test]
     fn timing_commands_extend_pause_and_resume() {
         const ADMIN: i64 = 9001;
         let bot = RecordingBot::default();
