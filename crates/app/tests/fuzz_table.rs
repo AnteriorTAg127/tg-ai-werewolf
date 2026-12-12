@@ -1,6 +1,11 @@
 //! 牌表层随机驱动（不是核心状态机 fuzz）：把「人类乱按」模拟出来——
-//! 乱入座、乱发命令、乱退水、乱开枪、乱投票，验证命令层不会 panic、
-//! 不会把房间卡进非法状态。固定种子，失败可复现。
+//! 乱入座、乱发命令、乱退水、乱开枪、乱投票，验证：
+//! 1) 命令层不 panic；2) 快照相位始终合法；3) 任何时刻最多一个人可发言。
+//!
+//! 固定种子（xorshift），失败可复现；600 个种子约 1.5 秒跑完，进常规测试集。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use werewolf_app::AdminPlayerPolicy;
 use werewolf_app::RoomCmd;
@@ -8,19 +13,35 @@ use werewolf_app::room::{Room, Timings};
 use werewolf_tg::port::{ChatId, PollId, UserId};
 
 #[derive(Debug, Default)]
-struct SilentBot {
+struct Shared {
     texts: Vec<String>,
+    /// 每个用户的当前发言权限；禁言矩阵的核心不变量就看它。
+    speakable: HashMap<UserId, bool>,
+    max_speakable: usize,
 }
 
-impl werewolf_tg::BotPort for SilentBot {
+#[derive(Clone, Default)]
+struct WatchingBot(Arc<Mutex<Shared>>);
+
+impl werewolf_tg::BotPort for WatchingBot {
     fn send_text(&mut self, _chat: ChatId, text: &str) -> Option<werewolf_tg::MessageId> {
-        self.texts.push(text.to_string());
-        Some(self.texts.len() as werewolf_tg::MessageId)
+        let mut shared = self.0.lock().expect("bot");
+        shared.texts.push(text.to_string());
+        Some(shared.texts.len() as werewolf_tg::MessageId)
     }
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+        let mut shared = self.0.lock().expect("bot");
+        shared.speakable.insert(user, can_speak);
+        let now = shared.speakable.values().filter(|v| **v).count();
+        shared.max_speakable = shared.max_speakable.max(now);
+        assert!(
+            now <= 1,
+            "禁言矩阵被破坏：{now} 人同时可发言（最后操作 user={user} can_speak={can_speak}）"
+        );
+    }
     fn delete_message(&mut self, _chat: ChatId, _message_id: werewolf_tg::MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         1
@@ -81,12 +102,17 @@ const COMMANDS: &[&str] = &[
     "8",
 ];
 
+fn board_for(rng: &mut Rng) -> werewolf_core::Board {
+    let ids = ["six", "nine", "twelve", "twelve_guard"];
+    werewolf_core::by_id(ids[rng.below(ids.len() as u64) as usize]).expect("内置板子")
+}
+
 #[test]
 fn random_humans_never_panic_table() {
     for seed in 1..=600u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let board = wasm_boards::pick(&mut rng);
-        let bot = SilentBot::default();
+        let board = board_for(&mut rng);
+        let bot = WatchingBot::default();
         let mut room = Room::with_timings(
             board,
             -1000 - seed as i64,
@@ -95,7 +121,7 @@ fn random_humans_never_panic_table() {
             } else {
                 AdminPlayerPolicy::Allow
             },
-            bot,
+            bot.clone(),
             Timings {
                 night_sec: 1,
                 voting_sec: 1,
@@ -107,21 +133,18 @@ fn random_humans_never_panic_table() {
         );
         for _ in 0..24 {
             let user = 100 + rng.below(14) as i64;
-            match rng.below(4) {
-                0 => {
-                    let _ = room.handle(RoomCmd::JoinLink {
-                        user,
-                        seat: Some(1 + rng.below(12) as u8),
-                    });
-                }
-                _ => {
-                    let text = COMMANDS[rng.below(COMMANDS.len() as u64) as usize];
-                    let _ = room.handle(RoomCmd::Text {
-                        user,
-                        is_admin: rng.below(5) == 0,
-                        text: text.to_string(),
-                    });
-                }
+            if rng.below(4) == 0 {
+                let _ = room.handle(RoomCmd::JoinLink {
+                    user,
+                    seat: Some(1 + rng.below(12) as u8),
+                });
+            } else {
+                let text = COMMANDS[rng.below(COMMANDS.len() as u64) as usize];
+                let _ = room.handle(RoomCmd::Text {
+                    user,
+                    is_admin: rng.below(5) == 0,
+                    text: text.to_string(),
+                });
             }
         }
         for _ in 0..400 {
@@ -136,17 +159,13 @@ fn random_humans_never_panic_table() {
                 });
             }
         }
-        // 不要求一定打完（乱按可能一直大厅），但必须始终有合法快照。
         let snap = room.snapshot();
         assert!(!snap.phase.is_empty(), "seed={seed} 快照相位为空");
-    }
-}
-
-mod wasm_boards {
-    use super::Rng;
-
-    pub fn pick(rng: &mut Rng) -> werewolf_core::Board {
-        let ids = ["six", "nine", "twelve", "twelve_guard"];
-        werewolf_core::by_id(ids[rng.below(ids.len() as u64) as usize]).expect("内置板子")
+        let shared = bot.0.lock().expect("bot");
+        assert!(
+            shared.max_speakable <= 1,
+            "seed={seed} 历史最大同时发言人数={}（应 ≤1）",
+            shared.max_speakable
+        );
     }
 }
