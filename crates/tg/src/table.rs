@@ -525,10 +525,11 @@ impl<P: BotPort> Table<P> {
         let board = self.state.board().clone();
         // 座位保留：把已入座的玩家重新「登记」进新状态（Join 动作），
         // 否则核心状态机会认为大厅是空的（EmptyLobby）。
-        let joins: Vec<werewolf_core::Action> = self
-            .users
-            .keys()
-            .map(|&seat| werewolf_core::Action::Join { seat })
+        let mut seats: std::collections::BTreeSet<Seat> = self.users.keys().copied().collect();
+        seats.extend(self.ai_seats.iter().copied());
+        let joins: Vec<werewolf_core::Action> = seats
+            .into_iter()
+            .map(|seat| werewolf_core::Action::Join { seat })
             .collect();
         let mut state = werewolf_core::GameState::replay_with(
             board,
