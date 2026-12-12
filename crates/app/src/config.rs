@@ -659,10 +659,10 @@ mod tests {
     #[test]
     fn monitor_allow_admin_defaults_on_when_absent() {
         // 旧配置文件没有 allow_admin 这一行，也要默认开启操作台。
-        let cfg = Config::decode("").expect("空配置可解析");
+        let cfg = Config::from_toml("").expect("空配置可解析");
         assert!(cfg.monitor.allow_admin);
         assert!(
-            !Config::decode("[monitor]\nallow_admin = false")
+            !Config::from_toml("[monitor]\nallow_admin = false")
                 .expect("解析")
                 .monitor
                 .allow_admin
