@@ -101,6 +101,8 @@ cargo build --release --locked
 
 ## 文档
 
+- [ROADMAP-v2.md](docs/ROADMAP-v2.md)：v2 候选（警长 v2 / AI 实局 / webhook / 12 人局 / i18n），需你拍板
+
 | 文档 | 内容 |
 |---|---|
 | [`docs/CHEATSHEET.md`](docs/CHEATSHEET.md) | **命令速查表**（手机一屏操作：各阶段命令、按钮投票、警长、故障排查） |
