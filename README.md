@@ -106,6 +106,7 @@ cargo build --release --locked
 | [`CHANGELOG.md`](CHANGELOG.md) | **更新日志**：用户可感知的功能变化（面板/主持/引擎），与 `/healthz` 的版本号对应 |
 | [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md) | **设计决策记录**：禁言矩阵、身份隔离、纯状态机、原生投票、快照+事件、AI 校验回退、面板鉴权等取舍 |
 | [`docs/PLAN.md`](docs/PLAN.md) | 实施计划（决策、状态机、禁言矩阵、配置表、里程碑） |
+| [`docs/PLAN-V2.md`](docs/PLAN-V2.md) | **v2 功能提案（待审批，未实现）**：警长指定顺序 / Webhook / i18n / 新板子 |
 | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) | 10 分钟从零到开一局（前置条件、配置、验证） |
 | [`docs/FAQ.md`](docs/FAQ.md) | 常见问题（Bot 不说话、隐私模式、禁言残留、AI 无 key…） |
 | [`docs/SMOKE.md`](docs/SMOKE.md) | 发版前 23 条冒烟清单 |
