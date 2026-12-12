@@ -347,6 +347,7 @@ header h3{font-size:14px;letter-spacing:.04em}
         <input class="input" id="admin-cmd" data-testid="admin-cmd" list="admin-history" placeholder="/werewolf start / extend 60" maxlength="200" hidden style="width:210px">
         <datalist id="admin-history"></datalist>
         <button class="btn" id="admin-send" data-testid="admin-send" hidden>执行</button>
+        <span class="chips" id="admin-quick" data-testid="admin-quick" hidden></span>
         <button class="btn primary" id="refresh" data-testid="refresh">刷新</button>
       </div>
     </div>
@@ -624,7 +625,7 @@ function renderHeader(snap, detail) {
   const phase = snap.phase || "unknown";
   $("gtitle").textContent = "对局 #" + (snap.game_id ?? "—");
   const live = snap.phase !== "finished" && state.adminEnabled;
-  for (const id of ["admin-finish", "admin-unlock", "admin-kick", "admin-cmd", "admin-send"]) $(id).hidden = !live;
+  for (const id of ["admin-finish", "admin-unlock", "admin-kick", "admin-cmd", "admin-send", "admin-quick"]) $(id).hidden = !live;
   $("gsub").replaceChildren();
   const pill = el("span", "pill"); pill.dataset.testid = "phase-badge"; pill.dataset.tone = PHASE_TONE[phase] || "over";
   pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[phase] || phase));
@@ -1079,6 +1080,29 @@ function bind() {
   $("admin-cmd").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("admin-send").click();
   });
+  // 一键常用命令：手机上少敲几次 /werewolf …
+  const QUICK = [
+    ["/werewolf status", "状态"],
+    ["/werewolf extend 60", "+60s"],
+    ["/werewolf pause", "暂停"],
+    ["/werewolf resume", "继续"],
+    ["/werewolf end", "终局"],
+  ];
+  const quickBox = $("admin-quick");
+  for (const [cmd, label] of QUICK) {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.type = "button";
+    b.textContent = label;
+    b.dataset.cmd = cmd;
+    b.title = cmd;
+    b.addEventListener("click", () => {
+      if (cmd.endsWith(" end") && !confirm("结束本局？玩家保持禁言。")) return;
+      rememberCommand(cmd);
+      adminPost("text", undefined, cmd);
+    });
+    quickBox.appendChild(b);
+  }
   $("admin-kick").addEventListener("click", () => {
     const seat = Number(prompt("踢出哪个座位？（仅报名阶段可用）", ""));
     if (Number.isInteger(seat) && seat > 0) adminPost("kick", seat);
