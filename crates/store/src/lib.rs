@@ -683,6 +683,58 @@ mod tests {
     }
 
     #[test]
+    fn legacy_games_table_is_migrated_on_open() {
+        let dir = std::env::temp_dir().join(format!("ww-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("raw");
+            conn.execute_batch(
+                "CREATE TABLE games (
+                     game_id   TEXT PRIMARY KEY,
+                     chat      INTEGER NOT NULL,
+                     board_id  TEXT NOT NULL,
+                     phase     TEXT NOT NULL,
+                     max_days  INTEGER NOT NULL,
+                     day       INTEGER NOT NULL,
+                     actions   TEXT NOT NULL,
+                     users     TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL DEFAULT 0
+                 );",
+            )
+            .expect("legacy ddl");
+        }
+        let store = Store::open(&path).expect("open legacy");
+        let cols: Vec<String> = store
+            .conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT name FROM pragma_table_info('games')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for need in [
+            "sheriff",
+            "started_at",
+            "deadline_at",
+            "alive",
+            "roles",
+            "votes",
+            "winner",
+        ] {
+            assert!(cols.iter().any(|c| c == need), "缺列 {need}: {cols:?}");
+        }
+        let mut snap = snap("voting", 2);
+        snap.sheriff = Some(4);
+        store.save(&snap).expect("save on migrated schema");
+        assert_eq!(store.load("g1").expect("load").sheriff, Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sheriff_roundtrip() {
         let store = Store::open_in_memory().expect("store");
         let mut snap = snap("voting", 2);
