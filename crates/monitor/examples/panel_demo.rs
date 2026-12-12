@@ -28,9 +28,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         actions: "[]".into(),
         users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":19}"#.into(),
         deadline_at: Some(i64::try_from(now + 90).unwrap_or(i64::MAX)),
-        alive: r#"[1,2,5]"#.into(),
+        alive: r#"[1,2,3,5,7,8,9]"#.into(),
         roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
-        votes: r#"[[1,4],[2,1],[3,4],[5,2]]"#.into(),
+        votes: r#"[[3,2],[5,2],[8,2],[1,1],[7,1]]"#.into(),
     })?;
     let events = [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
@@ -75,6 +75,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .to_string(),
     )?;
+    // 演示页的倒计时滚动起来：每 60 秒把 deadline 推到 90 秒后。
+    {
+        let store = Arc::clone(&store);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let Ok(mut snap) = store.load("demo") else {
+                    break;
+                };
+                snap.deadline_at = Some(i64::try_from(now + 90).unwrap_or(i64::MAX));
+                let _ = store.save(&snap);
+            }
+        });
+    }
     println!("面板：http://127.0.0.1:8990/?token=demo");
     serve(
         store,

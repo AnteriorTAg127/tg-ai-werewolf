@@ -64,7 +64,8 @@ button{font:inherit;color:inherit}
 /* 布局 */
 #app{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh}
 @media (max-width:900px){
-  #app{grid-template-columns:1fr}
+  #app{grid-template-columns:1fr;align-items:start}
+  #rail{height:auto}
   #rail{position:static;border-right:0;border-bottom:1px solid var(--line);display:block;padding:14px 16px}
   .rail-games{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px}
   .rail-games .game-card{min-width:220px}
@@ -182,6 +183,11 @@ main{min-width:0;padding:22px clamp(14px,3vw,34px) 40px}
 
 /* 票型 */
 #votes{display:grid;gap:8px}
+.vote-row .rank{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
+.vote-row.lead .rank{background:color-mix(in oklab,#f5c21b 26%,var(--panel));border-color:color-mix(in oklab,#f5c21b 45%,var(--line));color:#7a5c00}
+.vote-row .head{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.vote-row .voters{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:12px;color:var(--dim);margin-top:4px}
+.vote-row .meter.big{height:8px;margin-top:8px}
 .vote-row{display:grid;grid-template-columns:64px 1fr;gap:10px;align-items:center;padding:8px 10px;border-radius:12px;border:1px solid var(--line2);background:var(--panel2)}
 .vote-row .from{font-weight:750;font-variant-numeric:tabular-nums}
 .vote-row .to{display:flex;gap:6px;flex-wrap:wrap;align-items:center;color:var(--dim);font-size:13px}
@@ -239,6 +245,8 @@ details.rawwrap summary{cursor:pointer;padding:12px 16px;font-size:13px;font-wei
 code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--panel3);padding:1px 6px;border-radius:6px;border:1px solid var(--line2)}
 
 .dialog{position:fixed;inset:0;display:grid;place-items:center;background:color-mix(in oklab,#000 55%,transparent);padding:20px;z-index:50}
+.dialog:not([open]){display:none}
+.dialog::backdrop{background:transparent}
 .dialog .box{width:min(440px,100%);background:var(--raise);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--shadow);display:grid;gap:12px}
 .dialog h3{margin:0;font-size:16px}
 .dialog input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:inherit;font:inherit}
@@ -246,6 +254,30 @@ code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-s
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--raise);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:12px;padding:10px 14px;font-size:13px;z-index:60;opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(-4px)}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* —— 视觉打磨（v2.1） —— */
+body{background:radial-gradient(1200px 700px at 18% -10%,color-mix(in oklab,var(--acc) 10%,transparent),transparent 60%),radial-gradient(900px 600px at 100% 0%,color-mix(in oklab,var(--ok) 7%,transparent),transparent 55%),var(--bg)}
+.side{background:color-mix(in oklab,var(--panel) 78%,transparent);backdrop-filter:blur(10px)}
+.card{transition:border-color .2s ease,box-shadow .2s ease}
+.card:hover{border-color:color-mix(in oklab,var(--line) 60%,var(--acc))}
+.hero{position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in oklab,var(--acc) 16%,transparent),transparent);pointer-events:none}
+.ring{box-shadow:inset 0 0 0 1px var(--line),0 10px 30px -18px color-mix(in oklab,var(--acc) 60%,transparent)}
+.ring[data-low="1"]{box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--bad) 40%,var(--line)),0 0 0 6px color-mix(in oklab,var(--bad) 12%,transparent)}
+.seat{transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+.seat:hover{transform:translateY(-2px);border-color:color-mix(in oklab,var(--line) 50%,var(--acc));box-shadow:0 12px 26px -22px rgba(13,23,38,.55)}
+.seat .chip.vote{background:color-mix(in oklab,#f5c21b 22%,var(--panel));border-color:color-mix(in oklab,#f5c21b 45%,var(--line));color:color-mix(in oklab,#8a6a00 70%,var(--fg))}
+.seat .role{font-weight:700;letter-spacing:.02em}
+header h3{font-size:14px;letter-spacing:.04em}
+.hintrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.btn.sm{padding:5px 9px;font-size:12px;border-radius:8px}
+#timeline .evt:hover{background:color-mix(in oklab,var(--panel2) 75%,transparent)}
+*{scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--dim) 35%,transparent) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:color-mix(in oklab,var(--dim) 30%,transparent);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+@media (max-width:640px){.hero{padding:16px}.hero .stats{grid-template-columns:repeat(2,1fr);min-width:0}.hero::after{display:none}}
+@media (max-width:900px){#rail{height:auto;max-height:none;position:static}}
+@media (max-width:700px){.hero{flex-direction:column;align-items:stretch;gap:14px}.hero .clock{justify-content:center}.hero .what{min-width:0;text-align:center}.hero .stats{grid-template-columns:repeat(2,1fr);min-width:0}.hero::after{display:none}}
 </style>
 </head>
 <body>
@@ -316,7 +348,7 @@ code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-s
           </div>
         </div>
         <div class="what">
-          <div class="k">对手局</div>
+          <div class="k">当前对局</div>
           <div class="v" id="hero-gid">—</div>
           <div class="tagline" id="hero-board">—</div>
         </div>
@@ -333,7 +365,10 @@ code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-s
           <section class="card">
             <header>
               <h3>席位</h3>
-              <span class="hint" id="seats-hint">点击座位查看该玩家可见事件</span>
+              <div class="hintrow">
+                <button class="btn ghost sm" id="roles-toggle" title="切换身份显示（截图/投屏时建议隐藏）">🙈 隐藏身份</button>
+                <span class="hint" id="seats-hint">点击座位查看该玩家可见事件</span>
+              </div>
             </header>
             <div class="body"><div id="seats" data-testid="seats"></div></div>
           </section>
@@ -446,12 +481,15 @@ const KIND_TONE = [
 const kindCls = (k) => KIND_TONE.find(([re]) => re.test(k || ""))?.[1] || "";
 
 const state = {
+  rolesVisible: true,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
   remaining: null, deadline: null, phase: "", sse: null, poll: 0, toast: 0
 };
 
 const store = {
+  get rolesVisible() { try { const v = localStorage.getItem("werewolf.monitor.roles"); return v == null ? null : v === "1"; } catch { return null; } },
+  set rolesVisible(v) { try { localStorage.setItem("werewolf.monitor.roles", v ? "1" : "0"); } catch {} },
   get token() { return localStorage.getItem("werewolf.monitor.token") || ""; },
   set token(v) { v ? localStorage.setItem("werewolf.monitor.token", v) : localStorage.removeItem("werewolf.monitor.token"); },
   get theme() { return localStorage.getItem("werewolf.monitor.theme") || ""; },
@@ -571,12 +609,12 @@ function renderSeats(snap) {
     const top = el("div", "top"); top.append(el("span", "n", String(s)));
     if (got.get(s)) top.append(el("span", "chip vote", got.get(s) + " 票"));
     node.append(top);
-    if (role) {
+    if (role && state.rolesVisible) {
       const tone = ROLE_TONE[role] || ["var(--villager)", "var(--villagerSoft)"];
       const chip = el("span", "role", role);
       chip.style.color = tone[0]; chip.style.background = tone[1];
       node.append(chip);
-    } else if (known) node.append(el("span", "tagline", "身份未知"));
+    } else if (known) node.append(el("span", "tagline", role ? "身份已隐藏" : "身份未知"));
     else node.append(el("span", "tagline", "空位"));
     node.append(el("div", "nicks", known ? "uid " + uid : ""));
     const tags = el("div", "tags");
@@ -594,22 +632,34 @@ function renderVotes(snap) {
   const box = $("votes"); box.replaceChildren();
   setText($("vote-hint"), votes.length ? votes.length + " 票" : "暂无投票");
   if (!votes.length) { box.append(el("div", "tagline", "当前没有进行中的投票。")); return; }
-  const count = new Map();
-  for (const v of votes) if (Array.isArray(v)) count.set(Number(v[1]), (count.get(Number(v[1])) || 0) + 1);
-  const top = Math.max(...count.values());
+  const by = new Map();
   for (const v of votes) {
     if (!Array.isArray(v) || v.length < 2) continue;
-    const [from, to] = v;
-    const row = el("div", "vote-row" + (count.get(Number(to)) === top ? " lead" : ""));
-    row.append(el("div", "from", from + " 号"));
-    const box2 = el("div", "to");
-    box2.append(el("span", "arrow", "→"), el("strong", "", to + " 号"));
-    box2.append(el("span", "tagline", count.get(Number(to)) + " 票"));
-    const meter = el("div", "meter"), fill = el("i");
-    fill.style.width = Math.round((count.get(Number(to)) / Math.max(1, top)) * 100) + "%";
-    meter.append(fill); box2.append(meter);
-    row.append(box2); box.append(row);
+    const from = Number(v[0]), to = Number(v[1]);
+    if (!by.has(to)) by.set(to, []);
+    by.get(to).push(from);
   }
+  const rows = [...by.entries()].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+  const top = rows.length ? rows[0][1].length : 1;
+  rows.forEach(([to, from], i) => {
+    const row = el("div", "vote-row" + (i === 0 && from.length > 1 ? " lead" : ""));
+    row.append(el("span", "rank", String(i + 1)));
+    const who = el("div", "who");
+    const head = el("div", "head");
+    head.append(el("strong", "", to + " 号"), el("span", "chip vote", from.length + " 票"));
+    who.append(head);
+    const voters = el("div", "voters");
+    from.forEach((f, k) => {
+      if (k) voters.append(document.createTextNode(" · "));
+      voters.append(el("span", "chip ghost", f + " 号"));
+    });
+    who.append(voters);
+    const meter = el("div", "meter big"), fill = el("i");
+    fill.style.width = Math.round((from.length / Math.max(1, top)) * 100) + "%";
+    meter.append(fill); who.append(meter);
+    row.append(who);
+    box.append(row);
+  });
 }
 
 /* ---------- 阶段 ---------- */
@@ -685,7 +735,7 @@ async function refresh() {
     renderTimeline(true);
     $("raw").textContent = JSON.stringify({ detail: d, events: state.events.map((r) => r.payload) }, null, 2);
     if (state.promptsLoaded) loadPrompts();
-    openStream();
+    if (!new URLSearchParams(location.search).has("nosse")) openStream();
     schedulePoll();
   } catch (e) { handleError(e); }
 }
@@ -890,12 +940,28 @@ function bind() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 }
 
+function bindRolesToggle() {
+  const b = $("roles-toggle");
+  const paint = () => {
+    b.textContent = state.rolesVisible ? "🙈 隐藏身份" : "👁 显示身份";
+    b.setAttribute("aria-pressed", String(!state.rolesVisible));
+  };
+  b.addEventListener("click", () => {
+    state.rolesVisible = !state.rolesVisible;
+    store.rolesVisible = state.rolesVisible;
+    paint();
+    if (state.detail && state.detail.snapshot) renderSeats(state.detail.snapshot);
+  });
+  paint();
+}
+
 function boot() {
+  state.rolesVisible = store.rolesVisible !== false;
   const qs = new URLSearchParams(location.search);
   const tk = qs.get("token");
   if (tk) { store.token = tk; history.replaceState(null, "", location.pathname); }
   state.token = store.token;
-  applyTheme(); bind(); paintClock();
+  applyTheme(); bind(); bindRolesToggle(); paintClock();
   refresh();
 }
 boot();
