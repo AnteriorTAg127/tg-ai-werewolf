@@ -1220,3 +1220,60 @@ fn rules_command_covers_twelve_guard_board() {
     assert!(text.contains("守卫 ×1"), "{text}");
     assert!(text.contains("屠边") || text.contains("屠城"), "{text}");
 }
+
+#[test]
+fn twelve_guard_board_starts_and_progresses() {
+    let mut table = Table::new(
+        by_id("twelve_guard").expect("十二人守卫局"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=12 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.start(11).expect("12 人满员开局");
+    assert_eq!(table.state().phase(), Phase::Night);
+    assert_eq!(table.users().len(), 12);
+    let mut guard = 0;
+    let mut saw_voting = false;
+    while guard < 400 {
+        guard += 1;
+        if table.state().phase() == Phase::Voting {
+            saw_voting = true;
+        }
+        if table.state().result().is_some() {
+            break;
+        }
+        if table.state().phase() == Phase::Night {
+            if let (Some(&wolf), Some(&victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(victim),
+                    },
+                );
+            }
+        }
+        if table.state().pending_hunter().is_some() {
+            let hunter = table.state().pending_hunter().expect("hunter");
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        }
+        let _ = table.act(None, Action::Advance);
+    }
+    assert!(
+        saw_voting || table.state().result().is_some(),
+        "12 人局应走到投票或结束，guard={guard} phase={:?}",
+        table.state().phase()
+    );
+}
