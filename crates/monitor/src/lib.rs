@@ -148,7 +148,13 @@ async fn games(
     if !authorized(&state, &headers, &q) {
         return unauthorized();
     }
-    match state.store.unfinished() {
+    let scope = q.get("scope").map(String::as_str).unwrap_or("active");
+    let result = if scope == "all" {
+        state.store.all()
+    } else {
+        state.store.unfinished()
+    };
+    match result {
         Ok(list) => Json(json!(list)).into_response(),
         Err(err) => error_json(err),
     }

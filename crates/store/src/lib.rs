@@ -257,6 +257,36 @@ impl Store {
         Ok(snapshot)
     }
 
+    /// 所有对局（按最近活动倒序），含已结束，用于面板历史列表。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn all(&self) -> Result<Vec<Snapshot>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare(
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes
+             FROM games ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Snapshot {
+                game_id: row.get(0)?,
+                chat: row.get(1)?,
+                board_id: row.get(2)?,
+                phase: row.get(3)?,
+                max_days: row.get(4)?,
+                day: row.get(5)?,
+                actions: row.get(6)?,
+                users: row.get(7)?,
+                deadline_at: row.get(8)?,
+                sheriff: row.get(9)?,
+                alive: row.get(10)?,
+                roles: row.get(11)?,
+                votes: row.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 未结束的局（`phase != 'finished'`），按更新时间倒序。
     ///
     /// # Errors
@@ -505,6 +535,18 @@ mod tests {
         let list = store.unfinished().expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].game_id, "g1");
+    }
+
+    #[test]
+    fn all_includes_finished_games() {
+        let store = Store::open_in_memory().expect("open");
+        store.save(&snap("night", 1)).expect("save");
+        let mut done = snap("finished", 4);
+        done.game_id = "g2".to_string();
+        store.save(&done).expect("save");
+        let list = store.all().expect("all");
+        assert_eq!(list.len(), 2, "历史列表要包含已结束的局");
+        assert!(list.iter().any(|s| s.game_id == "g2" && s.phase == "finished"));
     }
 
     #[test]

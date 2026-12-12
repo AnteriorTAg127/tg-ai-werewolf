@@ -52,13 +52,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (
             7,
             "VotingOpened",
-            "开票：4 号 2 票，2 号 1 票",
+            "开票：2 号 3 票，1 号 2 票",
             r#""Public""#,
         ),
     ];
     for (seq, kind, text, vis) in events {
         store.append_event(
             "demo",
+            seq,
+            &format!(r#"{{"seq":{seq},"kind":"{kind}","text":"{text}","visibility":{vis}}}"#),
+        )?;
+    }
+    // 一局已结束的历史对局，演示「全部」范围与复盘查看。
+    store.save(&Snapshot {
+        game_id: "demo-end".into(),
+        chat: -100,
+        board_id: "nine".into(),
+        phase: "finished".into(),
+        max_days: 3,
+        day: 2,
+        sheriff: Some(3),
+        actions: "[]".into(),
+        users: r#"{"1":11,"2":12,"3":13,"4":14,"5":15,"6":16,"7":17,"8":18,"9":19}"#.into(),
+        deadline_at: None,
+        alive: r#"[1,2,5]"#.into(),
+        roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
+        votes: "[]".into(),
+    })?;
+    for (seq, kind, text, vis) in [
+        (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
+        (2, "Night", "天黑请闭眼", r#""Public""#),
+        (3, "Spoke", "3 号：我是预言家，2 号查杀", r#""Public""#),
+        (
+            4,
+            "VotingOpened",
+            "1 号 3 票，2 号 5 票，进入 PK",
+            r#""Public""#,
+        ),
+        (5, "Exiled", "2 号被放逐", r#""Public""#),
+        (
+            6,
+            "Win",
+            "游戏结束：狼人阵营胜利（2 狼在场）",
+            r#""Public""#,
+        ),
+    ] {
+        store.append_event(
+            "demo-end",
             seq,
             &format!(r#"{{"seq":{seq},"kind":"{kind}","text":"{text}","visibility":{vis}}}"#),
         )?;

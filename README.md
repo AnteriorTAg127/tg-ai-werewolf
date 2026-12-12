@@ -54,15 +54,15 @@
 
 浏览器打开 `http://<bind>/?token=<monitor.token>`（Bearer 也可）。深色随系统自适应，手机单列、桌面双栏。
 
-| 浅色 · 桌面 | 深色 · 桌面 | 手机 |
-|---|---|---|
-| ![dashboard light](docs/screenshots/dashboard-light.png) | ![dashboard dark](docs/screenshots/dashboard-dark.png) | ![dashboard phone](docs/screenshots/dashboard-phone.png) |
+| 浅色 · 桌面 | 深色 · 桌面 | 回放（拖到第 3 条） | 手机 |
+|---|---|---|---|
+| ![dashboard light](docs/screenshots/dashboard-light.png) | ![dashboard dark](docs/screenshots/dashboard-dark.png) | ![dashboard replay](docs/screenshots/dashboard-replay.png) | ![dashboard phone](docs/screenshots/dashboard-phone.png) |
 
-- 对局列表：一眼看到阶段、天数、存活比例；已结束对局也能回看
+- 对局列表：进行中/全部切换，已结束对局标灰可回看；一眼看到阶段、天数、存活比例
 - 倒计时环：按 `deadline_at` 秒级走动，≤10 秒变红；点击座位可看“该座位可见”的事件
 - 席位：角色配色、👑 警长、出局 ✕、得票数；可一键“隐藏身份”（投屏/截图不怕漏身份）
 - 实时票型：按目标聚合，得票条形 + 投票人名单，最高票高亮
-- 时间线：搜索、可见性过滤（公开/私聊/狼队/法官）、SSE 实时追加、断线轮询兜底
+- 时间线：搜索、可见性过滤（公开/私聊/狼队/法官）、SSE 实时追加、断线轮询兜底；**回放**滑块拖到任意事件序号，只显示截止到那一刻的现场
 - AI 轨迹：每次决策的 prompt / 原始响应 / 重试；原始 JSON 可导出
 - 鉴权：`monitor.token` 或 `?token=`；401 时进入锁定态，不做无意义重试
 

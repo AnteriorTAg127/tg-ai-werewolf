@@ -81,6 +81,12 @@ button{font:inherit;color:inherit}
 .brand .logo{width:34px;height:34px;border-radius:11px;background:linear-gradient(145deg,var(--acc),color-mix(in oklab,var(--acc) 45%,#ff4d8d));display:grid;place-items:center;color:#fff;box-shadow:0 8px 18px -8px var(--acc)}
 .brand h1{font-size:16px;margin:0;letter-spacing:.3px}
 .brand small{display:block;color:var(--faint);font-size:11px;font-weight:500}
+.scrub{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--line2);flex-wrap:wrap}
+.scrub input[type="range"]{flex:1;min-width:160px;accent-color:var(--acc)}
+.rail-title .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.rail-title .segbtn{border:0;background:transparent;font-size:11px;padding:3px 8px;cursor:pointer;color:var(--dim)}
+.rail-title .segbtn[aria-pressed="true"]{background:var(--accSoft);color:var(--acc)}
+.game-card.done{opacity:.72}
 .rail-title{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);padding:10px 8px 6px}
 .rail-games{display:flex;flex-direction:column;gap:8px}
 .game-card{
@@ -289,14 +295,19 @@ header h3{font-size:14px;letter-spacing:.04em}
       </div>
       <div><h1>狼人杀 · 监看面板</h1><small id="service-line" data-testid="updated">正在连接…</small></div>
     </div>
-    <div class="rail-title">对局</div>
+    <div class="rail-title"><span>对局</span>
+      <span class="seg" role="group" aria-label="对局范围">
+        <button class="segbtn" id="scope-active" data-testid="scope-active" aria-pressed="true">进行中</button>
+        <button class="segbtn" id="scope-all" data-testid="scope-all" aria-pressed="false">全部</button>
+      </span>
+    </div>
     <div class="rail-games" id="games" data-testid="game-list"></div>
     <div class="rail-foot">
       <div><span id="dot" class="dot"></span> <span id="conn">连接中…</span></div>
       <div id="foot-meta">v— · 运行 —</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
-        <button class="btn ghost icon" id="btn-token" title="设置访问令牌">🔑 令牌</button>
-        <button class="btn ghost icon" id="btn-theme" title="切换浅色/深色">🌗 主题</button>
+        <button class="btn ghost icon" id="btn-token" title="设置访问令牌">令牌</button>
+        <button class="btn ghost icon" id="btn-theme" title="切换浅色/深色">主题</button>
       </div>
     </div>
   </aside>
@@ -308,10 +319,10 @@ header h3{font-size:14px;letter-spacing:.04em}
         <div class="subt" id="gsub"><span class="pill" data-tone="over"><span class="dot"></span>空闲</span></div>
       </div>
       <div class="toolbar">
-        <button class="btn" id="btn-token2" data-testid="token-input">🔑 令牌</button>
-        <button class="btn" id="btn-export">⬇ 导出 JSON</button>
-        <button class="btn" id="btn-link">🔗 复制链接</button>
-        <button class="btn primary" id="refresh" data-testid="refresh">↻ 刷新</button>
+        <button class="btn" id="btn-token2" data-testid="token-input">令牌</button>
+        <button class="btn" id="btn-export">导出 JSON</button>
+        <button class="btn" id="btn-link">复制链接</button>
+        <button class="btn primary" id="refresh" data-testid="refresh">刷新</button>
       </div>
     </div>
 
@@ -329,7 +340,7 @@ header h3{font-size:14px;letter-spacing:.04em}
     </section>
 
     <section id="empty" class="state" data-testid="empty-state" hidden>
-      <div class="big">🐺</div>
+      <div class="big">狼</div>
       <h3>当前没有进行中的对局</h3>
       <p>在群里让 Bot 开一局，或先看一局 AI 演示。</p>
       <div class="steps">
@@ -366,7 +377,7 @@ header h3{font-size:14px;letter-spacing:.04em}
             <header>
               <h3>席位</h3>
               <div class="hintrow">
-                <button class="btn ghost sm" id="roles-toggle" title="切换身份显示（截图/投屏时建议隐藏）">🙈 隐藏身份</button>
+                <button class="btn ghost sm" id="roles-toggle" title="切换身份显示（截图/投屏时建议隐藏）">隐藏身份</button>
                 <span class="hint" id="seats-hint">点击座位查看该玩家可见事件</span>
               </div>
             </header>
@@ -382,6 +393,11 @@ header h3{font-size:14px;letter-spacing:.04em}
               <input type="search" id="tl-search" placeholder="搜索事件文本…" aria-label="搜索事件">
               <div class="chips" id="tl-filters" data-testid="event-scope"></div>
               <label class="follow"><input type="checkbox" id="tl-follow" checked> 自动跟随</label>
+            </div>
+            <div class="scrub" id="scrub" hidden>
+              <button class="btn ghost sm" id="scrub-toggle" aria-pressed="false">回放</button>
+              <input type="range" id="scrub-range" min="1" max="1" value="1" aria-label="回放进度">
+              <span class="hint" id="scrub-label">全部</span>
             </div>
             <div id="timeline" data-testid="timeline"></div>
           </section>
@@ -482,6 +498,7 @@ const kindCls = (k) => KIND_TONE.find(([re]) => re.test(k || ""))?.[1] || "";
 
 const state = {
   rolesVisible: true,
+  scope: "active", replay: null,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
   remaining: null, deadline: null, phase: "", sse: null, poll: 0, toast: 0
@@ -526,6 +543,14 @@ const showEmpty = (v) => show($("empty"), v);
 const showLocked = (v) => show($("locked"), v);
 
 /* ---------- 左栏 ---------- */
+function selectGame(id) {
+  if (String(id) === String(state.current)) { refresh(); return; }
+  state.current = String(id);
+  state.events = []; state.maxSeq = 0; state.replay = null;
+  closeStream();
+  refresh();
+}
+
 function renderGames() {
   const box = $("games"); box.replaceChildren();
   const list = state.games || [];
@@ -547,13 +572,21 @@ function renderGames() {
     const sub = el("div", "sub");
     sub.append(el("span", "", BOARD_ZH[g.board_id] || g.board_id || "板子"), el("span", "", "第 " + (g.day ?? 0) + " 天"));
     if (aliveN != null) sub.append(el("span", "", "存活 " + aliveN + "/" + total));
-    const bar = el("div", "bar"), fill = el("i");
-    fill.style.width = Math.max(6, Math.round(((aliveN ?? total) / Math.max(1, total)) * 100)) + "%";
-    bar.append(fill);
-    b.append(row, sub, bar);
+    if (g.phase === "finished") {
+      b.classList.add("done");
+      sub.append(el("span", "chip ghost", "已结束"));
+    } else {
+      const bar = el("div", "bar"), fill = el("i");
+      fill.style.width = Math.max(6, Math.round(((aliveN ?? total) / Math.max(1, total)) * 100)) + "%";
+      bar.append(fill);
+      b.append(row, sub, bar);
+      box.append(b);
+      continue;
+    }
+    b.append(row, sub);
     box.append(b);
   }
-  if (!list.length) box.append(el("div", "tagline", "暂无进行中的对局"));
+  if (!list.length) box.append(el("div", "tagline", state.scope === "all" ? "还没有任何对局记录" : "暂无进行中的对局"));
 }
 
 /* ---------- 头部 ---------- */
@@ -618,7 +651,7 @@ function renderSeats(snap) {
     else node.append(el("span", "tagline", "空位"));
     node.append(el("div", "nicks", known ? "uid " + uid : ""));
     const tags = el("div", "tags");
-    if (String(snap.sheriff) === String(s)) tags.append(el("span", "chip crown", "👑"));
+    if (String(snap.sheriff) === String(s)) tags.append(el("span", "chip crown", "警长"));
     if (dead) tags.append(el("span", "chip dead", "出局"));
     node.append(tags);
     if (dead) { const x = el("div", "cross"); x.setAttribute("aria-hidden", "true"); node.append(x); }
@@ -688,7 +721,8 @@ function visible(ev) {
 function renderTimeline(follow) {
   const box = $("timeline"); box.replaceChildren();
   const q = state.q.trim();
-  const list = (state.events || []).map(normalizeEvent).filter(visible).filter((ev) => !q || ev.text.includes(q));
+  const cut = state.replay == null ? Infinity : state.replay;
+  const list = (state.events || []).map(normalizeEvent).filter(visible).filter((ev) => ev.seq <= cut).filter((ev) => !q || ev.text.includes(q));
   if (!list.length) box.append(el("div", "empty-tl", q ? "没有匹配的事件。" : "暂无事件（对局开始后自动出现）"));
   for (const ev of list.slice(-400)) {
     const row = el("div", "ev"); row.dataset.testid = "event"; row.dataset.vis = ev.vis;
@@ -709,13 +743,15 @@ async function loadEvents(from) {
   const d = await api("/api/games/" + encodeURIComponent(state.current) + "/replay?from=" + from);
   state.events = d.events || [];
   state.maxSeq = state.events.length ? state.events[state.events.length - 1].seq : 0;
+  if (state.replay != null && state.replay > state.maxSeq) state.replay = state.maxSeq;
+  if (state.paintReplay) state.paintReplay();
 }
 async function refresh() {
   try {
     const h = await api("/healthz");
     setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
     setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
-    state.games = await api("/api/games");
+    state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));
     renderGames();
     $("dot").className = "dot"; setText($("conn"), "在线");
     hideBanner();
@@ -940,10 +976,48 @@ function bind() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 }
 
+function bindScopeToggle() {
+  const paint = () => {
+    $("scope-active").setAttribute("aria-pressed", String(state.scope === "active"));
+    $("scope-all").setAttribute("aria-pressed", String(state.scope === "all"));
+  };
+  $("scope-active").addEventListener("click", () => { state.scope = "active"; paint(); refresh(); });
+  $("scope-all").addEventListener("click", () => { state.scope = "all"; paint(); refresh(); });
+  paint();
+}
+
+function bindReplay() {
+  const wrap = $("scrub"), btn = $("scrub-toggle"), range = $("scrub-range"), label = $("scrub-label");
+  const paint = () => {
+    const max = Math.max(1, state.maxSeq || 1);
+    range.max = String(max);
+    if (state.replay == null) {
+      wrap.hidden = true;
+      btn.setAttribute("aria-pressed", "false");
+      label.textContent = "全部 " + (state.events || []).length + " 条";
+      return;
+    }
+    wrap.hidden = false;
+    btn.setAttribute("aria-pressed", "true");
+    range.value = String(Math.min(state.replay, max));
+    label.textContent = "回放 " + state.replay + "/" + max;
+  };
+  btn.addEventListener("click", () => {
+    if (state.replay == null) { state.replay = state.maxSeq || 0; state.follow = false; }
+    else { state.replay = null; }
+    paint(); renderTimeline(false);
+  });
+  range.addEventListener("input", () => {
+    state.replay = Number(range.value);
+    paint(); renderTimeline(false);
+  });
+  state.paintReplay = paint;
+}
+
 function bindRolesToggle() {
   const b = $("roles-toggle");
   const paint = () => {
-    b.textContent = state.rolesVisible ? "🙈 隐藏身份" : "👁 显示身份";
+    b.textContent = state.rolesVisible ? "隐藏身份" : "显示身份";
     b.setAttribute("aria-pressed", String(!state.rolesVisible));
   };
   b.addEventListener("click", () => {
@@ -961,7 +1035,7 @@ function boot() {
   const tk = qs.get("token");
   if (tk) { store.token = tk; history.replaceState(null, "", location.pathname); }
   state.token = store.token;
-  applyTheme(); bind(); bindRolesToggle(); paintClock();
+  applyTheme(); bind(); bindRolesToggle(); bindScopeToggle(); bindReplay(); paintClock();
   refresh();
 }
 boot();
