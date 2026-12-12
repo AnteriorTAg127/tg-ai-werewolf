@@ -44,8 +44,12 @@ struct Choice {
 
 #[derive(Debug, Deserialize)]
 struct Message {
+    /// 推理模型（如 deepseek-v4.1-flash）在 token 预算不足时 `content` 为 `null`，
+    /// 答案只出现在 `reasoning_content` 里——这里容忍 null，由调用方决定是否重试。
     #[serde(default)]
-    content: String,
+    content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,11 +128,26 @@ impl Provider for OpenAiProvider {
         let body: CompletionBody = response
             .into_json()
             .map_err(|err| ProviderError::BadResponse(err.to_string()))?;
-        let text = body
+        let msg = body
             .choices
             .first()
-            .map(|c| c.message.content.clone())
+            .map(|c| &c.message)
             .ok_or_else(|| ProviderError::BadResponse("choices 为空".to_string()))?;
+        let text = match msg.content.clone() {
+            Some(text) if !text.trim().is_empty() => text,
+            _ => {
+                let hint = if msg
+                    .reasoning_content
+                    .as_deref()
+                    .is_some_and(|r| !r.trim().is_empty())
+                {
+                    "模型只返回了 reasoning_content（推理型模型 token 预算不足或未给出最终答案）"
+                } else {
+                    "模型返回空 content"
+                };
+                return Err(ProviderError::BadResponse(hint.to_string()));
+            }
+        };
         let usage = body.usage.map(|u| Usage {
             prompt_tokens: u.prompt_tokens,
             completion_tokens: u.completion_tokens,
@@ -140,6 +159,17 @@ impl Provider for OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_content_is_tolerated_by_parser() {
+        let raw = r#"{"choices":[{"message":{"content":null,"reasoning_content":"思考中"}}]}"#;
+        let body: CompletionBody = serde_json::from_str(raw).expect("解析");
+        assert!(body.choices[0].message.content.is_none());
+        assert_eq!(
+            body.choices[0].message.reasoning_content.as_deref(),
+            Some("思考中")
+        );
+    }
 
     #[test]
     fn endpoint_join() {
@@ -160,7 +190,10 @@ mod tests {
     fn parses_completion_body() {
         let raw = r#"{"choices":[{"message":{"content":"{\"speech\":\"hi\"}"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#;
         let body: CompletionBody = serde_json::from_str(raw).expect("json");
-        assert_eq!(body.choices[0].message.content, "{\"speech\":\"hi\"}");
+        assert_eq!(
+            body.choices[0].message.content.as_deref(),
+            Some("{\"speech\":\"hi\"}")
+        );
         assert_eq!(body.usage.expect("usage").completion_tokens, 4);
     }
 }

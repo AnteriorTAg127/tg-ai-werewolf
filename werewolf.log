@@ -391,3 +391,20 @@ Error: 环境变量 TG_BOT_TOKEN 未设置（配置里只放变量名，不放�
 2026-12-11T23:06:06.269724Z  INFO werewolf_app: AI 装配 ai=false fill=true
 2026-12-11T23:06:06.269902Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
 2026-12-11T23:06:06.269926Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830
+2026-12-12T01:14:00.539950Z  WARN werewolf_app: getUpdates 失败，退避重试 err=Retry after 5s backoff=2
+2026-12-12T01:14:02.957722Z  WARN werewolf_app: getUpdates 失败，退避重试 err=Retry after 5s backoff=4
+2026-12-12T01:14:17.393030Z  WARN werewolf_app: getUpdates 失败，退避重试 err=An error while parsing JSON: data did not match any variant of untagged enum TelegramResponse (raw: "{\"ok\":false,\"error\":\"Proxy service temporarily unavailable\",\"details\":\"Server error: 502\",\"timestamp\":\"2026-12-12T01:14:07.291Z\",\"request_id\":\"mxjq1zjvv7f21\"}") backoff=8
+2026-12-12T01:14:42.395907Z  WARN werewolf_app: getUpdates 失败，退避重试 err=A network error: error sending request for url (https://tg.bot.helper.telegram.baifeng.skin/token:redacted/GetUpdates) backoff=16
+2026-12-12T03:16:10.266968Z  INFO werewolf_app: 收到 SIGTERM（systemd/docker stop）
+2026-12-12T03:16:10.267043Z  INFO werewolf_app: 正在关闭所有房间并还原玩家权限…
+2026-12-12T03:16:10.285407Z  INFO werewolf_app::room: 停机：已解除全部玩家禁言 released=0
+2026-12-12T03:16:10.287290Z  INFO werewolf_app: 已退出
+2026-12-12T03:16:11.313161Z  INFO werewolf_app: 使用自定义 Bot API 基址 api_base=https://tg.bot.helper.telegram.baifeng.skin
+2026-12-12T03:16:13.756838Z  INFO werewolf_app: Bot 已上线 username=ai_werewolf_bot
+2026-12-12T03:16:15.591609Z  INFO werewolf_app: Bot 在本群是管理员 chat=-1005631116830
+2026-12-12T03:16:15.595968Z  INFO werewolf_app: 快照库就绪 path=data/werewolf.db
+2026-12-12T03:16:15.596020Z  INFO werewolf_app: 监看面板就绪（只读，Bearer 鉴权） url=http://0.0.0.0:8787/?token=smoke-D8SWlanRKRMWemYz
+2026-12-12T03:16:15.596034Z  INFO werewolf_app: AI 装配 ai=true fill=true
+2026-12-12T03:16:15.596225Z  INFO werewolf_monitor: 监看面板已启动（Bearer 鉴权） bind=0.0.0.0:8787
+2026-12-12T03:16:15.596266Z  INFO werewolf_app: 房间已就绪，入座链接 chat=-1005631116830 link=https://t.me/ai_werewolf_bot?start=join_-1005631116830
+2026-12-12T03:16:15.596419Z  INFO werewolf_app::room: AI 已启用（AI 座位无 Telegram 用户，禁言与私聊自动跳过） provider="deepseek-v4.1-flash-1017" fill=true max_fill=12 narration=true review=true demo=false

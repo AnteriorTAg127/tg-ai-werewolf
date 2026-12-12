@@ -350,15 +350,14 @@ async fn run() -> Result<()> {
             restore,
         };
         let ai = ai_ready.then(|| {
-            let mut provider = werewolf_ai::OpenAiProvider::new(
+            // LLM 走直连：`net.proxy_url` 只服务 Telegram。实测 a6api666.top 经本地代理
+            // 请求会返回 401 `invalid_api_key`（直连 200），不能把两者混用。
+            let provider = werewolf_ai::OpenAiProvider::new(
                 &config.llm.base_url,
                 &config.llm.model,
                 ai_key.trim(),
                 u64::from(config.llm.timeout_sec),
             );
-            if !config.net.proxy_url.is_empty() {
-                provider = provider.with_proxy(Some(&config.net.proxy_url));
-            }
             AiSetup {
                 provider: Box::new(provider),
                 fill: config.ai.fill_empty_seats,

@@ -29,3 +29,5 @@ config.local.toml
 *.db
 *.db-wal
 *.db-shm
+
+.env
