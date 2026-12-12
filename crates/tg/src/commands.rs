@@ -46,6 +46,12 @@ pub enum Command {
     Doctor,
     /// 解除本局全部玩家的个体限制（仅管理员；崩溃/被踢后的兜底）。
     UnlockAll,
+    /// 延长当前阶段（仅管理员；房间层执行）。
+    Extend(Option<u64>),
+    /// 暂停计时（仅管理员；房间层执行）。
+    PauseTimer,
+    /// 恢复计时（仅管理员；房间层执行）。
+    ResumeTimer,
     /// 上警/退水（第 1 天报名阶段）。
     Sheriff,
     /// 移交警徽：`/badge 座位` 或 `/badge 0` 撕毁。
@@ -120,6 +126,13 @@ pub fn parse(text: &str) -> Option<Command> {
         "kick" | "踢" | "踢人" => Some(Command::Kick(seat(args)?)),
         "doctor" | "自检" | "诊断" => Some(Command::Doctor),
         "unlock-all" | "unlockall" | "全员解禁" | "解锁" => Some(Command::UnlockAll),
+        "extend" | "延时" => Some(Command::Extend(if args.is_empty() {
+            None
+        } else {
+            args.trim().parse::<u64>().ok()
+        })),
+        "pause" => Some(Command::PauseTimer),
+        "resume" => Some(Command::ResumeTimer),
         "status" | "状态" | "板子" => Some(Command::Status),
         "help" | "帮助" => Some(Command::Help),
         _ => None,
@@ -158,6 +171,10 @@ pub fn looks_like_command(text: &str) -> bool {
             | "doctor"
             | "自检"
             | "诊断"
+            | "extend"
+            | "延时"
+            | "pause"
+            | "resume"
             | "unlock-all"
             | "unlockall"
             | "全员解禁"
@@ -182,7 +199,7 @@ pub fn help_text() -> &'static str {
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
      /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
-     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n\
+     /extend [秒] 延长当前阶段（默认 60 秒，仅管理员）\n     /pause 暂停计时 /resume 恢复计时（仅管理员）\n     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n\
      /demo 全 AI 演示局（仅管理员，ai.demo_mode=true）\n/help 本条帮助"
 }
 
@@ -212,6 +229,9 @@ mod tests {
             "/status",
             "/sheriff",
             "/badge",
+            "/extend",
+            "/pause",
+            "/resume",
             "/unlock-all",
             "/doctor",
             "/demo",
@@ -229,6 +249,9 @@ mod tests {
             "/status",
             "/sheriff",
             "/badge 2",
+            "/extend",
+            "/pause",
+            "/resume",
             "/unlock-all",
             "/doctor",
             "/demo",

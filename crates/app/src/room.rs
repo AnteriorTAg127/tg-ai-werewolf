@@ -200,6 +200,10 @@ pub struct Room<P: BotPort> {
     started: Instant,
     /// 本阶段是否已播报倒计时（阶段/发言人变化时复位）。
     countdown_announced: bool,
+    /// 当前阶段的手动延长量（`/werewolf extend`，阶段变化时清零）。
+    time_offset: Duration,
+    /// 暂停时的剩余时长（`/werewolf pause`）；`None` 表示计时正在走。
+    paused: Option<Duration>,
     /// 阶段签名：阶段 + 天数，用来判断阶段是否变化。
     /// (阶段, 天数, 当前发言者)；任何一项变化都视为新窗口，重置计时。
     stamp: (Phase, u32, Option<Seat>),
@@ -248,6 +252,8 @@ impl<P: BotPort> Room<P> {
             timings,
             started: Instant::now(),
             countdown_announced: false,
+            time_offset: Duration::ZERO,
+            paused: None,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             last_board: None,
@@ -441,6 +447,8 @@ impl<P: BotPort> Room<P> {
             timings,
             started: Instant::now(),
             countdown_announced: false,
+            time_offset: Duration::ZERO,
+            paused: None,
             stamp,
             board_at: Instant::now() - Duration::from_millis(timings.board_ms),
             last_board: None,
@@ -484,6 +492,75 @@ impl<P: BotPort> Room<P> {
         self.board_at = Instant::now();
     }
 
+    /// 主持计时指令：`extend N`（默认 60 秒）/ `pause` / `resume`（仅管理员）。
+    fn try_timing_command(&mut self, text: &str, is_admin: bool) -> Option<RoomReply> {
+        let trimmed = text.trim();
+        let body = trimmed
+            .strip_prefix("/werewolf")
+            .unwrap_or(trimmed)
+            .trim()
+            .trim_start_matches('/')
+            .to_lowercase();
+        let mut parts = body.split_whitespace();
+        let word = parts.next()?;
+        if !matches!(word, "extend" | "pause" | "resume") {
+            return None;
+        }
+        if !is_admin {
+            self.table.say("只有管理员可以调整计时。");
+            return Some(RoomReply::Command(CommandOutcome::Ok(
+                "需要管理员".to_string(),
+            )));
+        }
+        match word {
+            "extend" => {
+                let secs = parts
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(60);
+                let left = self.extend_time(secs);
+                self.table
+                    .say(&format!("⏱ 已延长 {secs} 秒（本阶段剩余约 {left} 秒）"));
+                Some(RoomReply::Command(CommandOutcome::Ok(format!(
+                    "延长 {secs} 秒"
+                ))))
+            }
+            "pause" => {
+                if self.table.state().phase() == Phase::Lobby
+                    || self.table.state().phase() == Phase::Finished
+                {
+                    return None;
+                }
+                let paused = self.toggle_pause();
+                if paused {
+                    let left = self.remaining_secs();
+                    self.table.say(&format!(
+                        "⏸ 计时已暂停（冻结在 {left} 秒），`/werewolf resume` 继续"
+                    ));
+                } else {
+                    self.table.say("▶ 计时已恢复");
+                }
+                Some(RoomReply::Command(CommandOutcome::Ok(if paused {
+                    "暂停计时".to_string()
+                } else {
+                    "恢复计时".to_string()
+                })))
+            }
+            "resume" => {
+                if self.paused.is_some() {
+                    self.toggle_pause();
+                    self.table.say("▶ 计时已恢复");
+                } else {
+                    self.table.say("计时本来就在走。");
+                }
+                Some(RoomReply::Command(CommandOutcome::Ok(
+                    "恢复计时".to_string(),
+                )))
+            }
+            _ => None,
+        }
+    }
+
     fn handle_inner(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
         match cmd {
             // 已在 `handle` 里归一化成 `Text`，不会走到这里。
@@ -493,6 +570,9 @@ impl<P: BotPort> Room<P> {
                 is_admin,
                 text,
             } => {
+                if let Some(reply) = self.try_timing_command(&text, is_admin) {
+                    return Some(reply);
+                }
                 if self.ai_fill
                     && self.table.state().phase() == Phase::Lobby
                     && matches!(commands::parse(&text), Some(Command::Start))
@@ -592,14 +672,63 @@ impl<P: BotPort> Room<P> {
             self.stamp = stamp;
             self.started = Instant::now();
             self.countdown_announced = false;
+            self.time_offset = Duration::ZERO;
+            self.paused = None;
         }
     }
 
     /// 当前阶段自动结束的时刻；`None` 表示该阶段不设超时（大厅/结算/结束）。
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
+        if let Some(remaining) = self.paused {
+            // 暂停时倒计时冻结在暂停那一刻。
+            return Some(Instant::now() + remaining);
+        }
         self.phase_window()
-            .map(|secs| self.started + Duration::from_secs(secs))
+            .map(|secs| self.started + Duration::from_secs(secs) + self.time_offset)
+    }
+
+    /// 手动延长当前阶段（秒），返回延长后的剩余秒数；无时限阶段返回 0。
+    pub fn extend_time(&mut self, secs: u64) -> u64 {
+        let Some(window) = self.phase_window() else {
+            return 0;
+        };
+        let extra = secs.clamp(1, 1800);
+        if let Some(remaining) = self.paused {
+            self.paused = Some(remaining + Duration::from_secs(extra));
+        } else {
+            self.time_offset += Duration::from_secs(extra);
+        }
+        let _ = window;
+        self.remaining_secs()
+    }
+
+    /// 切换暂停/恢复；返回 `true` 表示当前已暂停。
+    pub fn toggle_pause(&mut self) -> bool {
+        if let Some(remaining) = self.paused.take() {
+            // 恢复：把“剩余时长”折算回 offset，让 deadline 正好落在 now + remaining。
+            let Some(window) = self.phase_window() else {
+                return false;
+            };
+            let base = self.started + Duration::from_secs(window);
+            let target = Instant::now() + remaining;
+            self.time_offset = target.saturating_duration_since(base);
+            false
+        } else if let Some(deadline) = self.deadline() {
+            let now = Instant::now();
+            self.paused = Some(deadline.saturating_duration_since(now));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 当前阶段剩余秒数（无时限阶段为 0）。
+    #[must_use]
+    pub fn remaining_secs(&self) -> u64 {
+        self.deadline()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_secs())
+            .unwrap_or(0)
     }
 
     fn phase_window(&self) -> Option<u64> {
@@ -621,6 +750,9 @@ impl<P: BotPort> Room<P> {
     ///
     /// 返回被推进的阶段名；不设超时的阶段返回 `None`。
     pub fn tick(&mut self) -> Option<RoomReply> {
+        if self.paused.is_some() {
+            return None;
+        }
         self.announce_countdown();
         let phase = self.table.state().phase();
         let result = match phase {
@@ -1358,6 +1490,88 @@ mod tests {
         assert!(
             left <= Duration::from_secs(61),
             "发言窗口应为单人时长（约 60s），实际剩余 {left:?}"
+        );
+    }
+
+    #[test]
+    fn timing_commands_extend_pause_and_resume() {
+        const ADMIN: i64 = 9001;
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::by_id("nine").expect("nine"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(120),
+        );
+        room.table.set_dm_preflight(false);
+        for seat in 1..=9 {
+            let _ = room.handle(RoomCmd::JoinLink {
+                user: 100 + i64::from(seat),
+                seat: Some(seat),
+            });
+        }
+        let _ = room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table().state().phase(), Phase::Night);
+
+        let before = room.remaining_secs();
+        let _ = room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/werewolf extend 30".to_string(),
+        });
+        let after = room.remaining_secs();
+        assert!(
+            after >= before + 25,
+            "extend 应把时限推后：{before}s → {after}s"
+        );
+
+        let _ = room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/pause".to_string(),
+        });
+        let frozen = room.remaining_secs();
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(room.tick().is_none(), "暂停期间 tick 不应推进阶段");
+        let still = room.remaining_secs();
+        assert!(
+            frozen.abs_diff(still) <= 1,
+            "暂停应冻结倒计时：{frozen}s → {still}s"
+        );
+
+        let _ = room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/resume".to_string(),
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            room.remaining_secs() <= frozen,
+            "恢复后倒计时应继续走：{}s（冻结时 {frozen}s）",
+            room.remaining_secs()
+        );
+
+        // 非管理员：不改变计时，只提示。
+        let left = room.remaining_secs();
+        let _ = room.handle(RoomCmd::Text {
+            user: 777,
+            is_admin: false,
+            text: "/pause".to_string(),
+        });
+        assert!(
+            room.remaining_secs() >= left.saturating_sub(1),
+            "非管理员不应改变计时"
+        );
+        assert!(
+            bot.calls()
+                .iter()
+                .any(|c| matches!(c, Call::Text(_, t) if t.contains("只有管理员"))),
+            "非管理员应收到权限提示"
         );
     }
 }

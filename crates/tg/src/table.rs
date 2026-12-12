@@ -575,6 +575,10 @@ impl<P: BotPort> Table<P> {
             Command::Status => CommandOutcome::Ok(self.status_text()),
             Command::Doctor => self.command_doctor(user, is_admin),
             Command::UnlockAll => self.command_unlock_all(user, is_admin),
+            // 计时类命令由房间层（`Room::try_timing_command`）优先拦截；走到这里说明角色层直调。
+            Command::Extend(_) | Command::PauseTimer | Command::ResumeTimer => {
+                CommandOutcome::Ok("计时命令由房间层执行".to_string())
+            }
             Command::Sheriff => self.command_sheriff(user),
             Command::Badge(target) => self.command_badge(user, target),
             Command::Join(seat) => self.command_join(user, is_admin, seat),

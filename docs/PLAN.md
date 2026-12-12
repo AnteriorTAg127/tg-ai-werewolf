@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v0.98** | 2026-12-12 | **主持计时指令**：`/extend [秒]`（默认 60s，1–1800 夹取）、`/pause`、`/resume`（仅管理员，房间层拦截，不经过角色层）——`Room` 新增 `time_offset`/`paused`，`deadline()` 暂停时冻结、`tick()` 暂停不推进、阶段切换自动清零；帮助与 Bot 菜单同步；单测覆盖延长/冻结/恢复/非管理员提示 |
 | **v0.97** | 2026-12-12 | **统计页交互增强**：胜者筛选（全部/好人/狼人/平局）、按天数排序；顶部「进行中 N 局」实时徽标；`EventSource` 订阅最多 8 个进行中局的 SSE（忽略 tick、`game`/`done` 触发 500ms 防抖重载），局结束自动计入统计 |
 | **v0.96** | 2026-12-12 | **独立统计页**：`GET /stats`（内嵌 HTML，无框架，token 复用 localStorage）——胜负卡片、按板子、角色存活率、最近 20 局可点回面板（`/?token=…&game=<id>`，面板支持 `game` 深链）；demo 增加一局好人胜；`docs/DEPLOY.md` §10 补 Caddy 自签 HTTPS/PWA 安装说明 |
 | **v0.95** | 2026-12-12 | **PWA + 统计详情**：`/manifest.webmanifest`、`/sw.js`（壳缓存、`/api/*` 永不缓存）、`/icon-192.png`、`/icon-512.png`（headless Chrome 渲染自绘狼头图标）；面板注册 SW 并加 apple-touch 图标；历史统计「详情」弹窗（按板子胜负、角色出场/存活率，DOM 构建不用 innerHTML） |
