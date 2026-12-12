@@ -213,3 +213,88 @@ fn finished_games_are_not_resumed() {
         "已结束的局不再恢复"
     );
 }
+
+#[test]
+fn second_round_gets_its_own_history_row() {
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let mut room = Room::with_timings(
+        board(),
+        CHAT,
+        werewolf_app::AdminPlayerPolicy::Reject,
+        RecordingBot::default(),
+        Timings::uniform(1_000),
+    );
+    room.attach(Arc::clone(&store));
+    for seat in 1..=6 {
+        room.table_mut().seat(seat, user_of(seat)).expect("入座");
+        room.table_mut().note_dm(user_of(seat));
+    }
+    room.table_mut().start(11).expect("开局");
+    let wolf = seat_of_role(&room, Role::Wolf);
+    let mut guard = 0;
+    while room.table().state().phase() != Phase::Finished && guard < 60 {
+        guard += 1;
+        if room.table().state().phase() == Phase::Night {
+            if let Some(victim) = room
+                .table()
+                .state()
+                .players()
+                .iter()
+                .find(|p| p.alive && p.role != Role::Wolf)
+                .map(|p| p.seat)
+            {
+                let _ = room.table_mut().act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(victim),
+                    },
+                );
+            }
+        }
+        let _ = room.table_mut().act(None, Action::Advance);
+    }
+    assert_eq!(
+        room.table().state().phase(),
+        Phase::Finished,
+        "第一局要结束"
+    );
+    // 触发一次持久化（真实房间里每个命令后都会 persist）。
+    room.handle(RoomCmd::Text {
+        user: user_of(1),
+        is_admin: false,
+        text: "状态".to_string(),
+    });
+    let history = store.for_chat(CHAT).expect("历史");
+    assert_eq!(history.len(), 1, "第一局一行");
+    let first_id = history[0].game_id.clone();
+
+    // 原班人马直接 /start 开第二局。
+    room.handle(RoomCmd::Text {
+        user: user_of(1),
+        is_admin: true,
+        text: "/start".to_string(),
+    });
+    assert_eq!(room.table().state().phase(), Phase::Night, "第二局已开始");
+    room.handle(RoomCmd::Text {
+        user: user_of(1),
+        is_admin: false,
+        text: "状态".to_string(),
+    });
+    let history = store.for_chat(CHAT).expect("历史");
+    assert_eq!(history.len(), 2, "第二局必须新增一行，而不是覆盖第一局");
+    assert!(
+        history.iter().all(|row| !row.game_id.is_empty()),
+        "每局都要有独立 game_id"
+    );
+    assert_ne!(history[0].game_id, first_id, "最新一局换了 id");
+    assert!(
+        !store.events(&first_id).expect("第一局事件").is_empty(),
+        "第一局事件仍保留"
+    );
+    let second_id = room.snapshot().game_id;
+    assert!(
+        !store.events(&second_id).expect("第二局事件").is_empty(),
+        "第二局事件写入自己的 game_id"
+    );
+}
