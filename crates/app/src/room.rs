@@ -365,6 +365,11 @@ impl<P: BotPort> Room<P> {
         let Some(persist) = &self.persist else {
             return;
         };
+        // 报名阶段还没人入座：不写库（否则每次启动都留一行 0 人快照，
+        // 面板/健康检查会显示一个幽灵房）。
+        if self.table.state().phase() == Phase::Lobby && self.table.users().is_empty() {
+            return;
+        }
         let snapshot = self.snapshot();
         if let Err(err) = persist.store.save(&snapshot) {
             tracing::warn!(%err, game = snapshot.game_id, "保存快照失败");
