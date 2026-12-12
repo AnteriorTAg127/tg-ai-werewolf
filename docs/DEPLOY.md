@@ -183,7 +183,7 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 
 | 项 | 位置 | 备份 |
 |---|---|---|
-| SQLite | `storage.path`（默认 `data/werewolf.db`） | `./scripts/backup.sh config.toml backups/`（自动选 `sqlite3 .backup` 或 python `VACUUM INTO`；WAL 下不要直接 cp） |
+| SQLite | `data/werewolf.db`（默认） | `bash deploy/backup.sh ./data 3`（SQLite 在线备份 API，WAL 模式下也安全；**不要直接 `cp`**） |
 | 迁移 | 启动时自动跑 `migrations/*.sql` | 迁移前自动留 `.bak` |
 | 保留 | `storage.retain_days=30` 自动清理 prompt 日志 | 对局事件长期保留（体积小） |
 
@@ -208,7 +208,7 @@ Bot 崩溃/被踢/网络抖动的极端情况下，可能出现「玩家仍被�
 
 ## 9. 升级与回滚
 
-1. 升级前 `sqlite3 .backup`（或 `./scripts/backup.sh`）。
+1. 升级前备份：`bash deploy/backup.sh ./data 3`（备份到 `data/backups/`，保留 3 份；建议加一条 cron：`17 4 * * * cd /opt/tg-ai-werewolf && bash deploy/backup.sh ./data 7`）。
 2. **重启前自检**：`./scripts/status.sh` 或直接 `tg-ai-werewolf --check -c config.toml`。
    输出里会有两条关键信息：
    - `config check ok：板子 …（N 人），SQLite …`——配置与库都可读；
