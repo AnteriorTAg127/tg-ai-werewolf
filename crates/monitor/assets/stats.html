@@ -16,7 +16,7 @@ header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
 h1{font-size:20px;margin:0}
 a.back{margin-left:auto;color:var(--acc);text-decoration:none;font-size:13px}
 .sub{color:var(--muted);font-size:13px;margin:4px 0 18px}
-.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:18px}
+.cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:18px}
 @media (max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cell{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .cell .k{font-size:12px;color:var(--muted)}
@@ -98,6 +98,13 @@ function cell(k, v, s) { const c = el("div", "cell"); c.append(el("div", "k", k)
 function emptyRow(tbody, cols, text) { const tr = el("tr"); const td = el("td", null, text); td.colSpan = cols; tr.append(td); tbody.append(tr); }
 async function load() {
   $("back").href = "/" + (token ? "?token=" + encodeURIComponent(token) : "");
+  const fmtDuration = (seconds) => {
+    const total = Math.max(0, Math.round(seconds));
+    if (total === 0) return "—";
+    const m = Math.floor(total / 60);
+    if (m >= 60) return Math.floor(m / 60) + " 小时 " + (m % 60) + " 分";
+    return m + " 分 " + (total % 60) + " 秒";
+  };
   const st = await api("/api/stats");
   $("live").textContent = st.finished ? "已结束 " + st.finished + " 局" : "暂无已完成对局";
   const wins = st.wins || {};
@@ -109,6 +116,7 @@ async function load() {
     cell("狼人胜率", pct(wins.wolf || 0, total) + "%", (wins.wolf || 0) + " 胜"),
     cell("平局", String(wins.draw || 0), "天数上限/和牌"),
     cell("平均天数", (st.avg_days || 0).toFixed(1), "已结束局"),
+    cell("平均时长", fmtDuration(st.avg_seconds || 0), "开局到结算"),
   );
   const boards = $("boards"); boards.replaceChildren();
   if (!(st.boards || []).length) emptyRow(boards, 4, "还没有数据。");

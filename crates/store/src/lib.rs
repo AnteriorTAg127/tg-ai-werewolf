@@ -133,6 +133,7 @@ impl Store {
                  votes     TEXT NOT NULL DEFAULT '[]',
                  sheriff   INTEGER,
                  winner    TEXT,
+                 started_at INTEGER,
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
              CREATE TABLE IF NOT EXISTS events (
@@ -158,6 +159,16 @@ impl Store {
             .exists([])?;
         if !has_sheriff {
             conn.execute_batch("ALTER TABLE games ADD COLUMN sheriff INTEGER;")?;
+        }
+        // 补列：老库没有 started_at 时加上（用 updated_at 回填，近似开局时间）。
+        let has_started: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = 'started_at'")?
+            .exists([])?;
+        if !has_started {
+            conn.execute_batch(
+                "ALTER TABLE games ADD COLUMN started_at INTEGER;
+                 UPDATE games SET started_at = updated_at WHERE started_at IS NULL;",
+            )?;
         }
         // 补列：老库没有 deadline_at 时加上（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
         let has_deadline: bool = conn
@@ -197,8 +208,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, unixepoch(), unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -365,6 +376,17 @@ impl Store {
         } else {
             f64::from(day_sum) / f64::from(finished)
         };
+        // 平均时长：只用有 started_at 的已结束局（老库回填值也计入，但偏短/偏长可容忍）。
+        let avg_seconds: f64 = {
+            let conn = self.conn.lock().expect("store lock");
+            conn.query_row(
+                "SELECT COALESCE(AVG(updated_at - started_at), 0) FROM games
+                 WHERE phase = 'finished' AND started_at IS NOT NULL AND updated_at >= started_at",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0.0)
+        };
         Ok(serde_json::json!({
             "finished": finished,
             "wins": {"good": good, "wolf": wolf, "draw": draw, "unknown": unknown},
@@ -374,6 +396,7 @@ impl Store {
             "total_seats": seats,
             "sheriff_games": sheriff_games,
             "avg_days": avg_days,
+            "avg_seconds": avg_seconds,
         }))
     }
 
@@ -671,6 +694,9 @@ mod tests {
         assert!(st["roles"].as_array().expect("roles").len() >= 3);
         let avg = st["avg_days"].as_f64().expect("avg");
         assert!((avg - 2.5).abs() < 1e-9, "平均天数 = (2+3)/2");
+        // 平均时长：同秒落库时为 0，但字段必须存在且非负。
+        let secs = st["avg_seconds"].as_f64().expect("avg_seconds");
+        assert!(secs >= 0.0, "平均时长不应为负：{secs}");
     }
 
     #[test]
