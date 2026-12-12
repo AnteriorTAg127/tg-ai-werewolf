@@ -150,7 +150,7 @@ function renderHistory() {
     let seats = 0, ais = 0;
     try { const u = JSON.parse(g.users || "{}"); seats = Object.keys(u).length; ais = Object.values(u).filter((v) => Number(v) === 0).length; } catch {}
     const tr = el("tr", "rowlink");
-    tr.append(el("td", null, "#" + g.game_id), el("td", null, g.board_id), el("td", cls ? "win-" + cls : null, label), el("td", null, String(g.day)), el("td", null, g.sheriff == null ? "—" : g.sheriff + " 号"), el("td", null, ais + " / " + seats));
+    tr.append(el("td", null, g.round ? "第 " + g.round + " 局" : "#" + g.game_id), el("td", null, g.board_id), el("td", cls ? "win-" + cls : null, label), el("td", null, String(g.day)), el("td", null, g.sheriff == null ? "—" : g.sheriff + " 号"), el("td", null, ais + " / " + seats));
     tr.addEventListener("click", () => { location.href = "/" + (token ? "?token=" + encodeURIComponent(token) : "") + "&game=" + encodeURIComponent(g.game_id); });
     hist.append(tr);
   }

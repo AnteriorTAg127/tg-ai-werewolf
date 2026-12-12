@@ -169,6 +169,11 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         is_admin: false,
         text: "状态".to_string(),
     });
+    assert_eq!(
+        room.snapshot().game_id,
+        game_id,
+        "恢复后必须续写原 game_id，不能换行"
+    );
     let events_after = store.events(&game_id).expect("events");
     assert!(events_after.len() >= events_before.len(), "事件不丢");
     assert_eq!(

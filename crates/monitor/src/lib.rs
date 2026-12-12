@@ -348,9 +348,48 @@ async fn games(
         state.store.unfinished()
     };
     match result {
-        Ok(list) => Json(json!(list)).into_response(),
+        Ok(list) => {
+            // 给每条加 `round`：同一个群里按 game_id 内嵌的（毫秒, 序号）排序后的第 N 局。
+            let all = state.store.all().unwrap_or_default();
+            let mut values: Vec<serde_json::Value> = Vec::new();
+            for snap in &list {
+                let mut value = serde_json::to_value(snap).unwrap_or(serde_json::Value::Null);
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("round".into(), json!(round_index(&all, &snap.game_id)));
+                }
+                values.push(value);
+            }
+            Json(serde_json::Value::Array(values)).into_response()
+        }
         Err(err) => error_json(err),
     }
+}
+
+/// `game_id` 里的（毫秒时间戳, 进程内序号）；老格式（纯群号）返回 (0, 0)。
+fn game_key(id: &str) -> (u128, u64) {
+    let mut parts = id.rsplitn(3, '-');
+    let seq = parts
+        .next()
+        .and_then(|x| x.parse::<u64>().ok())
+        .unwrap_or(0);
+    let ms = parts
+        .next()
+        .and_then(|x| x.parse::<u128>().ok())
+        .unwrap_or(0);
+    (ms, seq)
+}
+
+/// 同一群里第几局（1 起；老格式按 0 处理）。
+fn round_index(all: &[werewolf_store::Snapshot], id: &str) -> usize {
+    let Some(current) = all.iter().find(|s| s.game_id == id) else {
+        return 0;
+    };
+    let mut same: Vec<&werewolf_store::Snapshot> =
+        all.iter().filter(|s| s.chat == current.chat).collect();
+    same.sort_by_key(|s| game_key(&s.game_id));
+    same.iter()
+        .position(|s| s.game_id == id)
+        .map_or(0, |i| i + 1)
 }
 
 async fn detail(
@@ -976,6 +1015,43 @@ mod tests {
         assert!(html.starts_with("HTTP/1.1 200"), "{html}");
         assert!(html.contains("监看面板"), "首页应返回内嵌 HTML");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn games_carry_round_numbers() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        for (id, phase) in [("-100-1000-0", "finished"), ("-100-2000-0", "night")] {
+            store
+                .save(&werewolf_store::Snapshot {
+                    game_id: id.to_string(),
+                    chat: -100,
+                    board_id: "six".to_string(),
+                    phase: phase.to_string(),
+                    max_days: 99,
+                    day: 1,
+                    sheriff: None,
+                    actions: "[]".to_string(),
+                    users: "{}".to_string(),
+                    deadline_at: None,
+                    alive: "[]".to_string(),
+                    roles: "{}".to_string(),
+                    votes: "[]".to_string(),
+                    winner: None,
+                })
+                .expect("save");
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t2".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        let body = http_get(addr, "/api/games?scope=all&token=t2", None).await;
+        server.abort();
+        assert!(body.contains(r#""round":1"#), "第一局应标 1：{body}");
+        assert!(body.contains(r#""round":2"#), "第二局应标 2：{body}");
     }
 
     /// 面板前端只靠这几个锚点被外部脚本/测试定位：改动 index.html 时保持它们存在。

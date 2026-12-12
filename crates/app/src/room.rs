@@ -460,6 +460,7 @@ impl<P: BotPort> Room<P> {
             port,
         );
         table.set_admin_policy(admin_policy);
+        let round_no = table.round_no();
         let stamp = (table.state().phase(), table.state().day(), table.speaker());
         tracing::info!(
             phase = table.state().phase().zh(),
@@ -487,7 +488,9 @@ impl<P: BotPort> Room<P> {
             ai_fill: false,
             speech_log: Vec::new(),
             game_id,
-            round_no: 0,
+            // 恢复的是“进行中的第 1 局”，不能当成第 0 局——否则第一次 handle
+            // 就会误判换局、把 game_id 换掉，历史行被拆成两行。
+            round_no,
         }
     }
 

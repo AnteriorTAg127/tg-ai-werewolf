@@ -575,6 +575,11 @@ const showEmpty = (v) => show($("empty"), v);
 const showLocked = (v) => show($("locked"), v);
 
 /* ---------- 左栏 ---------- */
+function gidLabel(g) {
+  if (g && g.round) return "第 " + g.round + " 局";
+  return "#" + ((g && g.game_id) || "—");
+}
+
 function selectGame(id) {
   if (String(id) === String(state.current)) { refresh(); return; }
   state.current = String(id);
@@ -592,7 +597,7 @@ function renderGames() {
     b.setAttribute("aria-current", String(String(g.game_id) === String(state.current)));
     b.addEventListener("click", () => selectGame(String(g.game_id)));
     const row = el("div", "row1");
-    row.append(el("span", "gid", "#" + g.game_id));
+    row.append(el("span", "gid", gidLabel(g)));
     const pill = el("span", "pill");
     pill.dataset.tone = PHASE_TONE[g.phase] || "over";
     pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[g.phase] || g.phase || "—"));
@@ -624,14 +629,15 @@ function renderGames() {
 /* ---------- 头部 ---------- */
 function renderHeader(snap, detail) {
   const phase = snap.phase || "unknown";
-  $("gtitle").textContent = "对局 #" + (snap.game_id ?? "—");
+  const curGame = state.games.find((g) => String(g.game_id) === String(snap.game_id));
+  $("gtitle").textContent = "对局 " + gidLabel(curGame || { game_id: snap.game_id });
   const live = snap.phase !== "finished" && state.adminEnabled;
   for (const id of ["admin-finish", "admin-unlock", "admin-kick", "admin-cmd", "admin-send", "admin-quick"]) $(id).hidden = !live;
   $("gsub").replaceChildren();
   const pill = el("span", "pill"); pill.dataset.testid = "phase-badge"; pill.dataset.tone = PHASE_TONE[phase] || "over";
   pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[phase] || phase));
   $("gsub").append(pill, el("span", "", BOARD_ZH[snap.board_id] || snap.board_id || "—"), el("span", "", "CHAT " + (snap.chat ?? "—")));
-  setText($("hero-gid"), "#" + (snap.game_id ?? "—"));
+  setText($("hero-gid"), gidLabel(curGame || { game_id: snap.game_id }));
   setText($("hero-board"), BOARD_ZH[snap.board_id] || snap.board_id || "—");
   const users = parseJson(snap.users, {}), alive = parseJson(snap.alive, []);
   const total = Math.max(Object.keys(users).length, alive.length);
