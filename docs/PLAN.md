@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v1.03** | 2026-12-12 | **AI 缺 key 兜底提示**：`/healthz` 增 `ai_key`（只暴露 `LLM_API_KEY` 是否存在，不暴露值）；面板侧栏在缺 key 时显示「AI 未启用：未读到 LLM_API_KEY（只影响 AI 补位 / 全 AI 演示）」；Playwright 实测 `hint visible: True`、`ai_key: False` |
 | **v1.02** | 2026-12-12 | **操作台一键命令**：详情页操作台新增 5 个 chip（`/werewolf status`、`extend 60`、`pause`、`resume`、`end`），点击即走既有 `action=text` 链路；「终局」二次确认；命中历史记录（localStorage）。Playwright 实测：进行中局 chips 可见（`状态/+60s/暂停/继续/终局`），大厅局渲染正常 |
 | **v1.01** | 2026-12-12 | **平均时长**：`games.started_at` 列（新库建表即含；老库 ALTER + 用 `updated_at` 回填）→ `/api/stats` 增 `avg_seconds`（仅 `finished` 且 `updated_at ≥ started_at`）→ 统计页新增「平均时长」卡（分/秒，卡片栅格 6 列）；store/monitor 测试断言字段存在且非负 |
 | **v1.00** | 2026-12-12 | **暂停可视化 + 操作台历史**：`Room::board_with_status` 在暂停时给状态板加「⏸ 计时已暂停：剩 N 秒（resume 继续 / extend N 追加）」前缀（`show_board`/节流刷新同源，文本未变不重复编辑）；面板命令操作台加 `datalist` 本机历史（localStorage，最近 10 条，隐私模式失败静默）；测试：timing e2e 断言暂停板文、monitor hooks 仍禁 innerHTML |

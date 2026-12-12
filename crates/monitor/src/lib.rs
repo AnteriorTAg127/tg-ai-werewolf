@@ -227,6 +227,8 @@ fn build_healthz(state: &App) -> serde_json::Value {
         "uptime_sec": state.started.elapsed().as_secs(),
         "now": now,
         "games": games,
+        // AI 是否具备运行条件：只暴露“有没有 key”，不暴露 key 本身。
+        "ai_key": std::env::var("LLM_API_KEY").map(|v| !v.trim().is_empty()).unwrap_or(false),
     })
 }
 
