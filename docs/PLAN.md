@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v1.04** | 2026-12-12 | **版本对齐 + 手机端质检**：workspace 版本 0.1.0 → 1.3.0（健康检查/面板页脚显示 v1.3.0，与迭代版本号对齐）；Playwright 390×844 手机视口实测仪表盘/统计页 `scrollWidth == innerWidth`（无横向溢出），操作台 chip 自动换行；截图留存 mobile_dash/mobile_stats |
 | **v1.03** | 2026-12-12 | **AI 缺 key 兜底提示**：`/healthz` 增 `ai_key`（只暴露 `LLM_API_KEY` 是否存在，不暴露值）；面板侧栏在缺 key 时显示「AI 未启用：未读到 LLM_API_KEY（只影响 AI 补位 / 全 AI 演示）」；Playwright 实测 `hint visible: True`、`ai_key: False` |
 | **v1.02** | 2026-12-12 | **操作台一键命令**：详情页操作台新增 5 个 chip（`/werewolf status`、`extend 60`、`pause`、`resume`、`end`），点击即走既有 `action=text` 链路；「终局」二次确认；命中历史记录（localStorage）。Playwright 实测：进行中局 chips 可见（`状态/+60s/暂停/继续/终局`），大厅局渲染正常 |
 | **v1.01** | 2026-12-12 | **平均时长**：`games.started_at` 列（新库建表即含；老库 ALTER + 用 `updated_at` 回填）→ `/api/stats` 增 `avg_seconds`（仅 `finished` 且 `updated_at ≥ started_at`）→ 统计页新增「平均时长」卡（分/秒，卡片栅格 6 列）；store/monitor 测试断言字段存在且非负 |
