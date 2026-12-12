@@ -103,6 +103,10 @@ pub async fn serve_on_with_admin(
         .route("/healthz", get(healthz))
         .route("/api/games", get(games))
         .route("/api/stats", get(stats))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/sw.js", get(service_worker))
+        .route("/icon-192.png", get(icon_192))
+        .route("/icon-512.png", get(icon_512))
         .route("/api/games/{id}", get(detail))
         .route("/api/games/{id}/stream", get(stream_events))
         .route("/api/games/{id}/replay", get(replay))
@@ -237,6 +241,61 @@ async fn stats(
         Ok(value) => Json(value).into_response(),
         Err(err) => error_json(err),
     }
+}
+
+/// `GET /manifest.webmanifest`：PWA 清单。
+async fn manifest() -> Response {
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/manifest+json",
+            ),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        include_str!("../assets/manifest.webmanifest"),
+    )
+        .into_response()
+}
+
+/// `GET /sw.js`：Service Worker（根作用域）。
+async fn service_worker() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "text/javascript"),
+            (
+                axum::http::header::HeaderName::from_static("service-worker-allowed"),
+                "/",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../assets/sw.js"),
+    )
+        .into_response()
+}
+
+/// `GET /icon-192.png`。
+async fn icon_192() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../assets/icon-192.png").as_slice(),
+    )
+        .into_response()
+}
+
+/// `GET /icon-512.png`。
+async fn icon_512() -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../assets/icon-512.png").as_slice(),
+    )
+        .into_response()
 }
 
 async fn games(
@@ -706,6 +765,39 @@ mod tests {
     fn payload_parsing_is_total() {
         assert_eq!(parse_payload("{\"a\":1}"), json!({"a": 1}));
         assert_eq!(parse_payload("not json"), json!({"raw": "not json"}));
+    }
+
+    #[tokio::test]
+    async fn pwa_assets_are_served() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(serve_on(
+            listener,
+            Arc::clone(&store),
+            MonitorConfig {
+                bind: addr.to_string(),
+                token: "t0k".to_string(),
+                expose_ai_prompts: false,
+            },
+        ));
+        let manifest = http_get(addr, "/manifest.webmanifest", Some("t0k")).await;
+        assert!(manifest.starts_with("HTTP/1.1 200"), "{manifest}");
+        assert!(manifest.contains("application/manifest+json"), "{manifest}");
+        assert!(manifest.contains("狼人杀 · 监看面板"), "{manifest}");
+        let sw = http_get(addr, "/sw.js", Some("t0k")).await;
+        assert!(sw.starts_with("HTTP/1.1 200"), "{sw}");
+        assert!(sw.contains("werewolf-monitor-v1"), "{sw}");
+        assert!(sw.contains("service-worker-allowed"), "{sw}");
+        let icon = http_get(addr, "/icon-192.png", Some("t0k")).await;
+        assert!(icon.contains("image/png"), "{icon}");
+        let page = http_get(addr, "/", Some("t0k")).await;
+        assert!(
+            page.contains("manifest.webmanifest"),
+            "index 应注册 PWA 清单"
+        );
+        assert!(page.contains("serviceWorker.register"), "index 应注册 SW");
+        server.abort();
     }
 
     #[tokio::test]

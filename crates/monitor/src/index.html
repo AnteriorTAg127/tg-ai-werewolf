@@ -6,6 +6,11 @@
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <title>狼人杀 · 监看面板</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#6366f1">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="狼人杀监看">
 <style>
 :root{
   color-scheme:light dark;
@@ -152,6 +157,12 @@ main{min-width:0;padding:22px clamp(14px,3vw,34px) 40px}
 .stat .k{font-size:11px;color:var(--faint);letter-spacing:.06em}
 .stat .v{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums}
 #stats-card{margin-top:16px}
+.stat-sec{margin:6px 0 14px}
+.stat-sec h4{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;color:var(--faint);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
+.tbl td{padding:6px 8px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.tbl tr:last-child td{border-bottom:0}
 .stats-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
 .stat-cell{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .stat-cell .k{font-size:12px;color:var(--muted)}
@@ -383,7 +394,7 @@ header h3{font-size:14px;letter-spacing:.04em}
       </div>
 
       <section class="card stats-card" id="stats-card" hidden>
-        <header><h3>历史统计</h3><span class="hint" id="stats-hint">—</span></header>
+        <header><h3>历史统计</h3><span class="hint" id="stats-hint">—</span><span class="spacer"></span><button class="btn ghost sm" id="stats-more" hidden>详情</button></header>
         <div class="body stats-row" id="stats"></div>
       </section>
 
@@ -765,10 +776,40 @@ async function loadEvents(from) {
   if (state.paintReplay) state.paintReplay();
 }
 function pct(n, d) { return d > 0 ? Math.round((n / d) * 100) : 0; }
+function openStatsDialog() {
+  const st = state.stats || {};
+  const dlg = $("dlg"); dlg.replaceChildren();
+  const box = el("div", "box");
+  const h = el("h3", null, "历史统计详情"); h.id = "dlg-title"; box.append(h);
+  const total = st.finished || 0;
+  const table = (titleTxt, head, rows) => {
+    const sec = el("div", "stat-sec");
+    sec.append(el("h4", null, titleTxt));
+    const t = el("table", "tbl");
+    const hr = el("tr");
+    for (const c of head) hr.append(el("th", null, c));
+    t.append(hr);
+    for (const r of rows) {
+      const tr = el("tr");
+      for (const c of r) tr.append(el("td", null, String(c)));
+      t.append(tr);
+    }
+    sec.append(t);
+    return sec;
+  };
+  const boards = (st.boards || []).map((b) => [b.board, b.games, b.good, b.wolf, "—"]);
+  const roles = (st.roles || []).map((r) => [r.role, r.games, r.survived, r.games ? Math.round((r.survived / r.games) * 100) + "%" : "—"]);
+  box.append(table("按板子（全部 " + total + " 局）", ["板子", "局数", "好人胜", "狼人胜", "—"], boards.length ? boards : [["—", 0, 0, 0, "—"]]));
+  box.append(table("角色存活", ["角色", "出场", "存活到终局", "存活率"], roles.length ? roles : [["—", 0, 0, "—"]]));
+  const row = el("div", "row");
+  const close = el("button", "btn primary", "关闭"); close.addEventListener("click", () => dlg.close()); row.append(close);
+  box.append(row); dlg.append(box); dlg.showModal();
+}
 async function loadStats() {
   try {
     const st = await api("/api/stats");
-    if (!st || !st.finished) { $("stats-card").hidden = true; return; }
+    state.stats = st;
+    if (!st || !st.finished) { $("stats-card").hidden = true; $("stats-more").hidden = true; return; }
     const wins = st.wins || {};
     const total = st.finished;
     const rows = [
@@ -787,6 +828,7 @@ async function loadStats() {
     }
     $("stats-hint").textContent = "警长局 " + (st.sheriff_games || 0) + " · AI " + (st.ai_seats || 0) + " 席";
     $("stats-card").hidden = false;
+    $("stats-more").hidden = false;
   } catch { $("stats-card").hidden = true; }
 }
 
@@ -1105,6 +1147,11 @@ function boot() {
   applyTheme(); bind(); bindRolesToggle(); bindScopeToggle(); bindReplay(); paintClock();
   refresh();
 }
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+const statsMore = $("stats-more");
+if (statsMore) statsMore.addEventListener("click", openStatsDialog);
 boot();
 })();
 </script>

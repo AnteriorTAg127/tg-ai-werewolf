@@ -1,0 +1,16 @@
+{
+  "name": "狼人杀 · 监看面板",
+  "short_name": "狼人杀监看",
+  "description": "Telegram 狼人杀 Bot 的后台监看与操作面板",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f7fb",
+  "theme_color": "#6366f1",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
