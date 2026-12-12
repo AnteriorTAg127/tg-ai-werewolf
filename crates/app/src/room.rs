@@ -687,6 +687,14 @@ impl<P: BotPort> Room<P> {
             self.table.speaker(),
         );
         if stamp != self.stamp {
+            // 终局 → 下一局（大厅已被 reset 成夜晚）：清掉上一局的复盘/播报/发言簿，
+            // 否则第二局的复盘会被 reviewed=true 吞掉、法官播报也会被去重键挡住。
+            if self.stamp.0 == Phase::Finished && stamp.0 != Phase::Finished {
+                self.reviewed = false;
+                self.narrated.clear();
+                self.speech_log.clear();
+                self.last_board = None;
+            }
             self.stamp = stamp;
             self.started = Instant::now();
             self.countdown_announced = false;

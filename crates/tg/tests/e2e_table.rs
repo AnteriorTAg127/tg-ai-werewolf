@@ -291,6 +291,49 @@ fn unseated_members_are_never_touched() {
 }
 
 #[test]
+fn second_round_can_start_after_finish() {
+    let mut table = table();
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        let phase = table.state().phase();
+        if phase == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if table.state().pending_hunter().is_some() {
+            let hunter = table.state().pending_hunter().expect("hunter");
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = table.act(None, Action::Advance);
+        }
+    }
+    assert_eq!(table.state().phase(), Phase::Finished, "先要打完一局");
+    // 原班人马再来一局：座位保留、状态重置、可以再次开局。
+    table.start(11).expect("终局后应能再开一局");
+    assert_ne!(table.state().phase(), Phase::Finished);
+    assert!(table.state().result().is_none());
+    assert_eq!(table.state().phase(), Phase::Night);
+    assert_eq!(table.users().len(), 9, "座位应保留");
+}
+
+#[test]
 fn finished_keeps_everyone_muted() {
     let mut table = table();
     let mut guard = 0;

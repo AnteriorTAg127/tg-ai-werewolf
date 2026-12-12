@@ -91,6 +91,8 @@ pub struct Table<P: BotPort> {
     sheriff_hinted: bool,
     /// 是否启用“开局前私聊预检”（生产开启；单测直接建 Table 时关闭）。
     dm_preflight: bool,
+    /// 每轮发言条数上限（`speech.max_messages_per_turn`），重建 VoiceEngine 时沿用。
+    max_messages: u8,
 }
 
 fn seed_from_clock() -> u64 {
@@ -168,6 +170,7 @@ impl<P: BotPort> Table<P> {
             dm_ok: BTreeSet::new(),
             sheriff_hinted: false,
             dm_preflight: false,
+            max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
         }
     }
 
@@ -190,6 +193,7 @@ impl<P: BotPort> Table<P> {
             .with_max_messages(restore.max_messages);
         let users = restore.users;
         let chat = restore.chat;
+        let max_messages = restore.max_messages;
         let mut table = Table {
             chat,
             state,
@@ -209,6 +213,7 @@ impl<P: BotPort> Table<P> {
             dm_ok: BTreeSet::new(),
             sheriff_hinted: false,
             dm_preflight: false,
+            max_messages,
         };
         table.flush_after_action(None);
         table
@@ -325,6 +330,10 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 人数不符等返回 [`GameError`]。
     pub fn start(&mut self, seed: u64) -> Result<(), GameError> {
+        // 上一局已结束：先回到大厅，否则核心状态机永远拒绝再开局（AlreadyStarted）。
+        if self.state.phase() == Phase::Finished {
+            self.reset_round();
+        }
         // ① 开局前逐人预检：每个真人座位都必须跟 Bot 私聊过，否则身份卡/夜间提示
         //    一定投递不到（Telegram 不允许 Bot 主动给“没打过招呼”的用户发消息）。
         let missing: Vec<Seat> = if self.dm_preflight {
@@ -507,7 +516,35 @@ impl<P: BotPort> Table<P> {
 
     /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
     pub fn set_max_messages(&mut self, n: u8) {
+        self.max_messages = n;
         self.voice.apply_max_messages(n);
+    }
+
+    /// 一局结束后回到大厅：保留座位/AI/配置，重开一份干净状态，便于“原班人马再来一局”。
+    fn reset_round(&mut self) {
+        let board = self.state.board().clone();
+        // 座位保留：把已入座的玩家重新「登记」进新状态（Join 动作），
+        // 否则核心状态机会认为大厅是空的（EmptyLobby）。
+        let joins: Vec<werewolf_core::Action> = self
+            .users
+            .keys()
+            .map(|&seat| werewolf_core::Action::Join { seat })
+            .collect();
+        let mut state = werewolf_core::GameState::replay_with(
+            board,
+            self.state.max_days(),
+            self.state.night_rules(),
+            self.state.pk_tie(),
+            &joins,
+        );
+        state.set_side_rules(self.state.side_rules());
+        self.state = state;
+        let seats: Vec<Seat> = self.users.keys().copied().collect();
+        self.voice = VoiceEngine::new(seats).with_max_messages(self.max_messages);
+        self.poll = None;
+        self.board = None;
+        self.warnings.clear();
+        self.sheriff_hinted = false;
     }
 
     /// 设置管理员入座策略（`admin_player_policy`）。
