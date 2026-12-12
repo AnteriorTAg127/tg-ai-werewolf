@@ -858,6 +858,20 @@ impl GameState {
             self.night.wolf_votes.push((seat, t));
         }
         self.night.knife = target;
+        // 女巫得知刀口（规则 §4：女巫“得知刀口”）：狼人改刀会重复告知，以最后一次为准。
+        if let Some(t) = target {
+            if let Some(witch) = self
+                .alive_seats()
+                .into_iter()
+                .find(|s| self.role_of(*s) == Some(Role::Witch))
+            {
+                self.emit(
+                    Visibility::Seat(witch),
+                    "witch_knife",
+                    format!("🗡 女巫提示：{t} 号被狼人刀了（要救就回 /save）。"),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -991,17 +1005,29 @@ impl GameState {
             "phase",
             format!("第 {} 夜，天黑请闭眼", self.day),
         );
+        let alive = self.alive_seats();
+        let wolves: Vec<String> = alive
+            .iter()
+            .filter(|s| self.role_of(**s) == Some(Role::Wolf))
+            .map(|s| format!("{s} 号"))
+            .collect();
         self.emit(
             Visibility::Wolves,
             "wolf_prompt",
-            "狼人私聊机器人：/kill 座位（可改，最后一次为准；AI 狼队友会自动行动）",
+            format!(
+                "🐺 狼人行动（第 {} 夜）：队友 {}。私聊 /kill 座位 选刀（可改，最后一次为准）。",
+                self.day,
+                wolves.join("、")
+            ),
         );
-        let alive = self.alive_seats();
         for seat in alive {
             let hint = match self.role_of(seat) {
-                Some(Role::Seer) => "请私聊机器人：/check 座位",
-                Some(Role::Witch) => "请私聊机器人：/save 或 /poison 座位（同夜只能用一瓶）",
-                Some(Role::Guard) => "请私聊机器人：/guard 座位（不能连守）",
+                Some(Role::Seer) => "🔮 预言家行动：私聊 /check 座位 查验一名玩家。".to_string(),
+                Some(Role::Witch) => {
+                    "🧪 女巫行动：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶；刀口会单独告知）。"
+                        .to_string()
+                }
+                Some(Role::Guard) => "🛡 守卫行动：私聊 /guard 座位 守护一名玩家（不能连守同一人）。".to_string(),
                 _ => continue,
             };
             self.emit(Visibility::Seat(seat), "night_prompt", hint);

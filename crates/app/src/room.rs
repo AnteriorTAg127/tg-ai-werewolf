@@ -1475,6 +1475,64 @@ mod tests {
     }
 
     #[test]
+    fn night_prompts_reach_roles_and_witch_gets_knife() {
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::board::by_id("six").expect("六人局"),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(600),
+        );
+        for seat in 1..=6 {
+            room.table_mut()
+                .seat(seat, 5000 + i64::from(seat))
+                .expect("入座");
+            room.table_mut().note_dm(5000 + i64::from(seat));
+        }
+        room.handle(RoomCmd::Text {
+            user: 5000,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table.state().phase(), Phase::Night, "开局即夜晚");
+        let role_of = |seat: Seat| room.table.state().player(seat).expect("玩家").role;
+        let wolf = (1..=6)
+            .find(|s| role_of(*s) == werewolf_core::Role::Wolf)
+            .expect("狼");
+        let witch = (1..=6)
+            .find(|s| role_of(*s) == werewolf_core::Role::Witch)
+            .expect("女巫");
+        let target = (1..=6)
+            .find(|s| role_of(*s) != werewolf_core::Role::Wolf && *s != witch)
+            .expect("可刀目标");
+        let calls = bot.calls();
+        let saw = |user: UserId, needle: &str| {
+            calls
+                .iter()
+                .any(|c| matches!(c, Call::Private(u, t) if *u == user && t.contains(needle)))
+        };
+        assert!(saw(5000 + i64::from(wolf), "队友"), "狼人收到队友列表");
+        assert!(saw(5000 + i64::from(witch), "/save"), "女巫收到用药提示");
+        // 狼人落刀 → 女巫收到刀口。
+        room.handle(RoomCmd::PrivateText {
+            user: 5000 + i64::from(wolf),
+            text: format!("/kill {target}"),
+        });
+        assert_eq!(
+            room.table.state().night().knife,
+            Some(target),
+            "刀口应落在 {target} 号"
+        );
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(u, t)
+                if *u == 5000 + i64::from(witch) && t.contains(&format!("{target} 号被狼人刀了")))),
+            "女巫应收到刀口"
+        );
+    }
+
+    #[test]
     fn lobby_stays_silent_until_game_starts() {
         // 用户要求：机器人不要在大厅刷群，由玩家主动 /join、管理 /start。
         let bot = RecordingBot::default();
