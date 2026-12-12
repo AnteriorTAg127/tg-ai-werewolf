@@ -833,7 +833,16 @@ impl<P: BotPort> Table<P> {
         match self.join_as_player(user, seat) {
             Ok(seat) => {
                 if is_admin {
+                    // Telegram 不允许 Bot 限制管理员/群主发言，禁言对他们是空操作。
+                    // 加入 exempt 让其豁免“超时/抢话”清理，并在私聊里说明清楚，
+                    // 避免用户误以为禁言坏了。
                     self.exempt.insert(user);
+                    self.port.send_private(
+                        user,
+                        "ℹ️ 你是群管理员/群主：Telegram 不允许 Bot 禁言管理员，\
+                         本局你不会被禁言（发言窗口只作提示）。想体验完整禁言请用小号，\
+                         或把 perm.admin_player_policy 设为 reject。",
+                    );
                 }
                 if self
                     .port
