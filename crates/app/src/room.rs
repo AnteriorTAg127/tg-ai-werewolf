@@ -228,6 +228,8 @@ pub struct Room<P: BotPort> {
     game_id: String,
     /// 已同步到的开局序号（`Table::round_no`）。
     round_no: u64,
+    /// 已私聊提醒过发言的 (天数, 座位)；换人/换天自动重新提醒。
+    announced_speaker: Option<(u32, Seat)>,
 }
 
 /// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
@@ -285,6 +287,7 @@ impl<P: BotPort> Room<P> {
             speech_log: Vec::new(),
             game_id: new_game_id(chat),
             round_no: 0,
+            announced_speaker: None,
         }
     }
 
@@ -507,6 +510,7 @@ impl<P: BotPort> Room<P> {
             // 恢复的是“进行中的第 1 局”，不能当成第 0 局——否则第一次 handle
             // 就会误判换局、把 game_id 换掉，历史行被拆成两行。
             round_no,
+            announced_speaker: None,
         }
     }
 
@@ -846,6 +850,37 @@ impl<P: BotPort> Room<P> {
         }
     }
 
+    /// 轮到某人发言时私聊提醒他「该你了」（AI 座位不需要；换人/换天重新提醒）。
+    fn announce_speaker(&mut self) {
+        let state = self.table.state();
+        if state.phase() != Phase::Speaking {
+            self.announced_speaker = None;
+            return;
+        }
+        let Some(seat) = state.speaker() else {
+            self.announced_speaker = None;
+            return;
+        };
+        let day = state.day();
+        if self.announced_speaker == Some((day, seat)) {
+            return;
+        }
+        self.announced_speaker = Some((day, seat));
+        if self.table.is_ai(seat) {
+            return;
+        }
+        let Some(user) = self.table.users().get(&seat).copied() else {
+            return;
+        };
+        self.table.say_private(
+            user,
+            &format!(
+                "🎤 轮到你发言（第 {day} 天，{seat} 号）：请在群里直接发言，限时 {} 秒。",
+                self.timings.speech_sec
+            ),
+        );
+    }
+
     /// 倒计时播报：剩余 ≤ `announce_sec` 时群里提醒一次（不改变任何时长）。
     fn announce_countdown(&mut self) {
         if self.timings.announce_sec == 0 || self.countdown_announced {
@@ -868,6 +903,7 @@ impl<P: BotPort> Room<P> {
 
     /// 阶段推进后的统一挂钩：自动开票、AI 行动、法官播报/复盘、状态板与持久化。
     fn progress_hooks(&mut self) {
+        self.announce_speaker();
         self.auto_open_poll();
         self.drive_ai();
         self.narrate();
@@ -1529,6 +1565,48 @@ mod tests {
             calls.iter().any(|c| matches!(c, Call::Private(u, t)
                 if *u == 5000 + i64::from(witch) && t.contains(&format!("{target} 号被狼人刀了")))),
             "女巫应收到刀口"
+        );
+    }
+
+    #[test]
+    fn speaking_turn_sends_private_reminder() {
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::board::by_id("six").expect("六人局"),
+            CHAT,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+            Timings::uniform(600),
+        );
+        for seat in 1..=6 {
+            room.table_mut()
+                .seat(seat, 5000 + i64::from(seat))
+                .expect("入座");
+            room.table_mut().note_dm(5000 + i64::from(seat));
+        }
+        room.handle(RoomCmd::Text {
+            user: 5000,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        for _ in 0..5 {
+            if room.table.state().phase() == Phase::Speaking {
+                break;
+            }
+            room.table_mut().advance().expect("推进阶段");
+            room.progress_hooks();
+        }
+        assert_eq!(
+            room.table.state().phase(),
+            Phase::Speaking,
+            "应推进到白天发言"
+        );
+        let speaker = room.table.state().speaker().expect("发言人");
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(u, t)
+                if *u == 5000 + i64::from(speaker) && t.contains("轮到你发言"))),
+            "{speaker} 号应收到发言私聊提醒"
         );
     }
 
