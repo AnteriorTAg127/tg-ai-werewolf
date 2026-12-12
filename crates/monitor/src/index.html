@@ -420,6 +420,7 @@ header h3{font-size:14px;letter-spacing:.04em}
             <header>
               <h3>时间线</h3>
               <span class="hint" id="tl-count">—</span>
+              <button class="btn ghost sm" id="copy-review" data-testid="copy-review">复制复盘</button>
             </header>
             <div class="tl-tools">
               <input type="search" id="tl-search" placeholder="搜索事件文本…" aria-label="搜索事件">
@@ -1033,6 +1034,15 @@ function askToken() {
 /* ---------- 绑定 ---------- */
 function bind() {
   $("refresh").addEventListener("click", () => { refresh(); toast("已刷新"); });
+  $("copy-review").addEventListener("click", async () => {
+    const rows = (state.events || []).map(normalizeEvent).filter(visible);
+    if (!rows.length) { toast("还没有事件可复制"); return; }
+    const board = state.detail && state.detail.board && state.detail.board.name ? state.detail.board.name : "";
+    const head = "# 狼人杀复盘" + (board ? " · " + board : "") + "\n\n";
+    const body = rows.map((ev) => "- #" + ev.seq + " [" + ev.kind + "] " + ev.text).join("\n");
+    try { await navigator.clipboard.writeText(head + body + "\n"); toast("已复制 " + rows.length + " 条事件（Markdown）"); }
+    catch (e) { toast("复制失败：" + (e.message || e)); }
+  });
   $("btn-token").addEventListener("click", askToken);
   $("btn-token2").addEventListener("click", askToken);
   $("locked-enter").addEventListener("click", askToken);

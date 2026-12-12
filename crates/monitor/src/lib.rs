@@ -1081,6 +1081,7 @@ mod tests {
             r#"data-testid="locked-state""#,
             r#"data-testid="refresh""#,
             r#"data-testid="token-input""#,
+            r#"data-testid="copy-review""#,
             r#"data-testid="event-scope""#,
             r#"data-testid="updated""#,
             r#"data-testid="day-sub""#,
