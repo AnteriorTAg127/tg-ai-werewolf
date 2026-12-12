@@ -73,6 +73,30 @@
 
 > 想先看看界面：`cargo run -p werewolf-monitor --example panel_demo`，然后打开 `http://127.0.0.1:8990/?token=demo`（内存演示数据，不连 Telegram）。
 
+## 快速开始
+
+### 方式 A：下载现成二进制（Linux x86_64）
+
+从 [Releases](https://github.com/AnteriorTAg127/tg-ai-werewolf/releases) 下载 `tg-ai-werewolf-vX.Y.Z-linux-x86_64.tar.gz`（附 sha256）：
+
+```bash
+tar xzf tg-ai-werewolf-vX.Y.Z-linux-x86_64.tar.gz
+cp config.example.toml config.toml          # 填 token / allowed_chats / 管理员
+./tg-ai-werewolf --check -c config.toml     # 先自检（白名单为空会明确报错）
+./tg-ai-werewolf -c config.toml             # 启动；面板默认 0.0.0.0:8787
+```
+
+### 方式 B：从源码构建
+
+```bash
+cp config.example.toml config.toml
+cargo build --release --locked
+./target/release/werewolf-app --check -c config.toml
+./target/release/werewolf-app -c config.toml
+```
+
+非 Linux / 想用 Docker、systemd、反向代理：见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
+
 ## 文档
 
 | 文档 | 内容 |
