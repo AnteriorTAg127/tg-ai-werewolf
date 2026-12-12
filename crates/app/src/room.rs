@@ -45,6 +45,13 @@ pub enum RoomCmd {
         /// 投给的座位。
         target: Seat,
     },
+    /// 玩家私聊发来的一条文本（夜间 /kill、/check 等指令走这里）。
+    PrivateText {
+        /// 发送者。
+        user: UserId,
+        /// 原文。
+        text: String,
+    },
     /// 玩家私聊了 Bot（确认私聊通道可达；开局预检用）。
     DmReachable {
         /// 玩家。
@@ -492,6 +499,20 @@ impl<P: BotPort> Room<P> {
                     RoomReply::VoteRejected
                 })
             }
+            RoomCmd::PrivateText { user, text } => {
+                // 只处理“本局玩家”的私聊指令；非玩家不回应，避免多群房间串台。
+                self.table.seat_of(user)?;
+                let outcome = self.table.run_command(user, false, &text);
+                let stamp_now = (
+                    self.table.state().phase(),
+                    self.table.state().day(),
+                    self.table.speaker(),
+                );
+                if stamp_now != self.stamp {
+                    self.progress_hooks();
+                }
+                Some(RoomReply::Command(outcome))
+            }
             RoomCmd::DmReachable { user } => {
                 self.table.note_dm(user);
                 Some(RoomReply::DmOk)
@@ -632,6 +653,12 @@ impl<P: BotPort> Room<P> {
     fn narrate(&mut self) {
         if !self.ai_host_narration {
             return;
+        }
+        // 只在“没有确定性提示文案”的阶段加氛围播报；发言/投票/竞选阶段已有
+        // 明确提示，再插一句 LLM 播报只会把消息顺序搅乱（用户 2026-12-12 反馈）。
+        match self.table.state().phase() {
+            Phase::Night | Phase::Dawn => {}
+            _ => return,
         }
         let stamp = (self.table.state().day(), self.table.state().phase());
         if !self.narrated.insert(stamp) {
@@ -1043,6 +1070,46 @@ mod tests {
         assert_eq!(count(&bot), 1, "剩余 1 秒应播报一次");
         room.tick();
         assert_eq!(count(&bot), 1, "同一阶段不重复播报");
+    }
+
+    #[test]
+    fn private_text_reaches_seated_player_only() {
+        let bot = RecordingBot::default();
+        let mut room = Room::new(
+            werewolf_core::by_id("nine").expect("nine"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+        );
+        // 未入座：不处理（返回 None），避免多群房间串台。
+        assert!(
+            room.handle(RoomCmd::PrivateText {
+                user: 777,
+                text: "/my".to_string(),
+            })
+            .is_none()
+        );
+        assert_eq!(
+            room.handle(RoomCmd::JoinLink {
+                user: 501,
+                seat: None
+            }),
+            Some(RoomReply::Seated(1))
+        );
+        let reply = room.handle(RoomCmd::PrivateText {
+            user: 501,
+            text: "/my".to_string(),
+        });
+        assert!(
+            matches!(reply, Some(RoomReply::Command(CommandOutcome::Ok(_)))),
+            "{reply:?}"
+        );
+        assert!(
+            bot.calls()
+                .iter()
+                .any(|c| matches!(c, Call::Private(501, t) if t.contains("身份"))),
+            "身份卡应私聊给本人"
+        );
     }
 
     #[test]

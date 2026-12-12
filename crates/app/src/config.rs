@@ -495,7 +495,7 @@ impl Default for Config {
                 enabled: true,
                 fill_empty_seats: true,
                 max_fill: 12,
-                host_narration: true,
+                host_narration: false,
                 review: true,
                 demo_mode: false,
             },

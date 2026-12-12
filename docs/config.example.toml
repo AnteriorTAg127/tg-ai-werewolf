@@ -123,7 +123,7 @@ fill_empty_seats = true
 # A38 单局最多补位数量
 max_fill = 12
 # A39 AI 主持播报（关闭则用静态模板文案）
-host_narration = true
+host_narration = false
 # A40 局后 AI 复盘
 review = true
 # A41 允许 /werewolf demo 全 AI 演示局

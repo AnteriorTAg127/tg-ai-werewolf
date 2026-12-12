@@ -700,9 +700,26 @@ async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Res
         }
     }
     let Some(rest) = text.strip_prefix("/start") else {
+        let sent = ctx.rooms.lock().expect("rooms").values().any(|room| {
+            room.send(RoomCmd::PrivateText {
+                user,
+                text: text.to_string(),
+            })
+        });
+        if !sent {
+            tracing::debug!(user, "私聊文本没有找到对应房间");
+        }
         return Ok(());
     };
     let Some(start) = parse_start(rest.trim()) else {
+        // 纯 `/start`（没有入座 payload）：确认私聊可达，并给一句怎么入座。
+        let _ = ctx
+            .bot
+            .send_message(
+                chat,
+                "已记录私聊可达 ✅ 入座请点群里的入座链接（/start join_<群id>）。",
+            )
+            .await;
         return Ok(());
     };
     let Ok(chat_id) = start.game_id.parse::<i64>() else {

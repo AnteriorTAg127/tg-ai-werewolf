@@ -130,6 +130,7 @@ impl BotPort for TeloxidePort {
         match message {
             Ok(message) => {
                 let id = PollId::from(message.id.0);
+                tracing::info!(chat, poll_id = %message.id.0, "投票已发起");
                 self.polls.lock().expect("poll registry").insert(id, chat);
                 id
             }
@@ -158,7 +159,16 @@ impl BotPort for TeloxidePort {
                 .reply_markup(ReplyMarkup::inline_kb(rows))
                 .await
         }) {
-            Ok(message) => Some(i64::from(message.id.0)),
+            Ok(message) => {
+                let id = i64::from(message.id.0);
+                tracing::info!(
+                    chat,
+                    message_id = id,
+                    buttons = buttons.len(),
+                    "按钮投票已发送"
+                );
+                Some(id)
+            }
             Err(err) => {
                 tracing::warn!(%err, chat, "发送按钮投票失败");
                 None

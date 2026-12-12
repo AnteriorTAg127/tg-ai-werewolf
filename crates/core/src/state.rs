@@ -994,20 +994,17 @@ impl GameState {
         self.emit(
             Visibility::Wolves,
             "wolf_prompt",
-            "请狼队商量刀口（私聊机器人）",
+            "狼人私聊机器人：/kill 座位（可改，最后一次为准；AI 狼队友会自动行动）",
         );
         let alive = self.alive_seats();
         for seat in alive {
-            if matches!(
-                self.role_of(seat),
-                Some(Role::Seer | Role::Witch | Role::Guard)
-            ) {
-                self.emit(
-                    Visibility::Seat(seat),
-                    "night_prompt",
-                    "请私聊机器人完成夜间行动",
-                );
-            }
+            let hint = match self.role_of(seat) {
+                Some(Role::Seer) => "请私聊机器人：/check 座位",
+                Some(Role::Witch) => "请私聊机器人：/save 或 /poison 座位（同夜只能用一瓶）",
+                Some(Role::Guard) => "请私聊机器人：/guard 座位（不能连守）",
+                _ => continue,
+            };
+            self.emit(Visibility::Seat(seat), "night_prompt", hint);
         }
     }
 
@@ -1095,7 +1092,7 @@ impl GameState {
             self.emit(
                 Visibility::Seat(hunter),
                 "hunter_prompt",
-                "你被狼刀了，可以私聊机器人开枪带走一人，或回复「放弃」",
+                "你被狼刀了：私聊机器人 /shoot 座位 带走一人，或 /pass 放弃",
             );
             return;
         }

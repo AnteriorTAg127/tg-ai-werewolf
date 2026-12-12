@@ -607,8 +607,57 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         assert!(ok.contains("[]"), "空库应返回空数组：{ok}");
         let html = http_get(addr, "/", None).await;
+        assert!(html.starts_with("HTTP/1.1 200"), "{html}");
         assert!(html.contains("监看面板"), "首页应返回内嵌 HTML");
         server.abort();
+    }
+
+    /// 面板前端只靠这几个锚点被外部脚本/测试定位：改动 index.html 时保持它们存在。
+    #[tokio::test]
+    async fn index_exposes_testable_hooks() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cfg = MonitorConfig {
+            bind: addr.to_string(),
+            token: "t1".to_string(),
+            expose_ai_prompts: false,
+        };
+        let server = tokio::spawn(serve_on(listener, Arc::clone(&store), cfg));
+        let html = http_get(addr, "/", None).await;
+        server.abort();
+
+        for hook in [
+            r#"data-testid="game-card""#,
+            r#"data-testid="seat""#,
+            r#"data-testid="seats""#,
+            r#"data-testid="timeline""#,
+            r#"data-testid="event""#,
+            r#"data-testid="phase-badge""#,
+            r#"data-testid="countdown""#,
+            r#"data-testid="empty-state""#,
+            r#"data-testid="locked-state""#,
+            r#"data-testid="refresh""#,
+            r#"data-testid="token-input""#,
+        ] {
+            assert!(html.contains(hook), "页面缺少可测标记 {hook}");
+        }
+        for needle in [
+            "prefers-color-scheme",   // 深/浅色自适应
+            r#"aria-live="polite""#,  // 倒计时/状态播报
+            "textContent",            // 只用 textContent 写入服务端数据
+            "/healthz",
+            "/api/games",
+            "/replay?from=",
+            "fetch(",                 // 原生 fetch 轮询
+        ] {
+            assert!(html.contains(needle), "页面缺少关键实现 {needle}");
+        }
+        assert!(
+            !html.contains("innerHTML"),
+            "禁止用 innerHTML 拼接服务端数据"
+        );
+        assert!(!html.contains("http://") && !html.contains("https://"), "页面不得引用外部资源（离线可用）");
     }
 
     async fn http_get(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> String {
