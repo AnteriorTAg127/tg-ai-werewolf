@@ -291,7 +291,7 @@ fn unseated_members_are_never_touched() {
 }
 
 #[test]
-fn finished_restores_everyone() {
+fn finished_keeps_everyone_muted() {
     let mut table = table();
     let mut guard = 0;
     while table.state().result().is_none() && guard < 100 {
@@ -313,13 +313,11 @@ fn finished_restores_everyone() {
         let _ = table.act(None, Action::Advance);
     }
     assert!(table.state().result().is_some(), "整局必须打完");
-    let mut restored = 0;
+    // 「默认禁言」是产品前提：局终不会把玩家放开，需要管理员显式 /unlock-all。
     for seat in 1..=9 {
         let calls = restrict_of(table.port(), user_of(seat));
-        assert_eq!(calls.last(), Some(&true), "{seat} 号局终必须被还原为可发言");
-        restored += 1;
+        assert_eq!(calls.last(), Some(&false), "{seat} 号局终必须保持禁言");
     }
-    assert_eq!(restored, 9);
 }
 
 #[test]
@@ -575,12 +573,9 @@ fn doctor_probes_capabilities_and_replies_privately() {
         "应关闭投票：{calls:?}"
     );
     assert!(
-        calls
-            .iter()
-            .filter(|c| matches!(c, Call::Restrict(_, false)))
-            .count()
-            == 1,
-        "restrict 签名是 (user, can_speak)"
+        calls.iter().any(|c| matches!(c, Call::Restrict(_, false)))
+            && calls.iter().any(|c| matches!(c, Call::Restrict(_, true))),
+        "自检要发起一次禁言/解禁往返"
     );
     assert!(
         calls
@@ -604,13 +599,21 @@ fn unlock_all_releases_everyone_and_is_admin_only() {
         CommandOutcome::Ok(_)
     ));
     // 进入夜晚后全员被禁言。
-    let muted = table
+    let muted: std::collections::BTreeSet<i64> = table
         .port()
         .calls
         .iter()
-        .filter(|c| matches!(c, Call::Restrict(_, false)))
-        .count();
-    assert_eq!(muted, 6, "开局夜间应禁言 6 人：{:?}", table.port().calls);
+        .filter_map(|c| match c {
+            Call::Restrict(u, false) => Some(*u),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        muted.len(),
+        6,
+        "开局夜间应禁言 6 人：{:?}",
+        table.port().calls
+    );
     // 非管理员不能解禁。
     assert!(matches!(
         table.run_command(1, false, "/unlock-all"),

@@ -551,6 +551,10 @@ impl<P: BotPort> Table<P> {
                 .ok_or_else(|| format!("大厅已满（{seats} 人）。"))?,
         };
         self.seat(seat, user).map_err(|err| err.zh().to_string())?;
+        // 「加入即默认禁言」：入座立刻收走文字权限（管理员豁免由 command_join 处理）。
+        if !self.exempt.contains(&user) {
+            self.port.restrict_text(self.chat, user, false);
+        }
         Ok(seat)
     }
 
@@ -830,13 +834,13 @@ impl<P: BotPort> Table<P> {
                 "管理员默认不参与游戏（admin_player_policy = reject）。".to_string(),
             );
         }
+        // 先登记豁免再入座：入座即禁言，管理员不能被 Bot 限制，必须跳过这次调用。
+        if is_admin {
+            self.exempt.insert(user);
+        }
         match self.join_as_player(user, seat) {
             Ok(seat) => {
                 if is_admin {
-                    // Telegram 不允许 Bot 限制管理员/群主发言，禁言对他们是空操作。
-                    // 加入 exempt 让其豁免“超时/抢话”清理，并在私聊里说明清楚，
-                    // 避免用户误以为禁言坏了。
-                    self.exempt.insert(user);
                     self.port.send_private(
                         user,
                         "ℹ️ 你是群管理员/群主：Telegram 不允许 Bot 禁言管理员，\

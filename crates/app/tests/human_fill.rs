@@ -35,7 +35,7 @@ impl BotPort for RecordingBot {
 }
 
 #[test]
-fn two_humans_plus_ai_fill_finish_and_humans_get_unmuted() {
+fn two_humans_plus_ai_fill_finish_and_humans_stay_muted() {
     let bot = RecordingBot::default();
     let store = Arc::new(Store::open_in_memory().expect("store"));
     let mut room = Room::with_timings(
@@ -120,8 +120,8 @@ fn two_humans_plus_ai_fill_finish_and_humans_get_unmuted() {
             .map(|(_, can)| *can);
         assert_eq!(
             last,
-            Some(true),
-            "终局后 {human} 应被解禁，实际：{restricts:?}"
+            Some(false),
+            "「默认禁言」下终局不应放开 {human}，实际：{restricts:?}"
         );
     }
 }

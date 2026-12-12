@@ -180,7 +180,7 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     );
     assert!(table.state().result().is_some());
 
-    // 终局：所有真人最终都处于「已解禁」。
+    // 终局：「默认禁言」不变——所有真人最终都保持禁言。
     let bot = table.port();
     let mut last: HashMap<UserId, bool> = HashMap::new();
     for (user, can) in bot.restricts.iter().copied() {
@@ -189,8 +189,8 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     for seat in 1..=12 {
         assert_eq!(
             last.get(&user_of(seat)),
-            Some(&true),
-            "{} 号赛末应解禁",
+            Some(&false),
+            "{} 号赛末应保持禁言",
             seat
         );
     }

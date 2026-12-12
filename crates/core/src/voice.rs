@@ -7,7 +7,7 @@
 //! 1. 只有**入座玩家**会被改权限，未入座群友永远不被触碰；
 //! 2. 任何阶段都**不调用** `setChatPermissions`（整群禁言），只做逐人限制；
 //! 3. 限制是持久的（不设 `until_date`），解禁只给「发文字」，媒体/贴纸/投票保持禁止；
-//! 4. 局终按开局快照还原——`ChatPort` 实现负责快照，本层只给出「应当全部允许」。
+//! 4. 局终**保持禁言**——「默认禁言」是产品前提；整局收尾的放行由管理员 `/unlock-all` 显式触发。
 
 use crate::phase::Phase;
 use crate::role::Seat;
@@ -113,11 +113,11 @@ impl VoiceEngine {
     /// - `Lobby`：不动任何权限；
     /// - `Night` / `Dawn` / `Voting` / `PkVoting`：入座玩家全部禁言；
     /// - `LastWords` / `Speaking` / `PkSpeaking`：只放行 `speaker`；
-    /// - `Finished`：入座玩家全部放行（局终还原）。
+    /// - `Finished`：入座玩家全部禁言（与「默认禁言」一致；需要放行时由管理员 `/unlock-all`）。
     pub fn enter<C: ChatPort>(&mut self, phase: Phase, speaker: Option<Seat>, port: &mut C) {
         let target: Vec<(Seat, bool)> = match phase {
             Phase::Lobby => return,
-            Phase::Finished => self.seats.iter().map(|s| (*s, true)).collect(),
+            Phase::Finished => self.seats.iter().map(|s| (*s, false)).collect(),
             Phase::Night
             | Phase::Dawn
             | Phase::Voting

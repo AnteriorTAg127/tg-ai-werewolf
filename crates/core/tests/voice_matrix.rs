@@ -83,17 +83,25 @@ fn last_words_and_pk_follow_the_same_rule() {
 }
 
 #[test]
-fn finished_restores_every_seat() {
+fn finished_keeps_everyone_muted() {
     let (mut e, mut port) = engine(&seats(5));
     e.enter(Phase::Night, None, &mut port);
     e.enter(Phase::Speaking, Some(1), &mut port);
     let before = port.calls().len();
     e.enter(Phase::Finished, None, &mut port);
     let calls = port.calls();
-    // 1 号本来就已放行（发言中），其余 4 人从禁言还原为放行。
-    assert_eq!(calls.len() - before, 4, "局终把每个仍被禁言的人还原一次");
-    assert!(calls[before..].iter().all(|(_, allowed)| *allowed));
+    // 「默认禁言」是产品前提：局终只把还在放行的发言者收回禁言。
+    assert_eq!(calls.len() - before, 1, "局终只收回仍被放行的人");
+    assert!(calls[before..].iter().all(|(_, allowed)| !*allowed));
     assert_eq!(e.current(), None);
+}
+
+#[test]
+fn finished_from_lobby_stays_quiet() {
+    // 报名直接解散：所有人本来就该是禁言态。
+    let (mut e, mut port) = engine(&seats(3));
+    e.enter(Phase::Finished, None, &mut port);
+    assert!(port.calls().iter().all(|(_, allowed)| !*allowed));
 }
 
 #[test]

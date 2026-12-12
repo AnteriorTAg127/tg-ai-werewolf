@@ -1,6 +1,6 @@
 # TG-AI-Werewolf 实施计划（v0.1-draft，待审批）
 
-> 版本：**v0.2-draft**｜状态：**待你审批**。审批通过前只产出文档，不写业务代码、不推送到远端仓库。
+> 版本：**v0.82**｜状态：**已获批准并持续执行**（审批记录见文末）。
 > 目标仓库：`https://github.com/AnteriorTAg127/tg-ai-werewolf`（**已创建**，public / MIT / 默认分支 `main`）
 > 文档日期：2026-12-11（v0.2 增补结算算法、调用预算、规则书与配置样例）
 
@@ -550,6 +550,8 @@ tg-ai-werewolf/
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v0.81** | 2026-12-12 | **「默认禁言」语义修正**：真机反馈“小号发言结束后还能说话”。根因是 `Phase::Finished` 把入座玩家全部放行 + 入座时禁言；改为：**入座即禁言**（`join_as_player` 立刻 `restrict_text(false)`，管理员豁免）、**局终保持禁言**（需要放行由管理员 `/unlock-all`）；同步 `docs/TESTVECTORS.md` §6 矩阵与 FAQ 1c，更新 6 个测试；182 测试全过 |
 | v0.1-draft | 2026-12-11 | 首版，含 8 项需求问答结论；待审批 |
 | v0.2-draft | 2026-12-11 | 增补 §4.1 夜间结算算法与不变量 I1–I4、§7.3 全流程调用预算表；交付 `NOTICE`/`LICENSES/`/`LICENSE`/`docs/RULES.md`/`docs/UPSTREAM.md`/`docs/config.example.toml`/`docs/TESTVECTORS.md`/`README.md`；§9 键名与 TOML 样例对齐（60/60，A1–A60 无缺号）；审批项新增 B9（规则裁定）、B10（刀毒同人死因） |
 | v0.3-draft | 2026-12-11 | 依赖与运行时可行性**实测**（§20：teloxide 0.17.0 + axum 0.8.9 单版本共存、webhook Router 与面板 `.merge()` 编译通过、sqlite WAL 事件日志 PROBE_OK）；§11 依赖固定为实测版本并补 `url 2.5.9`；§8.2 增加 `/werewolf doctor`、`unlock-all`、`replay`；交付 `docs/DEPLOY.md` |

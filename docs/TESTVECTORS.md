@@ -104,15 +104,16 @@
 
 | 阶段 | 入座玩家 | 当前发言者 | 未入座群友 |
 |---|---|---|---|
-| Lobby | 无限制（不调用 restrict） | — | 不受影响 |
+| Lobby | 入座即 denied（`/join` 当场禁言；未入座群友不触碰） | — | 不受影响 |
 | Night | denied | — | 不受影响 |
 | Dawn | denied | — | 不受影响 |
 | LastWords | denied | allowed（限时/限条） | 不受影响 |
 | Speaking | denied | allowed（限时/限条） | 不受影响 |
 | Voting | denied | — | 不受影响 |
-| Finished | 还原（群默认权限或快照） | — | 不受影响 |
+| Finished | denied（保持禁言；放行只能由管理员 `/unlock-all` 触发） | — | 不受影响 |
 
-断言：**任何阶段都不得调用 `setChatPermissions`**；未入座玩家的权限不得被修改（用户硬要求）。
+断言：**任何阶段都不得调用 `setChatPermissions`**；未入座玩家的权限不得被修改；
+「默认禁言」贯穿全场（含 Lobby 与 Finished）——这是 Telegram 版的核心约定。
 
 ---
 
