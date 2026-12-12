@@ -529,6 +529,15 @@ impl<P: BotPort> Table<P> {
         let _ = self.port.send_private(user, text);
     }
 
+    /// 命令回执：真人 → 私聊；`user == 0`（面板下发）→ 群里回，避免 chat not found。
+    fn reply_to(&mut self, user: UserId, text: &str) {
+        if user == 0 {
+            self.say(text);
+        } else {
+            let _ = self.port.send_private(user, text);
+        }
+    }
+
     /// 大厅入座（命令与深链共用的唯一入口）。
     ///
     /// # Errors
@@ -565,7 +574,7 @@ impl<P: BotPort> Table<P> {
         let Some(command) = commands::parse(text) else {
             if commands::looks_like_command(text) {
                 let reply = "命令参数不对，/help 查看用法。".to_string();
-                let _ = self.port.send_private(user, &reply);
+                self.reply_to(user, &reply);
                 return CommandOutcome::Refused(reply);
             }
             return CommandOutcome::Ignore;
@@ -609,7 +618,7 @@ impl<P: BotPort> Table<P> {
             Command::Demo => self.command_demo(user, is_admin),
         };
         if let CommandOutcome::Ok(reply) | CommandOutcome::Refused(reply) = &outcome {
-            let _ = self.port.send_private(user, reply);
+            self.reply_to(user, reply);
         }
         // `/doctor` 自己会把详细结果私聊出去，这里的 Ok 只是「已发送」回执。
         outcome

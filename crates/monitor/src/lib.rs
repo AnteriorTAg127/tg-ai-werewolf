@@ -54,6 +54,8 @@ pub struct AdminRequest {
     pub action: String,
     /// `kick` 的目标座位。
     pub seat: Option<u8>,
+    /// `text` 动作：以管理员身份执行的 `/werewolf ...` 命令原文。
+    pub text: Option<String>,
 }
 
 /// 面板 → 房间的控制通道。
@@ -123,6 +125,7 @@ pub async fn serve_on_with_admin(
 struct AdminBody {
     action: String,
     seat: Option<u8>,
+    text: Option<String>,
 }
 
 /// `POST /api/games/{id}/admin`：把操作转给 Bot 进程里的房间（异步执行，202）。
@@ -136,12 +139,28 @@ async fn admin_action(
     if !authorized(&state, &headers, &q) {
         return unauthorized();
     }
-    if !matches!(body.action.as_str(), "finish" | "unlock_all" | "kick") {
+    if !matches!(
+        body.action.as_str(),
+        "finish" | "unlock_all" | "kick" | "text"
+    ) {
         return (
             StatusCode::BAD_REQUEST,
-            "action 只支持 finish / unlock_all / kick",
+            "action 只支持 finish / unlock_all / kick / text",
         )
             .into_response();
+    }
+    if body.action == "text" {
+        let Some(text) = body
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
+            return (StatusCode::BAD_REQUEST, "text 动作必须带非空 text").into_response();
+        };
+        if text.len() > 200 {
+            return (StatusCode::BAD_REQUEST, "text 过长（≤200 字符）").into_response();
+        }
     }
     let snap = match state.store.load(&id) {
         Ok(s) => s,
@@ -158,6 +177,7 @@ async fn admin_action(
         chat: snap.chat,
         action: body.action,
         seat: body.seat,
+        text: body.text.map(|t| t.trim().to_string()),
     };
     match admin.send(req) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({"ok": true}))).into_response(),
@@ -906,6 +926,30 @@ mod tests {
             .expect("channel");
         assert_eq!(req.chat, -7);
         assert_eq!(req.action, "finish");
+
+        // `text`：把管理员命令原文转给房间（面板操作台）。
+        let resp = http_post(
+            addr,
+            "/api/games/g1/admin?token=t0k",
+            r#"{"action":"text","text":"/werewolf pause"}"#,
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 202"), "{resp}");
+        let req = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("2 秒内应收到操作")
+            .expect("channel");
+        assert_eq!(req.action, "text");
+        assert_eq!(req.text.as_deref(), Some("/werewolf pause"));
+
+        // 空 text 直接 400，不会进房间。
+        let resp = http_post(
+            addr,
+            "/api/games/g1/admin?token=t0k",
+            r#"{"action":"text","text":"   "}"#,
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
         server.abort();
     }
 

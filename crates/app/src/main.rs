@@ -295,6 +295,10 @@ async fn run() -> Result<()> {
                             }
                             _ => continue,
                         },
+                        "text" => match req.text.as_deref() {
+                            Some(t) if t.starts_with('/') => t.to_string(),
+                            _ => continue,
+                        },
                         _ => continue,
                     };
                     let ok = match rooms_ctl.lock().expect("rooms").get(&req.chat) {

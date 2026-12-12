@@ -344,6 +344,8 @@ header h3{font-size:14px;letter-spacing:.04em}
         <button class="btn danger" id="admin-finish" hidden>结束本局</button>
         <button class="btn" id="admin-unlock" hidden>全员解禁</button>
         <button class="btn" id="admin-kick" hidden>踢座位</button>
+        <input class="input" id="admin-cmd" data-testid="admin-cmd" placeholder="/werewolf start / extend 60" maxlength="200" hidden style="width:210px">
+        <button class="btn" id="admin-send" data-testid="admin-send" hidden>执行</button>
         <button class="btn primary" id="refresh" data-testid="refresh">刷新</button>
       </div>
     </div>
@@ -621,7 +623,7 @@ function renderHeader(snap, detail) {
   const phase = snap.phase || "unknown";
   $("gtitle").textContent = "对局 #" + (snap.game_id ?? "—");
   const live = snap.phase !== "finished" && state.adminEnabled;
-  for (const id of ["admin-finish", "admin-unlock", "admin-kick"]) $(id).hidden = !live;
+  for (const id of ["admin-finish", "admin-unlock", "admin-kick", "admin-cmd", "admin-send"]) $(id).hidden = !live;
   $("gsub").replaceChildren();
   const pill = el("span", "pill"); pill.dataset.testid = "phase-badge"; pill.dataset.tone = PHASE_TONE[phase] || "over";
   pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[phase] || phase));
@@ -1029,7 +1031,7 @@ function bind() {
     store.theme = cur === "dark" ? "light" : "dark"; applyTheme();
   });
   $("btn-prompts").addEventListener("click", () => { state.promptsLoaded = false; loadPrompts(); });
-  const adminPost = async (action, seat) => {
+  const adminPost = async (action, seat, text) => {
     if (!state.current) return;
     try {
       const r = await fetch(`/api/games/${encodeURIComponent(state.current)}/admin?token=${encodeURIComponent(state.token)}`, {
@@ -1045,6 +1047,15 @@ function bind() {
   });
   $("admin-unlock").addEventListener("click", () => {
     if (confirm("给所有人解禁？对局继续进行，但不再限制群内发言。")) adminPost("unlock_all");
+  });
+  $("admin-send").addEventListener("click", () => {
+    const text = $("admin-cmd").value.trim();
+    if (!text) return;
+    if (!text.startsWith("/")) { toast("请以 /werewolf 开头"); return; }
+    adminPost("text", undefined, text);
+  });
+  $("admin-cmd").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("admin-send").click();
   });
   $("admin-kick").addEventListener("click", () => {
     const seat = Number(prompt("踢出哪个座位？（仅报名阶段可用）", ""));
