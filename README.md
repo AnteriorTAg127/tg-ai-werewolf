@@ -106,13 +106,18 @@ cargo build --release --locked
 | [`CHANGELOG.md`](CHANGELOG.md) | **更新日志**：用户可感知的功能变化（面板/主持/引擎），与 `/healthz` 的版本号对应 |
 | [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md) | **设计决策记录**：禁言矩阵、身份隔离、纯状态机、原生投票、快照+事件、AI 校验回退、面板鉴权等取舍 |
 | [`docs/PLAN.md`](docs/PLAN.md) | 实施计划（决策、状态机、禁言矩阵、配置表、里程碑） |
+| [`docs/QUICKSTART.md`](docs/QUICKSTART.md) | 10 分钟从零到开一局（前置条件、配置、验证） |
+| [`docs/FAQ.md`](docs/FAQ.md) | 常见问题（Bot 不说话、隐私模式、禁言残留、AI 无 key…） |
+| [`docs/SMOKE.md`](docs/SMOKE.md) | 发版前 23 条冒烟清单 |
+| [`docs/REHEARSAL.md`](docs/REHEARSAL.md) | 排练手册：开房前置、脚本、常见失败处理 |
+| [`docs/RELEASE_NOTES-v1.0.0-rc1.md`](docs/RELEASE_NOTES-v1.0.0-rc1.md) | rc1 发布说明（历史存档） |
 | [`docs/RULES.md`](docs/RULES.md) | 面向玩家的规则书与争议裁定 |
 | [`docs/TESTVECTORS.md`](docs/TESTVECTORS.md) | 黄金用例：结算 / 计票 / 狼刀 / 板子 / 胜负 |
 | [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | 借鉴映射与开源合规审计 |
 | [`scripts/selftest.sh`](scripts/selftest.sh) | **一键自检**：fmt/clippy/测试/rustdoc/`--check`/`/healthz`/进程，一条命令出结论 |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | **验收清单**：逐项命令/操作与期望结果（工程门、启动、流程、面板、部署） |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | 部署与运维：前置条件、systemd、**长轮询**（Webhook 规划中）、面板安全、禁言残留清理 |
-| [`docs/config.example.toml`](docs/config.example.toml) | 配置样例（草案，待审批） |
+| [`docs/config.example.toml`](docs/config.example.toml) | 配置样例（已批准；默认值即线上默认） |
 
 ## 已知限制（Telegram 平台硬边界）
 
