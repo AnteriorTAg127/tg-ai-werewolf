@@ -286,7 +286,7 @@ impl Store {
             "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
              FROM games WHERE chat = ?1 ORDER BY updated_at DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map([chat], |row| snapshot_from_row(row))?;
+        let rows = stmt.query_map([chat], snapshot_from_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 

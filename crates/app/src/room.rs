@@ -230,13 +230,16 @@ pub struct Room<P: BotPort> {
     round_no: u64,
 }
 
-/// 生成一局唯一的 game_id。
+/// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
 fn new_game_id(chat: ChatId) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("{chat}-{ms}")
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{chat}-{ms}-{seq}")
 }
 
 impl<P: BotPort> Room<P> {
