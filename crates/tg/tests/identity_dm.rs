@@ -115,3 +115,51 @@ fn sheriff_run_uses_buttons_without_voice() {
     table.sheriff_button(user_of(1), false).expect("按钮退水");
     assert!(!table.state().sheriff_candidates().contains(&1));
 }
+
+#[test]
+fn my_card_includes_phase_specific_hint() {
+    let mut table = Table::new(nine(), 99, CHAT, RecordingBot::default());
+    for seat in 1..=9 {
+        table.seat(seat, user_of(seat)).expect("入座");
+        table.note_dm(user_of(seat));
+    }
+    table.start(13).expect("开局");
+    // 找到一只狼和一位村民，分别看 /my。
+    let wolf = (1..=9)
+        .find(|s| {
+            table
+                .state()
+                .player(*s)
+                .is_some_and(|p| p.role == werewolf_core::Role::Wolf)
+        })
+        .expect("有狼");
+    let wolf_text = match table.run_command(user_of(wolf), false, "/my") {
+        werewolf_tg::CommandOutcome::Ok(t) => t,
+        other => panic!("狼人 /my 应回复身份卡，得到 {other:?}"),
+    };
+    assert!(
+        wolf_text.contains("狼队友："),
+        "狼人应看到队友：{wolf_text}"
+    );
+    assert!(
+        wolf_text.contains("/kill"),
+        "夜晚狼人应看到 /kill 提示：{wolf_text}"
+    );
+    let villager = (1..=9)
+        .find(|s| {
+            table
+                .state()
+                .player(*s)
+                .is_some_and(|p| p.role == werewolf_core::Role::Villager)
+        })
+        .expect("有村民");
+    let villager_text = match table.run_command(user_of(villager), false, "/my") {
+        werewolf_tg::CommandOutcome::Ok(t) => t,
+        other => panic!("村民 /my 应回复身份卡，得到 {other:?}"),
+    };
+    assert!(
+        !villager_text.contains("狼队友"),
+        "村民不能看到狼队友：{villager_text}"
+    );
+    assert!(villager_text.contains("状态：存活"), "{villager_text}");
+}

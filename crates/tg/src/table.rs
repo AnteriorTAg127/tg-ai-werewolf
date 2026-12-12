@@ -861,7 +861,7 @@ impl<P: BotPort> Table<P> {
         }
     }
 
-    /// `/my`：私聊本人身份卡（不泄漏他人）。
+    /// `/my`：私聊本人身份卡 + 当前阶段能做什么（不泄漏他人）。
     fn command_my_role(&mut self, user: UserId) -> CommandOutcome {
         let Some(seat) = self.seat_of(user) else {
             return CommandOutcome::Refused("你还没入座。".to_string());
@@ -869,23 +869,56 @@ impl<P: BotPort> Table<P> {
         let Some(player) = self.state.player(seat) else {
             return CommandOutcome::Refused("你还没入座。".to_string());
         };
-        let mut text = format!(
-            "你是 {seat} 号，身份：{}（{}），{}。",
-            player.role.zh(),
-            player.role.faction().zh(),
-            if player.alive { "存活" } else { "已出局" }
+        let Some(mut text) = self.identity_card(seat) else {
+            return CommandOutcome::Refused("你还没入座。".to_string());
+        };
+        text = text.replace(
+            "夜里和狼队友一起刀人；白天可以自爆（/explode）。",
+            "夜里和狼队友一起刀人（/kill 座位）；白天可以自爆（/explode）。",
         );
-        if player.role == Role::Wolf {
-            let mates: Vec<String> = self
-                .state
-                .players()
-                .iter()
-                .filter(|p| p.role == Role::Wolf && p.seat != seat)
-                .map(|p| format!("{}{}", p.seat, if p.alive { "" } else { "（出局）" }))
-                .collect();
-            if !mates.is_empty() {
-                text.push_str(&format!("\n狼队友：{}", mates.join("、")));
+        text.push_str(if player.alive {
+            "\n状态：存活"
+        } else {
+            "\n状态：已出局"
+        });
+        // 当前阶段能做什么：只提示本人，绝不泄漏他人信息。
+        let phase = self.state.phase();
+        let hint = match phase {
+            Phase::Night => match player.role {
+                Role::Wolf => Some("🌙 现在是夜晚：私聊 /kill 座位 选刀（可改）。".to_string()),
+                Role::Seer => Some("🌙 现在是夜晚：私聊 /check 座位 查验。".to_string()),
+                Role::Witch => {
+                    let knife = self
+                        .state
+                        .night()
+                        .knife
+                        .map_or_else(|| "狼人尚未落刀".to_string(), |t| format!("刀口：{t} 号"));
+                    Some(format!(
+                        "🌙 现在是夜晚：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶）；{knife}。"
+                    ))
+                }
+                Role::Guard => {
+                    Some("🌙 现在是夜晚：私聊 /guard 座位 守护（不能连守）。".to_string())
+                }
+                _ => None,
+            },
+            Phase::Voting | Phase::PkVoting => {
+                Some("🗳 投票进行中：私聊 /vote 座位，或在群里点选项。".to_string())
             }
+            Phase::SheriffVoting => {
+                Some("🗳 上警投票进行中：私聊 /vote 座位，或在群里点选项。".to_string())
+            }
+            Phase::SheriffRun => {
+                Some("🎖 上警竞选：/sheriff 上警，/werewolf withdraw 退水。".to_string())
+            }
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            text.push_str("\n");
+            text.push_str(&hint);
+        }
+        if self.state.speaker() == Some(seat) {
+            text.push_str("\n🎤 现在轮到你说话。");
         }
         CommandOutcome::Ok(text)
     }
