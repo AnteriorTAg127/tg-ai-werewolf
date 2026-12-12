@@ -68,6 +68,7 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
     room.attach(Arc::clone(&store));
     for seat in 1..=6 {
         room.table_mut().seat(seat, user_of(seat)).expect("入座");
+        room.table_mut().note_dm(user_of(seat));
     }
     room.table_mut().start(11).expect("开局");
 
@@ -196,6 +197,7 @@ fn finished_games_are_not_resumed() {
     );
     for seat in 1..=6 {
         room.table_mut().seat(seat, user_of(seat)).expect("入座");
+        room.table_mut().note_dm(user_of(seat));
     }
     room.table_mut().start(3).expect("开局");
     // 直接把阶段改成 finished：持久化一行 finished 快照。

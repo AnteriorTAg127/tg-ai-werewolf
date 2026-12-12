@@ -93,6 +93,8 @@ fn run_groups(group_count: usize, budget: Duration) {
             },
         );
         for user in 1..=6 {
+            // 生产路径开局前要求“私聊预检”；测试桩没有私聊，直接标记可达。
+            let _ = handle.send(RoomCmd::DmReachable { user });
             assert!(handle.send(RoomCmd::Text {
                 user,
                 is_admin: false,

@@ -152,7 +152,7 @@ pub enum Action {
 }
 
 /// 动作被拒绝的原因。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameError {
     /// 当前阶段不接受该动作。
     StalePhase {
@@ -191,6 +191,10 @@ pub enum GameError {
     WitchLimit,
     /// 配置关闭了狼人自爆。
     SelfExplodeDisabled,
+    /// 玩家还没入座。
+    NotSeated,
+    /// 业务规则拒绝（附中文说明，例如开局前的私聊预检未通过）。
+    Refused(String),
 }
 
 impl GameError {
@@ -216,6 +220,8 @@ impl GameError {
             Self::PendingHunter(seat) => format!("{seat} 号猎人还没有选择开枪目标"),
             Self::WitchLimit => "女巫这一夜不能用这个药（同夜不可双开/整局仅一次）".to_string(),
             Self::SelfExplodeDisabled => "本局配置关闭了狼人自爆".to_string(),
+            Self::NotSeated => "你还没入座".to_string(),
+            Self::Refused(text) => text.clone(),
         }
     }
 }

@@ -340,13 +340,15 @@ fn private_events_go_only_to_the_owner() {
     let seer_msgs: Vec<&Call> = bot
         .calls
         .iter()
-        .filter(|c| matches!(c, Call::Private(u, t) if *u == user_of(seer) && t.contains("查验")))
+        .filter(
+            |c| matches!(c, Call::Private(u, t) if *u == user_of(seer) && t.contains("查验结果")),
+        )
         .collect();
     assert_eq!(seer_msgs.len(), 1, "预言家收到一条查验私聊");
     assert!(
-        !bot.calls
-            .iter()
-            .any(|c| matches!(c, Call::Private(u, t) if *u != user_of(seer) && t.contains("查验"))),
+        !bot.calls.iter().any(
+            |c| matches!(c, Call::Private(u, t) if *u != user_of(seer) && t.contains("查验结果"))
+        ),
         "查验结果不得发给别人"
     );
 }

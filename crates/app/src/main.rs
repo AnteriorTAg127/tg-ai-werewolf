@@ -468,6 +468,37 @@ struct Ctx {
 async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
     let answer = ctx.bot.answer_callback_query(query.id.clone());
     let data = query.data.as_deref().unwrap_or_default();
+    if let Some(rest) = data.strip_prefix("ws:") {
+        if let Some((chat, act)) = rest.rsplit_once(':') {
+            let chat_ok = chat.parse::<i64>().ok().filter(|c| ctx.allowed.contains(c));
+            let run = match act {
+                "run" => Some(true),
+                "out" => Some(false),
+                _ => None,
+            };
+            if let (Some(chat), Some(run)) = (chat_ok, run) {
+                let user = i64::try_from(query.from.id.0).unwrap_or_default();
+                let sent = ctx
+                    .rooms
+                    .lock()
+                    .expect("rooms")
+                    .get(&chat)
+                    .is_some_and(|room| room.send(RoomCmd::SheriffButton { user, run }));
+                let _ = answer
+                    .text(if sent {
+                        if run {
+                            "已上警（再点退水可撤回）"
+                        } else {
+                            "已退水"
+                        }
+                    } else {
+                        "本群没有进行中的对局。"
+                    })
+                    .await;
+                return;
+            }
+        }
+    }
     let parsed = data
         .strip_prefix(werewolf_tg::table::CALLBACK_PREFIX)
         .and_then(|rest| rest.split_once(':'))
@@ -659,6 +690,15 @@ async fn handle_message(ctx: &Ctx, msg: teloxide_core::types::Message) -> Result
 }
 
 async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Result<()> {
+    // 任何私聊消息都算“私聊通道可达”：开局前预检需要这个信号。
+    {
+        let rooms = ctx.rooms.lock().expect("rooms");
+        for room in rooms.values() {
+            if room.send(RoomCmd::DmReachable { user }) {
+                break;
+            }
+        }
+    }
     let Some(rest) = text.strip_prefix("/start") else {
         return Ok(());
     };

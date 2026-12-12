@@ -75,6 +75,9 @@ fn two_humans_plus_ai_fill_finish_and_humans_get_unmuted() {
         text: "/join 2".to_string(),
     });
     assert_eq!(room.table().users().len(), 2);
+    // 生产路径要求“开局前私聊预检”，测试里显式标记两人私聊可达。
+    room.table_mut().note_dm(h1);
+    room.table_mut().note_dm(h2);
 
     // 非管理员点 /start：AI 补满 → 满员规则放行。
     let reply = room.handle(RoomCmd::Text {

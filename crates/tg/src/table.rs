@@ -83,6 +83,14 @@ pub struct Table<P: BotPort> {
     allow_abstain: bool,
     /// 豁免禁言的用户（管理员玩家；Telegram 不允许禁言群主/管理员）。
     exempt: BTreeSet<UserId>,
+    /// 已确认可以私聊（发过私聊消息/点过入座深链）的用户。
+    ///
+    /// 开局前用来**逐人预检**“能不能收到身份卡”，避免开局后才发现投递失败。
+    pub dm_ok: BTreeSet<UserId>,
+    /// 警长竞选按钮是否已发过（同阶段只发一次）。
+    sheriff_hinted: bool,
+    /// 是否启用“开局前私聊预检”（生产开启；单测直接建 Table 时关闭）。
+    dm_preflight: bool,
 }
 
 fn seed_from_clock() -> u64 {
@@ -157,6 +165,9 @@ impl<P: BotPort> Table<P> {
             exempt: BTreeSet::new(),
             enforce_delete: true,
             allow_abstain: true,
+            dm_ok: BTreeSet::new(),
+            sheriff_hinted: false,
+            dm_preflight: false,
         }
     }
 
@@ -195,6 +206,9 @@ impl<P: BotPort> Table<P> {
             exempt: BTreeSet::new(),
             enforce_delete: true,
             allow_abstain: true,
+            dm_ok: BTreeSet::new(),
+            sheriff_hinted: false,
+            dm_preflight: false,
         };
         table.flush_after_action(None);
         table
@@ -311,7 +325,115 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 人数不符等返回 [`GameError`]。
     pub fn start(&mut self, seed: u64) -> Result<(), GameError> {
+        // ① 开局前逐人预检：每个真人座位都必须跟 Bot 私聊过，否则身份卡/夜间提示
+        //    一定投递不到（Telegram 不允许 Bot 主动给“没打过招呼”的用户发消息）。
+        let missing: Vec<Seat> = if self.dm_preflight {
+            self.users
+                .iter()
+                .filter(|(seat, user)| !self.ai_seats.contains(seat) && !self.dm_ok.contains(user))
+                .map(|(seat, _)| *seat)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !missing.is_empty() {
+            let seats: Vec<String> = missing.iter().map(ToString::to_string).collect();
+            return Err(GameError::Refused(format!(
+                "{} 号还没私聊过机器人，收不到身份卡/夜间提示。请对应玩家先私聊 Bot 点 /start（或点入座深链），再开局。",
+                seats.join("、")
+            )));
+        }
         let events = self.state.apply(Action::Start { seed })?;
+        self.flush_after_action(Some(&events));
+        // ② 开局瞬间私聊下发身份卡（推迟到下一拍就是 bug：玩家第一眼就要知道身份）。
+        self.send_identity_cards();
+        Ok(())
+    }
+
+    /// 启用/关闭“开局前私聊预检”（`Room` 构造时开启）。
+    pub fn set_dm_preflight(&mut self, enabled: bool) {
+        self.dm_preflight = enabled;
+    }
+
+    /// 记录“该用户已与 Bot 建立私聊”（收到任意私聊消息/入座深链时调用）。
+    pub fn note_dm(&mut self, user: UserId) {
+        self.dm_ok.insert(user);
+    }
+
+    /// 给每个真人座位私聊身份卡；投递失败在群里点名（AI 座位不需要）。
+    fn send_identity_cards(&mut self) {
+        let seats: Vec<Seat> = self.users.keys().copied().collect();
+        let mut failed: Vec<Seat> = Vec::new();
+        for seat in seats {
+            let Some(user) = self.users.get(&seat).copied() else {
+                continue;
+            };
+            if self.ai_seats.contains(&seat) {
+                continue;
+            }
+            let Some(card) = self.identity_card(seat) else {
+                continue;
+            };
+            if !self.port.send_private(user, &card) {
+                failed.push(seat);
+            }
+        }
+        if !failed.is_empty() {
+            let seats: Vec<String> = failed.iter().map(ToString::to_string).collect();
+            let _ = self.port.send_text(
+                self.chat,
+                &format!(
+                    "⚠️ {} 号身份卡投递失败（私聊不可达）：请私聊 Bot 点 /start 后让管理员重开一局。",
+                    seats.join("、")
+                ),
+            );
+        }
+    }
+
+    /// 生成某个座位的身份卡文本（含阵营与狼队友，不含其他神职信息）。
+    #[must_use]
+    pub fn identity_card(&self, seat: Seat) -> Option<String> {
+        let player = self.state.player(seat)?;
+        let role = player.role;
+        let camp = match role {
+            Role::Wolf => "狼人阵营",
+            _ => "好人阵营",
+        };
+        let skill = match role {
+            Role::Wolf => "夜里和狼队友一起刀人；白天可以自爆（/explode）。",
+            Role::Seer => "每晚可以查验一名玩家的阵营（/check 座位）。",
+            Role::Witch => "有一瓶解药和一瓶毒药，每晚最多用一瓶。",
+            Role::Guard => "每晚守护一名玩家（不能连续两晚守同一人）。",
+            Role::Hunter => "出局时可以开枪带走一名玩家（/shoot 座位）。",
+            Role::Idiot => "被公投出局会翻牌存活，但失去投票权。",
+            Role::Villager => "没有夜间技能，靠发言和投票找出狼人。",
+        };
+        let mut text = format!("你是 {seat} 号，身份：{}（{camp}）。\n{skill}", role.zh());
+        if role == Role::Wolf {
+            let teammates: Vec<String> = self
+                .state
+                .players()
+                .iter()
+                .filter(|p| p.role == Role::Wolf && p.seat != seat)
+                .map(|p| p.seat.to_string())
+                .collect();
+            if !teammates.is_empty() {
+                text.push_str(&format!("\n狼队友：{} 号。", teammates.join("、")));
+            }
+        }
+        Some(text)
+    }
+
+    /// 警长竞选按钮：上警/退水（禁言中也能点）。
+    pub fn sheriff_button(&mut self, user: UserId, run: bool) -> Result<(), GameError> {
+        let seat = self.seat_of(user).ok_or(GameError::NotSeated)?;
+        if self.state.phase() != Phase::SheriffRun {
+            return Err(GameError::StalePhase {
+                expected: Phase::SheriffRun,
+                actual: self.state.phase(),
+            });
+        }
+        let events = self.state.apply(Action::SheriffRun { seat, run })?;
         self.flush_after_action(Some(&events));
         Ok(())
     }
@@ -713,10 +835,13 @@ impl<P: BotPort> Table<P> {
                 if is_admin {
                     self.exempt.insert(user);
                 }
-                if !self
+                if self
                     .port
                     .send_private(user, &format!("已入座 {seat} 号，开局后请遵守发言规则。"))
                 {
+                    // 入座回执能发出去 = 私聊可达，直接记为预检通过（无需额外骚扰消息）。
+                    self.note_dm(user);
+                } else {
                     // 用户还没私聊过 Bot：私聊发不进去，身份卡也会丢——在群里点名提示。
                     self.port.send_text(
                         self.chat,
@@ -979,10 +1104,9 @@ impl<P: BotPort> Table<P> {
         }
         // 原生 Poll 最多 10 个选项；11+ 或强制按钮时改用内联按钮，计票走同一条 vote 路径。
         let use_poll = self.vote_mode != VoteMode::Buttons && plan.len() <= POLL_OPTION_LIMIT;
-        let id = if use_poll {
-            self.port
-                .create_poll(self.chat, plan.question(), &plan.labels())
-        } else {
+        // 投票阶段的玩家大多处于禁言：**按钮永远发**（点按钮不需要发言权限），
+        // 原生 Poll 只是锦上添花；小接口/代理不支持 sendPoll 时也不会卡死。
+        {
             let buttons: Vec<(String, String)> = plan
                 .seats()
                 .iter()
@@ -993,13 +1117,29 @@ impl<P: BotPort> Table<P> {
                     )
                 })
                 .collect();
-            let why = if self.vote_mode == VoteMode::Buttons {
-                "按 vote.mode=buttons 配置"
+            let text = if self.vote_mode == VoteMode::Buttons {
+                format!(
+                    "🗳 {}（按 vote.mode=buttons 配置，点按钮投票；可重复点击改票）",
+                    plan.question()
+                )
+            } else if plan.len() > POLL_OPTION_LIMIT {
+                format!(
+                    "🗳 {}（候选超过 10，改用按钮投票；可重复点击改票）",
+                    plan.question()
+                )
             } else {
-                "候选超过原生 Poll 上限（10）"
+                format!(
+                    "🗳 {}（也可点下方按钮投票；可重复点击改票）",
+                    plan.question()
+                )
             };
-            let text = format!("{}（{why}，改用按钮；可重复点击改票）", plan.question());
             self.port.send_buttons(self.chat, &text, &buttons);
+        }
+        let id = if use_poll {
+            self.port
+                .create_poll(self.chat, plan.question(), &plan.labels())
+        } else {
+            // 按钮已在上面统一发出（见 use_poll 分支上方的 send_buttons）。
             0
         };
         self.poll = Some(PollSession {
@@ -1183,7 +1323,10 @@ impl<P: BotPort> Table<P> {
             for ev in events {
                 if !self.route(ev) {
                     if let Visibility::Seat(seat) = ev.visibility {
-                        unreachable.push(seat);
+                        // AI 座位没有 Telegram 用户，本来就不该私聊；不算“收不到”。
+                        if !self.ai_seats.contains(&seat) {
+                            unreachable.push(seat);
+                        }
                     }
                 }
             }
@@ -1218,6 +1361,26 @@ impl<P: BotPort> Table<P> {
             exempt: &self.exempt,
         };
         self.voice.enter(phase, speaker, &mut bridge);
+        // 警长竞选阶段全员禁言，文本命令发不出去：发一次内联按钮（点按钮不需要发言权限）。
+        if phase == Phase::SheriffRun {
+            if !self.sheriff_hinted {
+                self.sheriff_hinted = true;
+                let chat = self.chat;
+                let data_run = format!("ws:{chat}:run");
+                let data_out = format!("ws:{chat}:out");
+                let _ = self.port.send_buttons(
+                    chat,
+                    "🎖 警长竞选开始：存活玩家点下方按钮「上警」或「退水」（禁言中也能点，再点一次可退水）。",
+                    &[
+                        ("上警".to_string(), data_run),
+                        ("退水".to_string(), data_out),
+                    ],
+                );
+                // send_buttons 返回 Option<MessageId>（旧接口的投票用法），这里只关心是否发出。
+            }
+        } else {
+            self.sheriff_hinted = false;
+        }
         if phase == Phase::Finished {
             self.warnings.clear();
         }

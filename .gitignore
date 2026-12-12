@@ -31,3 +31,6 @@ config.local.toml
 *.db-shm
 
 .env
+werewolf.log
+*.log
+werewolf.pid

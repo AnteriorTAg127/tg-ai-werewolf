@@ -45,6 +45,18 @@ pub enum RoomCmd {
         /// 投给的座位。
         target: Seat,
     },
+    /// 玩家私聊了 Bot（确认私聊通道可达；开局预检用）。
+    DmReachable {
+        /// 玩家。
+        user: UserId,
+    },
+    /// 警长竞选按钮（上警/退水）。
+    SheriffButton {
+        /// 点击者。
+        user: UserId,
+        /// `true` = 上警，`false` = 退水。
+        run: bool,
+    },
     /// 深链入座（私聊 `/start join_<chat>_<seat>`）。
     JoinLink {
         /// 玩家。
@@ -69,6 +81,12 @@ pub enum RoomReply {
     VoteAccepted,
     /// 投票被拒。
     VoteRejected,
+    /// 投票/按钮被拒（附中文原因）。
+    VoteRejectedWith(String),
+    /// 私聊通道确认。
+    DmOk,
+    /// 警长竞选按钮已处理。
+    SheriffButtonOk,
     /// 房间关闭。
     Closed,
     /// 计时器到点、自动推进了一个阶段。
@@ -208,6 +226,8 @@ impl<P: BotPort> Room<P> {
     ) -> Self {
         let mut table = Table::new(board, 0, chat, port);
         table.set_admin_policy(admin_policy);
+        // 生产路径开启“开局前私聊预检”：每个真人座位都必须先私聊过 Bot。
+        table.set_dm_preflight(true);
         let stamp = (table.state().phase(), table.state().day(), table.speaker());
         Room {
             table,
@@ -472,8 +492,19 @@ impl<P: BotPort> Room<P> {
                     RoomReply::VoteRejected
                 })
             }
+            RoomCmd::DmReachable { user } => {
+                self.table.note_dm(user);
+                Some(RoomReply::DmOk)
+            }
+            RoomCmd::SheriffButton { user, run } => {
+                Some(match self.table.sheriff_button(user, run) {
+                    Ok(()) => RoomReply::SheriffButtonOk,
+                    Err(err) => RoomReply::VoteRejectedWith(err.zh()),
+                })
+            }
             RoomCmd::JoinLink { user, seat } => Some(match self.table.join_as_player(user, seat) {
                 Ok(seat) => {
+                    self.table.note_dm(user);
                     self.table
                         .say_private(user, &format!("已入座 {seat} 号，开局后请遵守发言规则。"));
                     RoomReply::Seated(seat)
@@ -997,9 +1028,9 @@ mod tests {
             timings,
         );
         for seat in 1..=9 {
-            room.table_mut()
-                .seat(seat, 1000 + i64::from(seat))
-                .expect("入座");
+            let user = 1000 + i64::from(seat);
+            room.table_mut().seat(seat, user).expect("入座");
+            room.table_mut().note_dm(user);
         }
         room.table_mut().start(7).expect("开局");
         let count = |bot: &RecordingBot| {
@@ -1071,7 +1102,8 @@ mod tests {
             .into_iter()
             .filter(|c| matches!(c, Call::Private(user, _) if *user == 501))
             .count();
-        assert_eq!(private, 2, "入座回执 + 重复入座原因都应私聊");
+        // 入座回执 + 重复入座原因 + 开局身份卡（开局瞬间下发）。
+        assert_eq!(private, 3, "入座回执 + 重复入座原因 + 身份卡都应私聊");
     }
 
     fn nine_board() -> Board {
