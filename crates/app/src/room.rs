@@ -394,7 +394,7 @@ impl<P: BotPort> Room<P> {
             return;
         }
         let window = self.phase_window();
-        let text = self.table.render_board(window);
+        let text = self.board_with_status();
         // 倒计时按分钟呈现：每分钟一次编辑即可；相同文本直接跳过，避免 TG 报 not modified。
         if self.last_board.as_deref() == Some(text.as_str()) {
             return;
@@ -486,10 +486,23 @@ impl<P: BotPort> Room<P> {
     /// 立即刷新一次状态板（房间启动时用）。
     pub fn show_board(&mut self) {
         let window = self.phase_window();
-        let text = self.table.render_board(window);
+        let text = self.board_with_status();
         self.table.refresh_board(window);
         self.last_board = Some(text);
         self.board_at = Instant::now();
+    }
+
+    /// 状态板正文；暂停时在顶部标注冻结的剩余时间。
+    fn board_with_status(&self) -> String {
+        let base = self.table.render_board(self.phase_window());
+        match self.paused {
+            Some(remaining) => format!(
+                "⏸ 计时已暂停：剩 {} 秒（/werewolf resume 继续，extend N 追加）
+{base}",
+                remaining.as_secs()
+            ),
+            None => base,
+        }
     }
 
     /// 主持计时指令：`extend N`（默认 60 秒）/ `pause` / `resume`（仅管理员）。
@@ -1543,6 +1556,10 @@ mod tests {
             frozen.abs_diff(still) <= 1,
             "暂停应冻结倒计时：{frozen}s → {still}s"
         );
+        // 状态板要在暂停时明确标注（玩家看板就知道是被主持冻住了，而不是 Bot 卡死）。
+        room.show_board();
+        let board = format!("{:?}", *bot.calls.lock().expect("bot"));
+        assert!(board.contains("计时已暂停"), "暂停时状态板应标注：{board}");
 
         let _ = room.handle(RoomCmd::Text {
             user: ADMIN,

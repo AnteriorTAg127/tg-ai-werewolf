@@ -344,7 +344,8 @@ header h3{font-size:14px;letter-spacing:.04em}
         <button class="btn danger" id="admin-finish" hidden>结束本局</button>
         <button class="btn" id="admin-unlock" hidden>全员解禁</button>
         <button class="btn" id="admin-kick" hidden>踢座位</button>
-        <input class="input" id="admin-cmd" data-testid="admin-cmd" placeholder="/werewolf start / extend 60" maxlength="200" hidden style="width:210px">
+        <input class="input" id="admin-cmd" data-testid="admin-cmd" list="admin-history" placeholder="/werewolf start / extend 60" maxlength="200" hidden style="width:210px">
+        <datalist id="admin-history"></datalist>
         <button class="btn" id="admin-send" data-testid="admin-send" hidden>执行</button>
         <button class="btn primary" id="refresh" data-testid="refresh">刷新</button>
       </div>
@@ -1048,10 +1049,31 @@ function bind() {
   $("admin-unlock").addEventListener("click", () => {
     if (confirm("给所有人解禁？对局继续进行，但不再限制群内发言。")) adminPost("unlock_all");
   });
+  const ADMIN_HISTORY = "werewolf.admin.history";
+  const loadHistory = () => {
+    try { return JSON.parse(localStorage.getItem(ADMIN_HISTORY) || "[]"); } catch { return []; }
+  };
+  const paintHistory = () => {
+    const list = $("admin-history");
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    for (const cmd of loadHistory()) {
+      const opt = document.createElement("option");
+      opt.value = cmd;
+      list.appendChild(opt);
+    }
+  };
+  const rememberCommand = (text) => {
+    const list = [text, ...loadHistory().filter((x) => x !== text)].slice(0, 10);
+    try { localStorage.setItem(ADMIN_HISTORY, JSON.stringify(list)); } catch { /* 隐私模式下忽略 */ }
+    paintHistory();
+  };
+  paintHistory();
   $("admin-send").addEventListener("click", () => {
     const text = $("admin-cmd").value.trim();
     if (!text) return;
     if (!text.startsWith("/")) { toast("请以 /werewolf 开头"); return; }
+    rememberCommand(text);
     adminPost("text", undefined, text);
   });
   $("admin-cmd").addEventListener("keydown", (e) => {

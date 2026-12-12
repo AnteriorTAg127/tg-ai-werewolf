@@ -556,6 +556,7 @@ tg-ai-werewolf/
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
+| **v1.00** | 2026-12-12 | **暂停可视化 + 操作台历史**：`Room::board_with_status` 在暂停时给状态板加「⏸ 计时已暂停：剩 N 秒（resume 继续 / extend N 追加）」前缀（`show_board`/节流刷新同源，文本未变不重复编辑）；面板命令操作台加 `datalist` 本机历史（localStorage，最近 10 条，隐私模式失败静默）；测试：timing e2e 断言暂停板文、monitor hooks 仍禁 innerHTML |
 | **v0.99** | 2026-12-12 | **面板命令操作台**：`POST /api/games/{id}/admin` 新增 `{"action":"text","text":"/werewolf …"}`（非空、≤200 字符、必须以 `/` 开头由前端把关）；链路仍是 `RoomCmd::Admin` → 房间线程管理员命令；`Table::reply_to`：`user==0`（面板下发）回执发群里，修掉此前 `chat not found user=0` 的告警；面板操作台新增输入框+执行按钮；monitor 单测覆盖 text 转发与空 text 400 |
 | **v0.98** | 2026-12-12 | **主持计时指令**：`/extend [秒]`（默认 60s，1–1800 夹取）、`/pause`、`/resume`（仅管理员，房间层拦截，不经过角色层）——`Room` 新增 `time_offset`/`paused`，`deadline()` 暂停时冻结、`tick()` 暂停不推进、阶段切换自动清零；帮助与 Bot 菜单同步；单测覆盖延长/冻结/恢复/非管理员提示 |
 | **v0.97** | 2026-12-12 | **统计页交互增强**：胜者筛选（全部/好人/狼人/平局）、按天数排序；顶部「进行中 N 局」实时徽标；`EventSource` 订阅最多 8 个进行中局的 SSE（忽略 tick、`game`/`done` 触发 500ms 防抖重载），局结束自动计入统计 |
