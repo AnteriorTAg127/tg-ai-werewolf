@@ -1295,24 +1295,38 @@ impl<P: BotPort> Table<P> {
                     )
                 })
                 .collect();
+            let seats_line: String = plan
+                .seats()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
             let text = if self.vote_mode == VoteMode::Buttons {
                 format!(
-                    "🗳 {}（按 vote.mode=buttons 配置，点按钮投票；可重复点击改票）",
+                    "🗳 {}（按 vote.mode=buttons 配置，点按钮投票或群里发 /vote 座位）\n可选：{seats_line}",
                     plan.question()
                 )
             } else if plan.len() > POLL_OPTION_LIMIT {
                 format!(
-                    "🗳 {}（候选超过 10，改用按钮投票；可重复点击改票）",
+                    "🗳 {}（候选超过 10，改用按钮投票或 /vote 座位；可重复点击改票）\n可选：{seats_line}",
                     plan.question()
                 )
             } else {
                 format!(
-                    "🗳 {}（也可点下方按钮投票；可重复点击改票）",
+                    "🗳 {}（点按钮或群里发 /vote 座位均可；可重复点击改票；消息被刷走就直接发 /vote 座位）\n可选：{seats_line}",
                     plan.question()
                 )
             };
             self.port.send_buttons(self.chat, &text, &buttons);
         }
+        tracing::info!(
+            chat = self.chat,
+            phase = ?self.state.phase(),
+            mode = ?self.vote_mode,
+            options = plan.len(),
+            use_poll,
+            "开启投票"
+        );
         let id = if use_poll {
             self.port
                 .create_poll(self.chat, plan.question(), &plan.labels())
