@@ -679,6 +679,7 @@ tg-ai-werewolf/
 | **v0.44** | 2026-12-12 | DEPLOY §6.9 日志与轮转（logrotate 模板、`WEREWOLF_LOG` 级别）；config.example 顶部「环境变量速查」（TG_BOT_TOKEN/LLM_API_KEY/WEREWOLF_LOG/代理） |
 | **v0.43** | 2026-12-12 | 容器探针升级：`deploy/healthcheck.sh` 先探 `GET /healthz`、失败回退 `--check`；Dockerfile 安装 curl 并改用该脚本；DEPLOY §5.5、SMOKE §4 增加 `/healthz` 验证步骤 |
 | **v0.42c** | 2026-12-13 | 投票结算前公示票型（`vote_detail` 事件，ASTR 同款）；新增 `votes` 顺序回归与全 AI 局夜间播报顺序回归（227+ tests） |
+| **v0.42d** | 2026-12-13 | 状态板显示当前夜段（「黑夜 · 守卫行动/狼人行动/预言家行动/女巫·解药/女巫·毒药」），配合分段的播报与计时 |
 | **v0.42b** | 2026-12-13 | 夜间严格分段对齐 ASTR：守→狼→预→女巫解药→女巫毒药逐段提示、逐段限时；`WrongNightStage` 拒绝错段动作；`night.action_timeout_sec` 语义改为「每段」；AI/倒计时按段去重 |
 | **v0.42** | 2026-12-12 | 面板 `GET /healthz`（**免 token** 只读）：`status/uptime_sec/now/games[chat,phase,day,players,deadline_sec]`，不暴露玩家与身份；新增单测；适合容器健康探针/`curl` 一眼看健康 |
 | **v0.41** | 2026-12-12 | 运维脚本 `scripts/status.sh`（进程 + 最近日志 + 恢复体检一条龙）；DEPLOY §9 升级前自检说明（含 `--check` 四种恢复结论的解读） |
