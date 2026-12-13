@@ -64,6 +64,28 @@ pub enum Command {
 
 use werewolf_core::{MAX_SEATS, Seat};
 
+/// 命令缺参数时的用法提示；不是这类命令就返回 `None`。
+///
+/// 玩家在私聊里手滑发 `/check`（不带座位）时，之前会静默忽略，看起来像 Bot 没反应。
+/// 这里给出可操作的一句话，房间层直接私聊回给本人。
+#[must_use]
+pub fn usage_for(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    let rest = text.strip_prefix('/')?;
+    let name = rest.split(char::is_whitespace).next().unwrap_or(rest);
+    let name = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+    let hint = match name.as_str() {
+        "check" | "查验" | "查" => "/check 座位，例如 `/check 5`",
+        "poison" | "毒" => "/poison 座位，例如 `/poison 7`",
+        "guard" | "守" => "/guard 座位，例如 `/guard 3`",
+        "kill" | "刀" => "/kill 座位 或直接 `/kill` 表示空刀",
+        "kick" | "踢" | "踢人" => "/kick 座位，例如 `/kick 4`",
+        "badge" | "警徽" => "/badge 座位 移交警徽，或 `/badge 0` 撕毁",
+        _ => return None,
+    };
+    Some(hint)
+}
+
 /// 解析一条群消息；不是命令（或不认识）返回 `None`。
 ///
 /// 支持 `@botname` 后缀（群内多人机器人共存时的标准写法）与常见中文别名。

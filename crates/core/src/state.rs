@@ -1044,19 +1044,25 @@ impl GameState {
             Visibility::Wolves,
             "wolf_prompt",
             format!(
-                "🐺 狼人行动（第 {} 夜）：队友 {}。私聊 /kill 座位 选刀（可改，最后一次为准）。",
+                "🐺 狼人行动（第 {} 夜，本夜限时内有效，超时视为空刀）：队友 {}。私聊 /kill 座位 选刀（可改，最后一次为准）。",
                 self.day,
                 wolves.join("、")
             ),
         );
         for seat in alive {
             let hint = match self.role_of(seat) {
-                Some(Role::Seer) => "🔮 预言家行动：私聊 /check 座位 查验一名玩家。".to_string(),
-                Some(Role::Witch) => {
-                    "🧪 女巫行动：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶；刀口会单独告知）。"
+                Some(Role::Seer) => {
+                    "🔮 预言家行动（本夜限时内有效，超时视为放弃）：私聊 /check 座位 查验一名玩家。"
                         .to_string()
                 }
-                Some(Role::Guard) => "🛡 守卫行动：私聊 /guard 座位 守护一名玩家（不能连守同一人）。".to_string(),
+                Some(Role::Witch) => {
+                    "🧪 女巫行动（本夜限时内有效，超时视为放弃）：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶；刀口会单独告知）。"
+                        .to_string()
+                }
+                Some(Role::Guard) => {
+                    "🛡 守卫行动（本夜限时内有效，超时视为放弃）：私聊 /guard 座位 守护一名玩家（不能连守同一人）。"
+                        .to_string()
+                }
                 _ => continue,
             };
             self.emit(Visibility::Seat(seat), "night_prompt", hint);

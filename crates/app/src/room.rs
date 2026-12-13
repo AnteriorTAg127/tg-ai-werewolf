@@ -232,6 +232,8 @@ pub struct Room<P: BotPort> {
     announced_speaker: Option<(u32, Seat)>,
     /// 已私聊提醒过的开票 (天数, 阶段)。
     announced_vote: Option<(u32, Phase)>,
+    /// 已私聊播报过「第 N 夜开始」的天数（每夜一次，避免刷屏）。
+    announced_night: Option<u32>,
 }
 
 /// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
@@ -291,6 +293,7 @@ impl<P: BotPort> Room<P> {
             round_no: 0,
             announced_speaker: None,
             announced_vote: None,
+            announced_night: None,
         }
     }
 
@@ -311,6 +314,7 @@ impl<P: BotPort> Room<P> {
         self.sync_stamp();
         let changed = self.stamp != before;
         self.maybe_refresh_board(changed);
+        self.announce_night_context();
         self.persist();
         reply
     }
@@ -558,6 +562,7 @@ impl<P: BotPort> Room<P> {
             round_no,
             announced_speaker: None,
             announced_vote: None,
+            announced_night: None,
         }
     }
 
@@ -741,6 +746,15 @@ impl<P: BotPort> Room<P> {
                     return Some(RoomReply::Command(CommandOutcome::Ok(card)));
                 }
                 self.fill_ai_before_start(&text);
+                if commands::parse(&text).is_none() {
+                    if let Some(hint) = commands::usage_for(&text) {
+                        self.table
+                            .say_private(user, &format!("用法：{hint}"));
+                        return Some(RoomReply::Command(CommandOutcome::Refused(
+                            hint.to_string(),
+                        )));
+                    }
+                }
                 let outcome = self.table.run_command(user, false, &text);
                 let stamp_now = (
                     self.table.state().phase(),
@@ -916,11 +930,42 @@ impl<P: BotPort> Room<P> {
         match result {
             Ok(_events) => {
                 self.progress_hooks();
+                self.announce_night_context();
                 Some(RoomReply::TimedOut(phase.zh().to_string()))
             }
             Err(err) => {
                 tracing::warn!(phase = phase.zh(), error = err.zh(), "计时器推进失败");
                 None
+            }
+        }
+    }
+
+    /// 入夜时给每个活着的真人私聊一条“现在该干什么”：第几夜、限时、超时规则。
+    ///
+    /// 之前夜间只有角色行动提示（`/check` 之类）单独飞过来，玩家不知道这是哪个阶段、
+    /// 还有多久、错过了会怎样——这条播报补上上下文，每夜只发一次。
+    fn announce_night_context(&mut self) {
+        if self.table.state().phase() != Phase::Night {
+            return;
+        }
+        let day = self.table.state().day().max(1);
+        if self.announced_night == Some(day) {
+            return;
+        }
+        self.announced_night = Some(day);
+        let left = self.remaining_secs();
+        let text = format!(
+            "🌙 第 {day} 夜开始（限时 {left} 秒）。\n\
+             接下来你会收到自己的夜间行动提示；在限时内私聊发指令即可，超时按「放弃」处理。\n\
+             不确定能做什么：发 /help 看命令，/my 看自己的身份。"
+        );
+        let alive = self.table.state().alive_seats();
+        for seat in alive {
+            if self.table.is_ai(seat) {
+                continue;
+            }
+            if let Some(user) = self.table.users().get(&seat).copied() {
+                self.table.say_private(user, &text);
             }
         }
     }
@@ -1573,6 +1618,44 @@ mod tests {
             8,
             "1 个真人 + 8 个 AI 补满 9 座"
         );
+        // 开局面板：入夜要给玩家上下文（第几夜/限时/超时规则），不能只有角色提示。
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(501, t)
+                if t.contains("第 1 夜开始") && t.contains("限时"))),
+            "缺少入夜上下文播报：{calls:?}"
+        );
+    }
+
+    #[test]
+    fn missing_seat_replies_usage_instead_of_silence() {
+        let bot = RecordingBot::default();
+        let mut room = Room::new(
+            werewolf_core::by_id("six").expect("six"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+        );
+        assert_eq!(
+            room.handle(RoomCmd::JoinLink {
+                user: 601,
+                seat: None
+            }),
+            Some(RoomReply::Seated(1))
+        );
+        let reply = room.handle(RoomCmd::PrivateText {
+            user: 601,
+            text: "/check".to_string(),
+        });
+        assert!(
+            matches!(reply, Some(RoomReply::Command(CommandOutcome::Refused(_)))),
+            "{reply:?}"
+        );
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(601, t) if t.contains("/check 座位"))),
+            "缺参数时应回用法：{calls:?}"
+        );
     }
 
     #[test]
@@ -1673,7 +1756,10 @@ mod tests {
             .filter(|c| matches!(c, Call::Private(user, _) if *user == 501))
             .count();
         // 入座回执 + 重复入座原因 + 开局身份卡（开局瞬间下发）。
-        assert_eq!(private, 3, "入座回执 + 重复入座原因 + 身份卡都应私聊");
+        assert_eq!(
+            private, 4,
+            "入座回执 + 重复入座原因 + 身份卡 + 入夜上下文播报都应私聊"
+        );
     }
 
     fn nine_board() -> Board {
