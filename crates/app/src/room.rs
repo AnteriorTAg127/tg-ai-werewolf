@@ -319,6 +319,21 @@ impl<P: BotPort> Room<P> {
         reply
     }
 
+    /// 计时器心跳：只有真正到点才推进阶段；未到点时只刷新状态板。
+    ///
+    /// 修复「限时 120 秒，实际十几秒就过」：房间线程每 15 秒醒来一次刷板，
+    /// 旧实现醒来就调用 [`Room::tick`] 无条件推进阶段，导致所有阶段最多存活 15 秒。
+    pub fn tick_if_due(&mut self) -> Option<RoomReply> {
+        let due = self
+            .deadline()
+            .map_or(false, |deadline| deadline <= Instant::now());
+        if !due {
+            self.refresh_board_if_due();
+            return None;
+        }
+        self.tick()
+    }
+
     /// 当前局面的快照行（持久化 / 测试用）。
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
@@ -1337,8 +1352,7 @@ fn run_loop<P: BotPort>(room: &mut Room<P>, rx: &Receiver<RoomCmd>) {
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                room.tick();
-                room.refresh_board_if_due();
+                room.tick_if_due();
             }
             Err(RecvTimeoutError::Disconnected) => {
                 room.handle(RoomCmd::Close);
@@ -1625,6 +1639,40 @@ mod tests {
                 if t.contains("第 1 夜开始") && t.contains("限时"))),
             "缺少入夜上下文播报：{calls:?}"
         );
+    }
+
+    #[test]
+    fn heartbeat_does_not_advance_before_deadline() {
+        // 回归：房间线程 15 秒醒来刷板，旧实现顺手 tick() → 120 秒的发言窗口 15 秒就没了。
+        let bot = RecordingBot::default();
+        let mut room = Room::new(
+            werewolf_core::by_id("six").expect("six"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+        );
+        room.ai_fill = true;
+        room.ai_max_fill = 12;
+        let _ = room.handle(RoomCmd::JoinLink {
+            user: 701,
+            seat: None,
+        });
+        let _ = room.handle(RoomCmd::PrivateText {
+            user: 701,
+            text: "/start".to_string(),
+        });
+        let phase = room.table().state().phase();
+        assert_eq!(phase, Phase::Night, "开局即夜晚");
+        room.tick_if_due();
+        assert_eq!(
+            room.table().state().phase(),
+            phase,
+            "未到点的心跳只刷板，不能推进阶段"
+        );
+        // 把开始时间拨回 121 秒前（夜晚窗口 120 秒）：到点后才允许推进。
+        room.started -= Duration::from_secs(121);
+        assert!(room.tick_if_due().is_some(), "到点应推进");
+        assert_ne!(room.table().state().phase(), phase);
     }
 
     #[test]
