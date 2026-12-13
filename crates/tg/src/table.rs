@@ -659,6 +659,8 @@ impl<P: BotPort> Table<P> {
                 CommandOutcome::Refused("战绩由房间层查询（需要持久化）。".to_string())
             }
             Command::Sheriff => self.command_sheriff(user),
+            Command::AddAi(seat) => self.command_add_ai(is_admin, seat),
+            Command::KickAi(seat) => self.command_kick_ai(is_admin, seat),
             Command::Badge(target) => self.command_badge(user, target),
             Command::Join(seat) => self.command_join(user, is_admin, seat),
             Command::Leave => self.command_leave(user),
@@ -841,6 +843,51 @@ impl<P: BotPort> Table<P> {
                 format!("{seat} 号：退水。")
             }),
             Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
+    /// `/addai [座位]`：大厅里加一个 AI 玩家（ASTR 的「小咪加入」对应物）。
+    fn command_add_ai(&mut self, is_admin: bool, seat: Option<Seat>) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("只有管理员能加 AI 玩家。".to_string());
+        }
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("只能在开局前加 AI。".to_string());
+        }
+        let seat = match seat {
+            Some(seat) => seat,
+            None => (1..=self.state.board().seats())
+                .find(|s| !self.users.contains_key(s) && !self.ai_seats.contains(s))
+                .unwrap_or(0),
+        };
+        if seat == 0 {
+            return CommandOutcome::Refused("没有空座位了。".to_string());
+        }
+        match self.seat_ai(seat) {
+            Ok(()) => CommandOutcome::Ok(format!("🤖 {seat} 号已由 AI 入座。")),
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    /// `/kickai 座位`：大厅里移除 AI 玩家。
+    fn command_kick_ai(&mut self, is_admin: bool, seat: Seat) -> CommandOutcome {
+        if !is_admin {
+            return CommandOutcome::Refused("只有管理员能移出 AI。".to_string());
+        }
+        if self.state.phase() != Phase::Lobby {
+            return CommandOutcome::Refused("只能在开局前移出 AI。".to_string());
+        }
+        if !self.ai_seats.contains(&seat) {
+            return CommandOutcome::Refused(format!("{seat} 号不是 AI。"));
+        }
+        match self.state.apply(Action::Leave { seat }) {
+            Ok(events) => {
+                self.ai_seats.remove(&seat);
+                self.voice.leave(seat);
+                self.flush_after_action(Some(&events));
+                CommandOutcome::Ok(format!("🤖 已移出 {seat} 号 AI。"))
+            }
+            Err(err) => CommandOutcome::Refused(err.zh().to_string()),
         }
     }
 

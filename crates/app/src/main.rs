@@ -207,6 +207,8 @@ async fn run() -> Result<()> {
         teloxide_core::types::BotCommand::new("pause", "暂停计时（管理员）"),
         teloxide_core::types::BotCommand::new("resume", "恢复计时（管理员）"),
         teloxide_core::types::BotCommand::new("sheriff", "上警/退水"),
+        teloxide_core::types::BotCommand::new("addai", "加 AI 玩家（管理员）"),
+        teloxide_core::types::BotCommand::new("kickai", "移出 AI 玩家（管理员）"),
         teloxide_core::types::BotCommand::new("demo", "全 AI 演示局（管理员）"),
         teloxide_core::types::BotCommand::new("badge", "移交警徽/撕毁"),
         teloxide_core::types::BotCommand::new("help", "命令帮助"),

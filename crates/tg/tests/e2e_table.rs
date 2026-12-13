@@ -1296,3 +1296,42 @@ fn twelve_guard_board_starts_and_progresses() {
         table.state().phase()
     );
 }
+
+#[test]
+fn lobby_add_and_kick_ai() {
+    let mut table = Table::new(
+        by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    // 非管理员不能加 AI。
+    let refused = table.run_command(user_of(9), false, "/addai");
+    assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
+
+    // 管理员补一个 AI 到空位（1 号）。
+    let ok = table.run_command(user_of(9), true, "/addai");
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    assert!(table.is_ai(1), "1 号应是 AI");
+    assert_eq!(table.state().phase(), Phase::Lobby);
+
+    // 指定座位再加一个。
+    let ok = table.run_command(user_of(9), true, "/addai 3");
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    assert!(table.is_ai(3));
+
+    // 已有人的座位不能加 AI。
+    table.seat(2, user_of(2)).expect("入座");
+    let refused = table.run_command(user_of(9), true, "/addai 2");
+    assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
+
+    // 移出 AI。
+    let ok = table.run_command(user_of(9), true, "/kickai 1");
+    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    assert!(!table.is_ai(1));
+    assert_eq!(table.state().players().len(), 2, "1 号已离座");
+
+    // 非 AI 座位不能 /kickai。
+    let refused = table.run_command(user_of(9), true, "/kickai 2");
+    assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
+}

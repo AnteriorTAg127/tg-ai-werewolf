@@ -60,6 +60,10 @@ pub enum Command {
     Sheriff,
     /// 移交警徽：`/badge 座位` 或 `/badge 0` 撕毁。
     Badge(Option<Seat>),
+    /// 大厅里加一个 AI 玩家（仅管理员）；不带座位号 = 补第一个空位。
+    AddAi(Option<Seat>),
+    /// 大厅里移除一个 AI 玩家（仅管理员）。
+    KickAi(Seat),
 }
 
 use werewolf_core::{MAX_SEATS, Seat};
@@ -108,6 +112,12 @@ pub fn parse(text: &str) -> Option<Command> {
         "werewolf" => parse(&format!("/{args}")),
         "demo" | "演示" | "演示局" => Some(Command::Demo),
         "sheriff" | "上警" | "竞选" => Some(Command::Sheriff),
+        "addai" | "加ai" => Some(Command::AddAi(if args.is_empty() {
+            None
+        } else {
+            Some(seat(args)?)
+        })),
+        "kickai" | "踢ai" => Some(Command::KickAi(seat(args)?)),
         "badge" | "警徽" => {
             if args.is_empty() {
                 None
@@ -227,6 +237,7 @@ pub fn help_text() -> &'static str {
      /my 私聊查看自己的身份\n/kick 座位 踢人（仅管理员）\n/status 查看座位与阶段\n\
      /sheriff 上警/退水（第 1 天报名阶段；开启警长竞选时）\n\
      /badge 座位 或 /badge 0 移交警徽/撕毁（警长死亡时）\n\
+     /addai [座位] 加 AI 玩家 /kickai 座位 移出 AI（仅管理员，开局前）\n\
      /extend [秒] 延长当前阶段（默认 60 秒，仅管理员）\n     /pause 暂停计时 /resume 恢复计时（仅管理员）\n     /unlock-all 解除全员禁言（仅管理员）\n/doctor 权限自检（仅管理员）\n/history 私聊查看本群最近战绩\n/rules 查看本局板子阵容与胜负条件\n\
      /demo 全 AI 演示局（仅管理员，ai.demo_mode=true）\n/help 本条帮助"
 }
@@ -257,6 +268,8 @@ mod tests {
             "/status",
             "/sheriff",
             "/badge",
+            "/addai",
+            "/kickai",
             "/extend",
             "/pause",
             "/resume",
@@ -279,6 +292,8 @@ mod tests {
             "/status",
             "/sheriff",
             "/badge 2",
+            "/addai",
+            "/kickai 1",
             "/extend",
             "/pause",
             "/resume",
