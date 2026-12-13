@@ -1335,3 +1335,23 @@ fn lobby_add_and_kick_ai() {
     let refused = table.run_command(user_of(9), true, "/kickai 2");
     assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
 }
+
+#[test]
+fn board_shows_current_night_stage() {
+    let nine = table(); // nine：入夜即狼人段
+    let text = nine.render_board(Some(30));
+    assert!(text.contains("黑夜 · 狼人行动"), "{text}");
+
+    let mut twelve = Table::new(
+        by_id("twelve_guard").expect("twelve_guard"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=12 {
+        twelve.seat(seat, user_of(seat)).expect("入座");
+    }
+    twelve.start(3).expect("开局");
+    let text = twelve.render_board(Some(30));
+    assert!(text.contains("黑夜 · 守卫行动"), "{text}");
+}

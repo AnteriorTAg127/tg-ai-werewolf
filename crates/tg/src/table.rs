@@ -151,6 +151,18 @@ pub struct TableRestore {
     pub vote_mode: VoteMode,
 }
 
+/// 夜段中文标签（状态板用，不含身份）。
+pub(crate) fn night_stage_zh(stage: werewolf_core::NightStage) -> &'static str {
+    match stage {
+        werewolf_core::NightStage::Guard => "守卫行动",
+        werewolf_core::NightStage::Wolf => "狼人行动",
+        werewolf_core::NightStage::Seer => "预言家行动",
+        werewolf_core::NightStage::WitchSave => "女巫·解药",
+        werewolf_core::NightStage::WitchPoison => "女巫·毒药",
+        werewolf_core::NightStage::Done => "等待天亮",
+    }
+}
+
 impl<P: BotPort> Table<P> {
     /// 新建一局（大厅态）。
     #[must_use]
@@ -1280,6 +1292,11 @@ impl<P: BotPort> Table<P> {
     pub fn render_board(&self, window: Option<u64>) -> String {
         let state = &self.state;
         let phase = state.phase();
+        let phase_text = if phase == Phase::Night {
+            format!("黑夜 · {}", night_stage_zh(state.night_stage()))
+        } else {
+            phase.zh().to_string()
+        };
         let alive: Vec<String> = state
             .alive_seats()
             .iter()
@@ -1298,7 +1315,7 @@ impl<P: BotPort> Table<P> {
              出局：{}\n\
              本阶段限时：{}",
             state.day(),
-            phase.zh(),
+            phase_text,
             alive.len(),
             total,
             alive.join(" "),
