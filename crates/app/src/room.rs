@@ -970,9 +970,9 @@ impl<P: BotPort> Room<P> {
         self.announced_night = Some(day);
         let left = self.remaining_secs();
         let text = format!(
-            "🌙 第 {day} 夜开始（限时 {left} 秒）。\n\
-             接下来你会收到自己的夜间行动提示；在限时内私聊发指令即可，超时按「放弃」处理。\n\
-             不确定能做什么：发 /help 看命令，/my 看自己的身份。"
+            "🌙 第 {day} 夜开始（每段限时 {left} 秒）。\n\
+             今晚依次是：守卫 → 狼人 → 预言家 → 女巫（解药/毒药），轮到你时我会单独提示。\n\
+             超时按「放弃」处理；不确定能做什么：发 /help 看命令，/my 看自己的身份。"
         );
         let alive = self.table.state().alive_seats();
         for seat in alive {
