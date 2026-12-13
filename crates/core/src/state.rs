@@ -1835,6 +1835,21 @@ impl GameState {
     }
 
     fn close_voting(&mut self) {
+        // 先公示票型（投票人 → 目标；弃票单独列出），再做结算。
+        if !self.votes.is_empty() {
+            let mut lines = Vec::new();
+            for vote in &self.votes {
+                match vote.target {
+                    Some(target) => lines.push(format!("{}→{}", vote.seat, target)),
+                    None => lines.push(format!("{}→弃票", vote.seat)),
+                }
+            }
+            self.emit(
+                Visibility::Public,
+                "vote_detail",
+                format!("票型：{}", lines.join("、")),
+            );
+        }
         let tallies = vote::weighted_tally(&self.votes, self.sheriff, self.sheriff_weight);
         match vote::decide(&tallies) {
             Outcome::Exiled(seat) => {

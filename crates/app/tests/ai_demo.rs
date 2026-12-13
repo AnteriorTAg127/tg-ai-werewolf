@@ -187,3 +187,80 @@ fn narration_uses_llm_text_and_falls_back_on_failure() {
             .is_none()
     );
 }
+
+/// 群内夜间播报必须严格按 ASTR 顺序：狼 → 预言家 → 女巫解药 → 女巫毒药。
+/// 九人板没有守卫，所以每夜的段序列固定；若局在夜里结束，允许只出现前缀。
+#[test]
+fn night_broadcast_order_matches_astr() {
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let mut room = Room::with_timings(
+        werewolf_core::by_id("nine").expect("nine"),
+        -300,
+        werewolf_app::AdminPlayerPolicy::Reject,
+        RecordingBot::default(),
+        Timings {
+            night_sec: 0,
+            voting_sec: 0,
+            speech_sec: 0,
+            last_words_sec: 0,
+            board_ms: 0,
+            announce_sec: 0,
+        },
+    );
+    room.attach(Arc::clone(&store));
+    room.enable_ai(AiSetup {
+        provider: Box::new(MockProvider::new(std::iter::empty::<&'static str>())),
+        fill: true,
+        max_fill: 9,
+        host_narration: false,
+        review: false,
+        demo: false,
+    });
+    room.handle(RoomCmd::Text {
+        user: 42,
+        is_admin: true,
+        text: "/start".to_string(),
+    });
+
+    let mut iterations = 0;
+    while !room.table().state().phase().is_terminal() && iterations < 500 {
+        iterations += 1;
+        room.tick();
+    }
+    assert!(room.table().state().phase().is_terminal(), "应跑完一局");
+
+    let expected = ["狼人行动", "预言家行动", "女巫·解药", "女巫·毒药"];
+    let mut per_night: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for text in room.table().port().pub_texts.iter() {
+        let Some(rest) = text.strip_prefix("🌙 第 ") else {
+            continue;
+        };
+        let Some((day, tail)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Ok(day) = day.parse::<u32>() else {
+            continue;
+        };
+        for (idx, name) in expected.iter().enumerate() {
+            if tail.contains(name) {
+                per_night.entry(day).or_default().push(idx);
+            }
+        }
+    }
+    assert!(!per_night.is_empty(), "至少经历一夜");
+    for (day, idxs) in per_night {
+        let mut sorted = idxs.clone();
+        sorted.dedup();
+        let strict = sorted.windows(2).all(|w| w[0] < w[1]);
+        assert!(strict, "第 {day} 夜段顺序错乱：{idxs:?}");
+        // 前缀必须从 0 开始（第一段一定是狼人）
+        let mut uniq = idxs;
+        uniq.dedup();
+        assert_eq!(
+            uniq.first().copied(),
+            Some(0),
+            "第 {day} 夜必须从狼人段开始"
+        );
+    }
+}
