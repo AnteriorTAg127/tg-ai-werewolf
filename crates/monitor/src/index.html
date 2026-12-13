@@ -303,6 +303,70 @@ header h3{font-size:14px;letter-spacing:.04em}
 @media (max-width:900px){#rail{height:auto;max-height:none;position:static}}
 @media (max-width:700px){.hero{flex-direction:column;align-items:stretch;gap:14px}.hero .clock{justify-content:center}.hero .what{min-width:0;text-align:center}.hero .stats{grid-template-columns:repeat(2,1fr);min-width:0}.hero::after{display:none}}
 </style>
+
+<style id="theme-wolf">
+/* v2 视觉：深空紫底 + 暖金强调（对齐 guyu0327/ai-werewolf 的大厅气质） */
+:root{
+  --bg:#0c0a18; --bg2:#0b0917; --glow:#1a1338;
+  --panel:#151230; --panel2:#100d24; --panel3:#1b1740; --raise:#171338;
+  --text:#f3effc; --fg:#f3effc; --dim:#a79fc9; --faint:#7c76a0;
+  --line:#2c2658; --line2:#241f49;
+  --acc:#f2c874; --acc2:#e7b455; --accSoft:#2a2140; --accFg:#241a04; --gold:#f2c874;
+  --ok:#7fd4a8; --okSoft:#0e2a20; --bad:#e2726e; --badSoft:#2b1517;
+  --warn:#f0b45f; --warnSoft:#2a2113;
+  --wolf:#ff8080; --wolfSoft:#2c1518; --seer:#b39dff; --seerSoft:#1d1838;
+  --witch:#ff8fd0; --witchSoft:#2c1324; --hunter:#ffb066; --hunterSoft:#2b1d10;
+  --guard:#5fd8d0; --guardSoft:#0d2726; --idiot:#ffe58a; --idiotSoft:#2a2410;
+  --villager:#a9b6c9; --villagerSoft:#1a2230;
+  --shadow:0 1px 2px rgba(0,0,0,.5),0 18px 44px -24px rgba(0,0,0,.8);
+  --shadow2:0 1px 1px rgba(0,0,0,.4);
+  --radius:16px;
+}
+body{background:
+  radial-gradient(1200px 600px at 8% -8%, rgba(143,123,240,.28), transparent 60%),
+  radial-gradient(900px 520px at 96% 0%, rgba(242,200,116,.14), transparent 55%),
+  linear-gradient(180deg,#0d0a1b 0%,#0a0815 100%);}
+#rail{background:linear-gradient(180deg,#151130,#100d24);border-right:1px solid var(--line)}
+.brand .logo{background:linear-gradient(150deg,#f6d69a,#e9b957);color:#241a04;box-shadow:0 10px 24px -10px #f2c874}
+.brand h1{font-size:15px;color:#fff;letter-spacing:.4px}
+.brand small{color:var(--dim)}
+.rail-games .game{border-radius:14px}
+.rail-games .game.active{border-color:color-mix(in oklab,var(--acc) 55%,transparent);box-shadow:0 0 0 1px color-mix(in oklab,var(--acc) 30%,transparent),0 10px 24px -16px var(--acc)}
+main{padding-top:0}
+.hero-wolf{display:flex;align-items:center;gap:14px;margin:0 0 18px;padding:22px 24px;border:1px solid var(--line);border-radius:18px;
+  background:linear-gradient(135deg,rgba(143,123,240,.22),rgba(242,200,116,.10) 55%,rgba(21,18,48,.9));box-shadow:0 18px 40px -30px #000}
+.hero-wolf .moon{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;background:linear-gradient(150deg,#f8dda6,#e7b455);color:#241a04;
+  box-shadow:0 12px 26px -12px #f2c874;font-size:24px}
+.hero-wolf h1{margin:0;font-size:clamp(20px,2.6vw,26px);letter-spacing:.5px;color:#fff}
+.hero-wolf .sub{color:var(--dim);font-size:13px;margin-top:4px}
+.hero-wolf .meta{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.card,.panel,#console,.stat-card,.board-card{background:linear-gradient(165deg,#171338,#120f2a);border:1px solid var(--line);border-radius:var(--radius)}
+.card header h3,.panel h3{letter-spacing:.3px}
+.card header h3::before,.panel h3::before{content:"▍";color:var(--acc);margin-right:6px}
+.btn{background:linear-gradient(160deg,#f5d492,#e9bd63);color:#241a04;border-color:transparent;font-weight:700;box-shadow:0 8px 20px -14px #f2c874}
+.btn:hover{filter:brightness(1.05)}
+.btn.ghost{background:rgba(143,123,240,.10);color:var(--text);border:1px solid var(--line);box-shadow:none;font-weight:600}
+.btn.ghost:hover{background:rgba(143,123,240,.18)}
+.btn.danger{background:linear-gradient(160deg,#e07b74,#c45650);color:#fff}
+.pill[data-tone="live"]{background:rgba(127,212,168,.14);color:#9be6c0;border-color:rgba(127,212,168,.35)}
+.pill[data-tone="over"]{background:rgba(143,123,240,.14);color:#c6baf7;border-color:rgba(143,123,240,.35)}
+.seat-cell{border-radius:14px;background:linear-gradient(165deg,#1b1740,#151230)}
+.seat-cell .avatar{box-shadow:0 6px 16px -10px #000}
+.seat-cell[data-alive="0"]{opacity:.5}
+.timeline li,.tl-item{border-left-color:var(--acc2)}
+#console .cmd{background:#0f0c22;border:1px solid var(--line);border-radius:10px}
+.stat-card .num{color:#fff}
+.history .row{border-radius:12px}
+#empty-state,#locked-state{border:1px dashed var(--line);border-radius:16px;background:rgba(21,18,48,.6)}
+@media(max-width:700px){
+  #app{flex-direction:column}
+  main{order:1;padding:12px 12px 24px}
+  #rail{order:2;width:auto;border-right:0;border-top:1px solid var(--line);border-radius:0}
+  .hero-wolf{padding:16px;flex-wrap:wrap}
+  .hero-wolf .meta{margin-left:0;justify-content:flex-start}
+  .hero-wolf .moon{width:44px;height:44px;border-radius:14px}
+}
+</style>
 </head>
 <body>
 <div id="app">
@@ -311,7 +375,7 @@ header h3{font-size:14px;letter-spacing:.04em}
       <div class="logo" aria-hidden="true">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20l3-6 2 3 3-9 3 6 2-2 3 8z"/><circle cx="16.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg>
       </div>
-      <div><h1>狼人杀 · 监看面板</h1><small id="service-line" data-testid="updated">正在连接…</small></div>
+      <div><h1>AI 狼人杀 <span class="pill" style="vertical-align:2px;font-size:10px;margin-left:4px">监看面板</span></h1><small id="service-line" data-testid="updated">正在连接…</small></div>
     </div>
     <div class="rail-title"><span>对局</span>
       <span class="seg" role="group" aria-label="对局范围">
@@ -332,6 +396,18 @@ header h3{font-size:14px;letter-spacing:.04em}
   </aside>
 
   <main>
+    <section class="hero-wolf" aria-label="监看台头部">
+      <div class="moon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M20.4 14.6A8.6 8.6 0 0 1 9.4 3.6 8.6 8.6 0 1 0 20.4 14.6Z" fill="currentColor" opacity=".92"/><circle cx="17.6" cy="6.6" r="1.1" fill="#241a04" opacity=".55"/><circle cx="15.2" cy="9.4" r=".7" fill="#241a04" opacity=".45"/></svg></div>
+      <div>
+        <h1>AI 狼人杀</h1>
+        <div class="sub">上帝视角 · 实时监看 —— 身份、发言权、每一步事件都在这里</div>
+      </div>
+      <div class="meta">
+        <span class="pill" data-tone="live"><span class="dot"></span>禁言主持</span>
+        <span class="pill" data-tone="over">Telegram 原生投票</span>
+        <span class="pill" data-tone="over">可回放 / 可操作</span>
+      </div>
+    </section>
     <div id="topbar">
       <div>
         <h2 id="gtitle">暂无对局</h2>
