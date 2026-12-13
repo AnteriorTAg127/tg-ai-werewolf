@@ -321,6 +321,10 @@ pub struct Sheriff {
     pub vote_weight: f32,
     /// A34 警徽处理。
     pub badge_on_death: BadgeOnDeath,
+    /// A1 警长在场时的发言顺序（`run_order`/`left`/`right`）。
+    pub order: werewolf_core::SheriffOrder,
+    /// A2 警徽是否自动移交给下一位存活玩家。
+    pub badge_auto: bool,
 }
 
 /// A34 警徽处理。
@@ -494,6 +498,8 @@ impl Default for Config {
                 enabled: false,
                 vote_weight: 1.5,
                 badge_on_death: BadgeOnDeath::Transfer,
+                order: werewolf_core::SheriffOrder::RunOrder,
+                badge_auto: false,
             },
             idiot: Idiot {
                 reveal_enabled: true,
@@ -696,6 +702,18 @@ mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../../../docs/config.example.toml");
+
+    #[test]
+    fn sheriff_order_and_badge_auto_parse() {
+        let cfg =
+            Config::from_toml("[sheriff]\nenabled = true\norder = \"left\"\nbadge_auto = true\n")
+                .expect("配置可解析");
+        assert_eq!(cfg.sheriff.order, werewolf_core::SheriffOrder::Left);
+        assert!(cfg.sheriff.badge_auto);
+        let cfg = Config::from_toml("[sheriff]\norder = \"right\"\n").expect("配置可解析");
+        assert_eq!(cfg.sheriff.order, werewolf_core::SheriffOrder::Right);
+        assert!(!cfg.sheriff.badge_auto, "默认不自动移交");
+    }
 
     #[test]
     fn monitor_allow_admin_defaults_on_when_absent() {

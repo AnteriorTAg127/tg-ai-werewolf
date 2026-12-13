@@ -254,6 +254,19 @@ pub enum BadgeMode {
     Destroy,
 }
 
+/// 警长在场时的白天发言顺序（A1）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheriffOrder {
+    /// 沿用普通顺序（存活座位升序）。
+    #[default]
+    RunOrder,
+    /// 从警长左手边（座位号增大方向）开始。
+    Left,
+    /// 从警长右手边（座位号减小方向）开始。
+    Right,
+}
+
 /// 进入移交警徽阶段前所处的位置（决定处理完回到哪）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeResume {
@@ -344,6 +357,10 @@ pub struct GameState {
     sheriff_enabled: bool,
     /// 警徽处理方式。
     badge_mode: BadgeMode,
+    /// 警长在场时的发言顺序（A1）。
+    sheriff_order: SheriffOrder,
+    /// 警徽是否自动移交给下一位存活玩家（A2）。
+    badge_auto: bool,
     /// 第 1 天竞选是否已经进行过（含「无人上警」）。
     sheriff_done: bool,
     /// 警长票权（千分比）。
@@ -403,6 +420,8 @@ impl GameState {
             day_deaths: Vec::new(),
             sheriff_enabled: false,
             badge_mode: BadgeMode::Transfer,
+            sheriff_order: SheriffOrder::RunOrder,
+            badge_auto: false,
             sheriff_done: false,
             sheriff_weight: vote::DEFAULT_SHERIFF_WEIGHT,
             sheriff_candidates: Vec::new(),
@@ -550,6 +569,16 @@ impl GameState {
         self.sheriff_enabled = enabled;
         self.badge_mode = badge;
         self.sheriff_weight = weight.clamp(vote::VOTE_UNIT, 2 * vote::VOTE_UNIT);
+    }
+
+    /// 配置警长发言顺序（A1；开局前调用）。
+    pub fn set_sheriff_order(&mut self, order: SheriffOrder) {
+        self.sheriff_order = order;
+    }
+
+    /// 配置警徽自动移交（A2；开局前调用）。
+    pub fn set_sheriff_badge_auto(&mut self, auto: bool) {
+        self.badge_auto = auto;
     }
 
     /// 是否开启警长竞选。
@@ -1235,12 +1264,40 @@ impl GameState {
         }
     }
 
+    /// 按 A1 配置生成发言顺序：警长左/右手边起绕圈，否则座位升序。
+    fn ordered_speaking_seats(&self) -> Vec<Seat> {
+        let alive = self.alive_seats();
+        let Some(sheriff) = self.sheriff else {
+            return alive;
+        };
+        match self.sheriff_order {
+            SheriffOrder::RunOrder => alive,
+            SheriffOrder::Left => {
+                let start = alive
+                    .iter()
+                    .copied()
+                    .find(|s| *s > sheriff)
+                    .or_else(|| alive.first().copied());
+                rotate_order(&alive, start, true)
+            }
+            SheriffOrder::Right => {
+                let start = alive
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|s| *s < sheriff)
+                    .or_else(|| alive.last().copied());
+                rotate_order(&alive, start, false)
+            }
+        }
+    }
+
     fn enter_first_speaking(&mut self) {
         if self.day == 1 && self.sheriff_enabled && !self.sheriff_done {
             self.enter_sheriff_run();
             return;
         }
-        self.speaking = self.alive_seats();
+        self.speaking = self.ordered_speaking_seats();
         self.speaker = self.speaking.first().copied();
         if self.speaker.is_some() {
             self.phase = Phase::Speaking;
@@ -1394,6 +1451,34 @@ impl GameState {
     // ---- 移交警徽 ----
 
     fn begin_badge(&mut self, from: Seat, resume: BadgeResume) -> bool {
+        self.badge_resume = Some(resume);
+        if self.badge_mode == BadgeMode::Transfer && self.badge_auto {
+            let next = self
+                .alive_seats()
+                .into_iter()
+                .find(|s| *s != from && *s > from)
+                .or_else(|| self.alive_seats().into_iter().find(|s| *s != from));
+            match next {
+                Some(t) => {
+                    self.sheriff = Some(t);
+                    self.emit(
+                        Visibility::Public,
+                        "sheriff",
+                        format!("{from} 号警长死亡，警徽自动移交给 {t} 号"),
+                    );
+                }
+                None => {
+                    self.sheriff = None;
+                    self.emit(
+                        Visibility::Public,
+                        "sheriff",
+                        format!("{from} 号警长死亡，无存活玩家可移交，警徽作废"),
+                    );
+                }
+            }
+            self.after_badge();
+            return false;
+        }
         if self.badge_mode == BadgeMode::Destroy {
             self.sheriff = None;
             self.emit(
@@ -1401,10 +1486,10 @@ impl GameState {
                 "sheriff",
                 format!("{from} 号警长死亡，警徽按规则被撕毁"),
             );
+            self.after_badge();
             return false;
         }
         self.pending_badge = Some(from);
-        self.badge_resume = Some(resume);
         self.speaker = Some(from);
         self.phase = Phase::Badge;
         self.emit(
@@ -1694,5 +1779,26 @@ impl GameState {
         self.speaker = None;
         self.last_words.clear();
         self.emit(Visibility::Public, "win", result.zh());
+    }
+}
+
+/// 把存活座位按 `start` 起点旋转：正序（座位号递增）或倒序（递减）绕圈。
+fn rotate_order(alive: &[Seat], start: Option<Seat>, ascending: bool) -> Vec<Seat> {
+    let Some(start) = start else {
+        return alive.to_vec();
+    };
+    let Some(pos) = alive.iter().position(|s| *s == start) else {
+        return alive.to_vec();
+    };
+    if ascending {
+        alive[pos..]
+            .iter()
+            .chain(alive[..pos].iter())
+            .copied()
+            .collect()
+    } else {
+        let mut out: Vec<Seat> = alive[..=pos].iter().rev().copied().collect();
+        out.extend(alive[pos + 1..].iter().rev().copied());
+        out
     }
 }

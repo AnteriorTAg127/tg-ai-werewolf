@@ -418,6 +418,8 @@ async fn run() -> Result<()> {
                 BadgeOnDeath::Transfer => werewolf_core::BadgeMode::Transfer,
                 BadgeOnDeath::Destroy => werewolf_core::BadgeMode::Destroy,
             },
+            order: config.sheriff.order,
+            badge_auto: config.sheriff.badge_auto,
             weight: (f64::from(config.sheriff.vote_weight)
                 * f64::from(werewolf_core::vote::VOTE_UNIT))
             .round() as u32,

@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use werewolf_core::{Action, BadgeMode, Board, Phase, Seat};
+use werewolf_core::{Action, BadgeMode, Board, Phase, Seat, SheriffOrder};
 use werewolf_store::{Snapshot, Store};
 use werewolf_tg::{
     AdminPlayerPolicy, BotPort, ChatId, Command, CommandOutcome, PollId, PollPlan, Table, UserId,
@@ -376,6 +376,16 @@ impl<P: BotPort> Room<P> {
     /// 配置警长竞选（`[sheriff]` 配置透传；开局前调用）。
     pub fn set_sheriff(&mut self, enabled: bool, badge: BadgeMode, weight: u32) {
         self.table.set_sheriff(enabled, badge, weight);
+    }
+
+    /// 配置警长发言顺序（A1）。
+    pub fn set_sheriff_order(&mut self, order: SheriffOrder) {
+        self.table.set_sheriff_order(order);
+    }
+
+    /// 配置警徽自动移交（A2）。
+    pub fn set_sheriff_badge_auto(&mut self, auto: bool) {
+        self.table.set_sheriff_badge_auto(auto);
     }
 
     /// 挂载持久化（测试/嵌入方用；`spawn_room` 内部走 `Persist` 参数）。
@@ -1191,6 +1201,10 @@ pub struct SheriffSetup {
     pub badge: BadgeMode,
     /// 票权（千分比）。
     pub weight: u32,
+    /// A1 发言顺序。
+    pub order: SheriffOrder,
+    /// A2 警徽自动移交。
+    pub badge_auto: bool,
 }
 
 /// 在独立线程上启动房间循环。
@@ -1231,6 +1245,8 @@ where
             room.table.set_vote_mode(setup.vote_mode);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
+                room.set_sheriff_order(sheriff.order);
+                room.set_sheriff_badge_auto(sheriff.badge_auto);
             }
             // 大厅保持安静：机器人不主动在群里发状态板/提示。
             // 状态板在真正开局后才出现（用户 2026-12-12 反馈：不要一直刷群）。

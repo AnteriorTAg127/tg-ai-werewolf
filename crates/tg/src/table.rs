@@ -489,6 +489,16 @@ impl<P: BotPort> Table<P> {
         self.state.set_sheriff(enabled, badge, weight);
     }
 
+    /// 配置警长发言顺序（A1）。
+    pub fn set_sheriff_order(&mut self, order: werewolf_core::SheriffOrder) {
+        self.state.set_sheriff_order(order);
+    }
+
+    /// 配置警徽自动移交（A2）。
+    pub fn set_sheriff_badge_auto(&mut self, auto: bool) {
+        self.state.set_sheriff_badge_auto(auto);
+    }
+
     /// 本局是否允许弃票（`vote.allow_abstain`，默认允许）。
     pub fn set_allow_abstain(&mut self, allowed: bool) {
         self.allow_abstain = allowed;

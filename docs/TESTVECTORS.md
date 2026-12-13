@@ -172,4 +172,8 @@
 | S3 | 警长 1.5 票翻转放逐结果 | 3 号 3000 + 警长 1500 = 4500 > 5 号 3000，事件含「3 号被放逐」 |
 | S4 | 狼刀警长 → `Badge` → `/badge` 移交 | `pending_badge==Some(警长)`，移交后 `sheriff()` 变为继任者 |
 | S5 | `badge_on_death=destroy` | 警长死亡后不进入 `Badge`，`sheriff()==None` |
+| S6 | `sheriff.order=left`（警长 5，存活 1–6） | 白天发言顺序 = 6,1,2,3,4,5；见 `crates/core/tests/badge_auto.rs` |
+| S7 | `sheriff.order=right`（警长 5，存活 1–6） | 白天发言顺序 = 4,3,2,1,6,5 |
+| S8 | `sheriff.badge_auto=true`，警长自爆 | 不进入 `Badge`，警徽自动移交给下一位存活座位后直接入夜 |
+| S9 | `badge_on_death=destroy` 回归 | 撕毁后仍能正常进入下一流程（不卡在发言） |
 | S6 | 无人上警 | 竞选直接结束，`sheriff()==None`，进入 `Speaking` |

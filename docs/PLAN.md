@@ -555,6 +555,7 @@ tg-ai-werewolf/
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v0.97** | 2026-12-13 | **A1/A2 落地（opt-in，默认关）**：`sheriff.order = run_order|left|right` 决定警长在场时的白天发言顺序（警左/警右绕圈）；`sheriff.badge_auto = true` 让警徽在警长死亡时自动移交下一位存活座位（末尾回绕、无继承者作废）；顺手修掉「警徽 destroy/自动路径不移交后不继续流程」的潜在卡死（`begin_badge` 现在先把 `BadgeResume` 存好再走非暂停分支）。新增 `crates/core/tests/badge_auto.rs`（左/右顺序、自动移交、destroy 回归）+ 配置解析测试；`docs/RULES.md`/`docs/TESTVECTORS.md`（S6–S9）/`docs/ROADMAP-v2.md`/`config.example.toml` 同步；版本 1.4.0 |
 | **v0.82** | 2026-12-12 | 监看面板整页重写（子代理交付）：深色自适应、对局卡/席位棋盘（👑/🤖/✕）/时间线、401 锁定态与空态引导、token 入 `localStorage` 且从地址栏抹除、2s 链式轮询 + 指数退避、`textContent` 渲染（`innerHTML` 0 次）、无外链（`index_exposes_testable_hooks` 断言）；浏览器实测 320–1440px 无横滚、WCAG ≥4.5 |
 | **v1.12** | 2026-12-12 | **启动韧性回归**：`corrupt_snapshot_is_ignored_instead_of_panicking`——快照 actions 截断 / 未知板子 / 已结束局全部「忽略并按新局处理」，正常快照仍可恢复。对应 `--check` 恢复体检里那行「损坏快照不阻塞启动」 |
 | **v1.11** | 2026-12-12 | **fuzz 加核心不变量**：随机驱动里用共享 `WatchingBot` 记录每次 `restrict_text`，断言**任何时刻最多 1 人可发言**（禁言矩阵）、600 种子历史最大值 ≤1；同时校验乱按后的快照相位非空 |

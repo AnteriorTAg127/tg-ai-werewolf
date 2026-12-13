@@ -110,6 +110,10 @@ enabled = false
 vote_weight = 1.5
 # A34 警长死亡后警徽处理：transfer | destroy
 badge_on_death = "transfer"
+# A1 警长在场时的发言顺序：run_order（座位升序）| left（警长左手起）| right（右手起）
+order = "run_order"
+# A2 警长死亡时，警徽是否自动移交给下一位存活座位（不开则进入 /badge 移交阶段）
+badge_auto = false
 
 [idiot]
 # A35 白痴翻牌
