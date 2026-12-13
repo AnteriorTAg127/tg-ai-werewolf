@@ -23,6 +23,16 @@ fn role_seats(state: &GameState, role: Role) -> Vec<Seat> {
         .collect()
 }
 
+/// 刀完之后空过夜内各段，直到天亮。
+fn settle_night(state: &mut GameState) {
+    let mut guard = 0;
+    while state.phase() == Phase::Night {
+        state.apply(Action::Advance).expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
+}
+
 /// 推进到下一次“开始竞选发言”的边界：天亮死讯处理完 → 第 1 天首次发言前插入竞选。
 fn advance_to_sheriff_run(state: &mut GameState) {
     while state.phase() != Phase::SheriffRun {
@@ -166,7 +176,7 @@ fn badge_is_transferred_when_sheriff_dies_at_night() {
             target: Some(candidate),
         })
         .expect("刀警长");
-    state.apply(Action::Advance).expect("天亮");
+    settle_night(&mut state);
     assert_eq!(state.phase(), Phase::Badge);
     assert_eq!(state.pending_badge(), Some(candidate));
 
@@ -222,7 +232,7 @@ fn badge_is_destroyed_when_configured() {
             target: Some(candidate),
         })
         .expect("刀警长");
-    state.apply(Action::Advance).expect("天亮");
+    settle_night(&mut state);
     assert!(state.sheriff().is_none(), "撕毁模式不进入移交阶段");
     assert_ne!(state.phase(), Phase::Badge);
 }

@@ -1422,7 +1422,9 @@ impl<P: BotPort> Table<P> {
     /// 当前是否有进行中的投票。
     #[must_use]
     pub fn poll_in_phase(&self, phase: werewolf_core::Phase) -> bool {
-        self.poll.as_ref().is_some_and(|session| session.phase == phase)
+        self.poll
+            .as_ref()
+            .is_some_and(|session| session.phase == phase)
     }
 
     /// 丢弃残留投票（不发结算、不推进阶段）：阶段已切换时用。
@@ -1668,12 +1670,8 @@ mod poll_regression_tests {
     fn stale_poll_from_previous_phase_is_detected_and_aborted() {
         // 回归：警长选举残留票会让 poll_open() 在白天投票阶段仍为真，
         // 新阶段就不开票了（群里只剩一句「请投票」而没有按钮）。
-        let mut table: Table<NullBot> = Table::new(
-            werewolf_core::by_id("six").expect("six"),
-            99,
-            -100,
-            NullBot,
-        );
+        let mut table: Table<NullBot> =
+            Table::new(werewolf_core::by_id("six").expect("six"), 99, -100, NullBot);
         table.poll = Some(PollSession {
             id: 0,
             plan: PollPlan::sheriff(&[1]),

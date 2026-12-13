@@ -1,6 +1,8 @@
 //! `witch.*` / `hunter.*` 细则的接线测试。
 
-use werewolf_core::{Action, GameError, GameState, Role, Seat, SideRules, board::by_id};
+use werewolf_core::{
+    Action, GameError, GameState, NightStage, Role, Seat, SideRules, board::by_id,
+};
 
 const BOARD: &str = "twelve_guard";
 
@@ -22,6 +24,15 @@ fn seat_of(state: &GameState, role: Role) -> Seat {
         .seat
 }
 
+fn to_stage(state: &mut GameState, stage: NightStage) {
+    let mut guard = 0;
+    while state.phase() == werewolf_core::Phase::Night && state.night_stage() != stage {
+        state.apply(Action::Advance).expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
+}
+
 fn villager(state: &GameState) -> Seat {
     state
         .players()
@@ -39,11 +50,13 @@ fn self_save_first_night_toggle() {
         ..SideRules::default()
     });
     let witch = seat_of(&off, Role::Witch);
+    to_stage(&mut off, NightStage::Wolf);
     off.apply(Action::WolfKill {
         seat: seat_of(&off, Role::Wolf),
         target: Some(witch),
     })
     .expect("刀女巫");
+    to_stage(&mut off, NightStage::WitchSave);
     assert_eq!(
         off.apply(Action::WitchHeal { seat: witch }),
         Err(GameError::WitchLimit),
@@ -52,11 +65,13 @@ fn self_save_first_night_toggle() {
     // 再换一局：默认开启 → 允许。
     let mut on = state();
     let witch = seat_of(&on, Role::Witch);
+    to_stage(&mut on, NightStage::Wolf);
     on.apply(Action::WolfKill {
         seat: seat_of(&on, Role::Wolf),
         target: Some(witch),
     })
     .expect("刀女巫");
+    to_stage(&mut on, NightStage::WitchSave);
     on.apply(Action::WitchHeal { seat: witch })
         .expect("默认首夜可自救");
 }
@@ -68,11 +83,13 @@ fn both_potions_toggle() {
         s.set_side_rules(rules);
         let witch = seat_of(&s, Role::Witch);
         let target = villager(&s);
+        to_stage(&mut s, NightStage::Wolf);
         s.apply(Action::WolfKill {
             seat: seat_of(&s, Role::Wolf),
             target: Some(villager(&s)),
         })
         .expect("刀");
+        to_stage(&mut s, NightStage::WitchSave);
         s.apply(Action::WitchHeal { seat: witch }).expect("救");
         s.apply(Action::WitchPoison {
             seat: witch,
@@ -96,12 +113,12 @@ fn hunter_poison_shoot_toggle() {
         let mut s = state();
         s.set_side_rules(rules);
         let hunter = seat_of(&s, Role::Hunter);
+        to_stage(&mut s, NightStage::WitchPoison);
         s.apply(Action::WitchPoison {
             seat: seat_of(&s, Role::Witch),
             target: hunter,
         })
         .expect("毒猎人");
-        s.apply(Action::Advance).expect("结算");
         s.pending_hunter()
     }
     assert_eq!(

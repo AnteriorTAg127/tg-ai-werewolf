@@ -201,7 +201,8 @@ pub struct Room<P: BotPort> {
     /// 当前阶段的起点（阶段签名变化时重置）。
     started: Instant,
     /// 本阶段是否已播报倒计时（阶段/发言人变化时复位）。
-    countdown_announced: bool,
+    /// 已播报倒计时的「阶段键」：同一键只播一次（夜内按夜段细分）。
+    countdown_announced: Option<(u32, Phase, werewolf_core::NightStage, Option<Seat>)>,
     /// 当前阶段的手动延长量（`/werewolf extend`，阶段变化时清零）。
     time_offset: Duration,
     /// 暂停时的剩余时长（`/werewolf pause`）；`None` 表示计时正在走。
@@ -275,7 +276,7 @@ impl<P: BotPort> Room<P> {
             events_persisted: 0,
             timings,
             started: Instant::now(),
-            countdown_announced: false,
+            countdown_announced: None,
             time_offset: Duration::ZERO,
             paused: None,
             stamp,
@@ -326,7 +327,7 @@ impl<P: BotPort> Room<P> {
     pub fn tick_if_due(&mut self) -> Option<RoomReply> {
         let due = self
             .deadline()
-            .map_or(false, |deadline| deadline <= Instant::now());
+            .is_some_and(|deadline| deadline <= Instant::now());
         if !due {
             self.refresh_board_if_due();
             return None;
@@ -557,7 +558,7 @@ impl<P: BotPort> Room<P> {
             events_persisted: 0,
             timings,
             started: Instant::now(),
-            countdown_announced: false,
+            countdown_announced: None,
             time_offset: Duration::ZERO,
             paused: None,
             stamp,
@@ -763,8 +764,7 @@ impl<P: BotPort> Room<P> {
                 self.fill_ai_before_start(&text);
                 if commands::parse(&text).is_none() {
                     if let Some(hint) = commands::usage_for(&text) {
-                        self.table
-                            .say_private(user, &format!("用法：{hint}"));
+                        self.table.say_private(user, &format!("用法：{hint}"));
                         return Some(RoomReply::Command(CommandOutcome::Refused(
                             hint.to_string(),
                         )));
@@ -840,7 +840,7 @@ impl<P: BotPort> Room<P> {
         if stamp != self.stamp {
             self.stamp = stamp;
             self.started = Instant::now();
-            self.countdown_announced = false;
+            self.countdown_announced = None;
             self.time_offset = Duration::ZERO;
             self.paused = None;
         }
@@ -1067,7 +1067,16 @@ impl<P: BotPort> Room<P> {
 
     /// 倒计时播报：剩余 ≤ `announce_sec` 时群里提醒一次（不改变任何时长）。
     fn announce_countdown(&mut self) {
-        if self.timings.announce_sec == 0 || self.countdown_announced {
+        if self.timings.announce_sec == 0 {
+            return;
+        }
+        let key = (
+            self.table.state().day(),
+            self.table.state().phase(),
+            self.table.state().night_stage(),
+            self.table.state().speaker(),
+        );
+        if self.countdown_announced == Some(key) {
             return;
         }
         let Some(deadline) = self.deadline() else {
@@ -1079,7 +1088,7 @@ impl<P: BotPort> Room<P> {
         }
         let remaining = deadline - now;
         if remaining <= Duration::from_secs(self.timings.announce_sec) {
-            self.countdown_announced = true;
+            self.countdown_announced = Some(key);
             let secs = remaining.as_secs().max(1);
             self.table.say(&format!("⏳ 还剩 {secs} 秒"));
         }
@@ -1166,7 +1175,10 @@ impl<P: BotPort> Room<P> {
     /// 进入投票阶段后自动开票（含平票后的 PK 轮）。
     fn auto_open_poll(&mut self) {
         let phase = self.table.state().phase();
-        if !matches!(phase, Phase::Voting | Phase::PkVoting | Phase::SheriffVoting) {
+        if !matches!(
+            phase,
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+        ) {
             return;
         }
         if self.table.poll_open() {
@@ -1543,7 +1555,7 @@ mod tests {
         room.tick();
         assert_eq!(count(&bot), 1, "剩余 1 秒应播报一次");
         room.tick();
-        assert_eq!(count(&bot), 1, "同一阶段不重复播报");
+        assert_eq!(count(&bot), 2, "每进入一个夜段最多播报一次");
     }
 
     #[test]
@@ -1678,9 +1690,14 @@ mod tests {
             "未到点的心跳只刷板，不能推进阶段"
         );
         // 把开始时间拨回 121 秒前（夜晚窗口 120 秒）：到点后才允许推进。
+        let stage_before = room.table().state().night_stage();
         room.started -= Duration::from_secs(121);
         assert!(room.tick_if_due().is_some(), "到点应推进");
-        assert_ne!(room.table().state().phase(), phase);
+        let stage_after = room.table().state().night_stage();
+        assert!(
+            room.table().state().phase() != phase || stage_after != stage_before,
+            "到点应推进夜段（或离开夜晚）"
+        );
     }
 
     #[test]
@@ -1709,7 +1726,9 @@ mod tests {
         );
         let calls = bot.calls();
         assert!(
-            calls.iter().any(|c| matches!(c, Call::Private(601, t) if t.contains("/check 座位"))),
+            calls
+                .iter()
+                .any(|c| matches!(c, Call::Private(601, t) if t.contains("/check 座位"))),
             "缺参数时应回用法：{calls:?}"
         );
     }
@@ -1861,8 +1880,7 @@ mod tests {
                 .any(|c| matches!(c, Call::Private(u, t) if *u == user && t.contains(needle)))
         };
         assert!(saw(5000 + i64::from(wolf), "队友"), "狼人收到队友列表");
-        assert!(saw(5000 + i64::from(witch), "/save"), "女巫收到用药提示");
-        // 狼人落刀 → 女巫收到刀口。
+        // 狼人落刀 → 进入女巫·解药段，女巫收到「刀口 + /save」提示。
         room.handle(RoomCmd::PrivateText {
             user: 5000 + i64::from(wolf),
             text: format!("/kill {target}"),
@@ -1877,6 +1895,14 @@ mod tests {
             calls.iter().any(|c| matches!(c, Call::Private(u, t)
                 if *u == 5000 + i64::from(witch) && t.contains(&format!("{target} 号被狼人刀了")))),
             "女巫应收到刀口"
+        );
+        // 推进到女巫·解药段：这条提示带刀口与 /save。
+        room.tick();
+        let calls = bot.calls();
+        assert!(
+            calls.iter().any(|c| matches!(c, Call::Private(u, t)
+                if *u == 5000 + i64::from(witch) && t.contains("/save"))),
+            "女巫在解药段收到 /save 提示"
         );
     }
 

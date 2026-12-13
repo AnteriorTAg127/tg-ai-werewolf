@@ -227,7 +227,12 @@ fn hunter_pass_skips_shot_at_dawn() {
         table.run_command(user_of(wolf), false, &format!("/kill {hunter}")),
         CommandOutcome::Ok(_)
     ));
-    assert!(table.advance().is_ok());
+    let mut guard = 0;
+    while table.state().phase() == Phase::Night {
+        table.advance().expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
     assert_eq!(table.state().pending_hunter(), Some(hunter), "猎人应待开枪");
     // `/pass`（不区分发言/开枪）＝放弃开枪，随后 `/end` 完成遗言。
     assert!(matches!(

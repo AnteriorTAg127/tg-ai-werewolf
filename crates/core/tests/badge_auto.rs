@@ -14,7 +14,13 @@ fn state() -> GameState {
 }
 
 fn elect(s: &mut GameState, candidate: Seat) {
-    s.apply(Action::Advance).expect("天亮");
+    // 夜内现在按段推进（守卫→狼→预言家→女巫），空过所有夜段直到天亮/警长竞选。
+    let mut guard = 0;
+    while s.phase() != Phase::SheriffRun {
+        s.apply(Action::Advance).expect("推进到警长竞选");
+        guard += 1;
+        assert!(guard < 20, "phase={:?}", s.phase());
+    }
     s.apply(Action::SheriffRun {
         seat: candidate,
         run: true,

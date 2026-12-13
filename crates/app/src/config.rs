@@ -463,7 +463,7 @@ impl Default for Config {
                 enforce_delete: true,
             },
             night: Night {
-                action_timeout_sec: 120,
+                action_timeout_sec: 60,
             },
             vote: Vote {
                 duration_sec: 120,

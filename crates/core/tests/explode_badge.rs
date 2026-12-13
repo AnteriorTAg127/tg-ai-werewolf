@@ -21,8 +21,13 @@ fn seat_of(s: &GameState, role: Role) -> Seat {
 }
 
 fn elect_sheriff(s: &mut GameState, candidate: Seat) {
-    s.apply(Action::Advance).expect("天亮");
-    assert_eq!(s.phase(), Phase::SheriffRun);
+    // 夜内按段推进：空过守卫/狼/预言家/女巫各段，直到天亮后的警长竞选。
+    let mut night = 0;
+    while s.phase() != Phase::SheriffRun {
+        s.apply(Action::Advance).expect("推进到警长竞选");
+        night += 1;
+        assert!(night < 20, "夜段推进卡住：{:?}", s.phase());
+    }
     s.apply(Action::SheriffRun {
         seat: candidate,
         run: true,

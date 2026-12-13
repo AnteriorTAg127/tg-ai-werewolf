@@ -57,8 +57,13 @@ fn twelve_player_vote_falls_back_to_buttons() {
         table.seat(seat, user_of(seat)).expect("入座");
     }
     table.start(7).expect("开局");
-    // 首夜无刀 → 天亮 → 直接发言 → 投票
-    table.advance().expect("天亮");
+    // 首夜无刀：空过夜内所有分段 → 天亮 → 直接发言 → 投票
+    let mut guard = 0;
+    while table.state().phase() == Phase::Night {
+        table.advance().expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
     while table.state().phase() == Phase::Speaking {
         table.advance().expect("发言推进");
     }

@@ -54,8 +54,9 @@ max_messages_per_turn = 3
 enforce_delete = true
 
 [night]
-# A14 夜间行动超时（秒）
-action_timeout_sec = 120
+# A14 夜间【每个角色段】的超时（秒）：守卫→狼人→预言家→女巫解药→女巫毒药，逐段推进
+#   整夜 = 角色段数 × 该值（例如 9 人局无守卫约 4 段 ≈ 4 分钟）
+action_timeout_sec = 60
 
 [vote]
 # A15 投票时长（秒），Poll 的 open_period 上限 600

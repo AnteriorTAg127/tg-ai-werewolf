@@ -432,6 +432,12 @@ fn private_events_go_only_to_the_owner() {
         .expect("预言家")
         .seat;
     let target = (1..=9).find(|s| *s != seer).expect("目标");
+    let mut guard = 0;
+    while table.state().night_stage() != werewolf_core::NightStage::Seer {
+        table.act(None, Action::Advance).expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
     table
         .act(None, Action::SeerCheck { seat: seer, target })
         .expect("查验");
@@ -804,17 +810,18 @@ fn night_commands_check_role_and_report_reason() {
     let seer = alive_with_role(&table, Role::Seer)[0];
     let ok = table.run_command(user_of(seer), false, &format!("/check {wolf}"));
     assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
-
-    // 狼空刀：/pass
-    let ok = table.run_command(user_of(wolf), false, "/pass");
-    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
 }
 
 #[test]
 fn my_role_goes_private_and_end_advances_only_current_speaker() {
     let mut table = table();
-    // 入夜 → 天亮 → 发言；拿到第一位发言者。
-    table.advance().expect("进入白天");
+    // 入夜 → 空过夜段 → 天亮 → 发言；拿到第一位发言者。
+    let mut guard = 0;
+    while table.state().phase() == Phase::Night {
+        table.advance().expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
     assert_eq!(table.state().phase(), Phase::Speaking);
     let speaker = table.speaker().expect("有发言者");
     let other = (1..=9).find(|s| *s != speaker).expect("另有其人");
@@ -931,15 +938,7 @@ fn guard_rules_from_config_are_applied() {
             .find(|p| p.alive && p.role == Role::Villager)
             .expect("村民")
             .seat;
-        table
-            .act(
-                None,
-                Action::WolfKill {
-                    seat: wolf,
-                    target: Some(victim),
-                },
-            )
-            .expect("刀");
+        // 夜内严格顺序：守卫 → 狼 → 女巫解药。
         table
             .act(
                 None,
@@ -950,9 +949,29 @@ fn guard_rules_from_config_are_applied() {
             )
             .expect("守");
         table
+            .act(
+                None,
+                Action::WolfKill {
+                    seat: wolf,
+                    target: Some(victim),
+                },
+            )
+            .expect("刀");
+        let mut to_witch = 0;
+        while table.state().night_stage() != werewolf_core::NightStage::WitchSave {
+            table.act(None, Action::Advance).expect("夜段推进");
+            to_witch += 1;
+            assert!(to_witch < 10, "夜段推进卡住");
+        }
+        table
             .act(None, Action::WitchHeal { seat: witch })
             .expect("救");
-        table.act(None, Action::Advance).expect("进天亮");
+        let mut guard_night = 0;
+        while table.state().phase() == Phase::Night {
+            table.act(None, Action::Advance).expect("夜段推进");
+            guard_night += 1;
+            assert!(guard_night < 10, "夜段推进卡住");
+        }
         !table
             .state()
             .players()
@@ -1180,7 +1199,7 @@ fn start_warns_when_role_cards_undeliverable() {
             .port()
             .calls
             .iter()
-            .any(|c| matches!(c, Call::Text(_, t) if t.contains("收不到私聊消息"))),
+            .any(|c| matches!(c, Call::Text(_, t) if t.contains("身份卡投递失败"))),
         "私聊不可达时开局必须提示哪些座位收不到身份卡：{:?}",
         table.port().calls
     );

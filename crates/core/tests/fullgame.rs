@@ -2,7 +2,8 @@
 //! 白痴翻牌、`max_days` 平局与 P1 回放一致性（`docs/TESTVECTORS.md` §7）。
 
 use werewolf_core::{
-    Action, Board, DeathCause, GameResult, GameState, Phase, Role, Seat, Visibility, board::by_id,
+    Action, Board, DeathCause, GameResult, GameState, NightStage, Phase, Role, Seat, Visibility,
+    board::by_id,
 };
 
 fn nine(seed: u64) -> GameState {
@@ -30,6 +31,16 @@ fn alive_with_role(state: &GameState, role: Role) -> Vec<Seat> {
         .filter(|p| p.alive && p.role == role)
         .map(|p| p.seat)
         .collect()
+}
+
+/// 空过夜内所有分段（守卫→狼→预言家→女巫），直接结算到天亮。
+fn settle_night(state: &mut GameState) {
+    let mut guard = 0;
+    while state.phase() == Phase::Night {
+        state.apply(Action::Advance).expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
 }
 
 /// 推进到下一个阶段（遇到猎人门控就放弃开枪）。
@@ -61,15 +72,17 @@ fn wolves_win_by_wiping_villagers_while_days_abstain() {
         guard += 1;
         match state.phase() {
             Phase::Night => {
-                let wolves = alive_with_role(&state, Role::Wolf);
-                let target = alive_with_role(&state, Role::Villager).first().copied();
-                if let (Some(&wolf), Some(target)) = (wolves.first(), target) {
-                    state
-                        .apply(Action::WolfKill {
-                            seat: wolf,
-                            target: Some(target),
-                        })
-                        .expect("狼刀村民");
+                if state.night_stage() == NightStage::Wolf {
+                    let wolves = alive_with_role(&state, Role::Wolf);
+                    let target = alive_with_role(&state, Role::Villager).first().copied();
+                    if let (Some(&wolf), Some(target)) = (wolves.first(), target) {
+                        state
+                            .apply(Action::WolfKill {
+                                seat: wolf,
+                                target: Some(target),
+                            })
+                            .expect("狼刀村民");
+                    }
                 }
                 assert!(pump(&mut state));
             }
@@ -109,7 +122,7 @@ fn night_deaths_keep_secret_and_first_night_last_words() {
             target: Some(victim),
         })
         .expect("刀人");
-    state.apply(Action::Advance).expect("结算");
+    settle_night(&mut state);
 
     let deaths = state.day_deaths().to_vec();
     assert_eq!(deaths.len(), 1);
@@ -145,7 +158,7 @@ fn hunter_shot_gate_after_knife() {
             target: Some(hunter),
         })
         .expect("刀猎人");
-    state.apply(Action::Advance).expect("结算");
+    settle_night(&mut state);
 
     assert_eq!(state.pending_hunter(), Some(hunter), "被刀猎人被门控");
     assert_eq!(state.phase(), Phase::Dawn);

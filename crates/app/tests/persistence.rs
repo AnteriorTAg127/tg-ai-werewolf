@@ -100,7 +100,15 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
             },
         )
         .expect("查验");
-    room.table_mut().act(None, Action::Advance).expect("推进");
+    // 夜内分段：空过剩余夜段直到天亮。
+    let mut guard = 0;
+    while room.table().state().phase() == Phase::Night {
+        room.table_mut()
+            .act(None, Action::Advance)
+            .expect("夜段推进");
+        guard += 1;
+        assert!(guard < 10, "夜段推进卡住");
+    }
     assert!(
         matches!(room.table().state().phase(), Phase::Dawn | Phase::LastWords),
         "夜里死人后进入天亮/尸检，实际 {:?}",

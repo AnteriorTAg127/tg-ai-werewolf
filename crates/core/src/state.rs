@@ -195,6 +195,13 @@ pub enum GameError {
     NotSeated,
     /// 业务规则拒绝（附中文说明，例如开局前的私聊预检未通过）。
     Refused(String),
+    /// 夜段不符（例如守卫在狼人段行动）。
+    WrongNightStage {
+        /// 期望的夜段。
+        expected: NightStage,
+        /// 实际夜段。
+        actual: NightStage,
+    },
 }
 
 impl GameError {
@@ -222,6 +229,9 @@ impl GameError {
             Self::SelfExplodeDisabled => "本局配置关闭了狼人自爆".to_string(),
             Self::NotSeated => "你还没入座".to_string(),
             Self::Refused(text) => text.clone(),
+            Self::WrongNightStage { expected, actual } => {
+                format!("现在是{}，此操作属于{}", actual.zh(), expected.zh())
+            }
         }
     }
 }
@@ -330,6 +340,52 @@ impl Default for SideRules {
 }
 
 /// 一局狼人杀的全部状态。
+/// 夜晚内部的有序分段（对齐 ASTR 流程：守卫→狼→预言家→女巫解药→女巫毒药）。
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NightStage {
+    /// 守卫行动。
+    #[default]
+    Guard,
+    /// 狼人刀人。
+    Wolf,
+    /// 预言家查验。
+    Seer,
+    /// 女巫解药。
+    WitchSave,
+    /// 女巫毒药。
+    WitchPoison,
+    /// 夜已结算。
+    Done,
+}
+
+impl NightStage {
+    /// 中文简称（状态板/提示用）。
+    #[must_use]
+    pub fn zh(self) -> &'static str {
+        match self {
+            Self::Guard => "守卫行动",
+            Self::Wolf => "狼人行动",
+            Self::Seer => "预言家行动",
+            Self::WitchSave => "女巫·解药",
+            Self::WitchPoison => "女巫·毒药",
+            Self::Done => "夜晚结束",
+        }
+    }
+}
+
+/// 一局对局的完整状态（核心状态机；所有规则判定都在这里，`tg` 只做 Telegram 映射）。
 #[derive(Clone, Debug)]
 pub struct GameState {
     board: Board,
@@ -337,6 +393,7 @@ pub struct GameState {
     phase: Phase,
     day: u32,
     max_days: u32,
+    night_stage: NightStage,
     seed: u64,
     night: NightBuffer,
     votes: Vec<Vote>,
@@ -402,6 +459,7 @@ impl GameState {
             phase: Phase::Lobby,
             day: 0,
             max_days: max_days.max(1),
+            night_stage: NightStage::Done,
             seed: 0,
             night: NightBuffer::default(),
             votes: Vec::new(),
@@ -716,6 +774,16 @@ impl GameState {
         &self.day_deaths
     }
 
+    fn require_night_stage(&self, stage: NightStage) -> Result<(), GameError> {
+        if self.phase != Phase::Night || self.night_stage != stage {
+            return Err(GameError::WrongNightStage {
+                expected: stage,
+                actual: self.night_stage(),
+            });
+        }
+        Ok(())
+    }
+
     fn emit(&mut self, visibility: Visibility, kind: &str, text: impl Into<String>) -> GameEvent {
         self.seq += 1;
         let ev = GameEvent::new(self.seq, kind, visibility, text);
@@ -880,9 +948,7 @@ impl GameState {
     }
 
     fn do_wolf_kill(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
-        if self.phase != Phase::Night {
-            return Err(self.fail(Phase::Night));
-        }
+        self.require_night_stage(NightStage::Wolf)?;
         self.check_night_seat(seat, Role::Wolf)?;
         if let Some(t) = target {
             let victim = self.player(t).ok_or(GameError::InvalidTarget(t))?;
@@ -892,6 +958,7 @@ impl GameState {
             self.night.wolf_votes.push((seat, t));
         }
         self.night.knife = target;
+        self.advance_night_stage();
         // 女巫得知刀口（规则 §4：女巫“得知刀口”）：狼人改刀会重复告知，以最后一次为准。
         if let Some(t) = target {
             if let Some(witch) = self
@@ -910,9 +977,7 @@ impl GameState {
     }
 
     fn do_seer_check(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
-        if self.phase != Phase::Night {
-            return Err(self.fail(Phase::Night));
-        }
+        self.require_night_stage(NightStage::Seer)?;
         self.check_night_seat(seat, Role::Seer)?;
         let t = self
             .player(target)
@@ -925,6 +990,7 @@ impl GameState {
         }
         let is_wolf = t.role == Role::Wolf;
         self.night.seer_checks.push((seat, target, is_wolf));
+        self.advance_night_stage();
         let verdict = if is_wolf { "狼人" } else { "好人" };
         self.emit(
             Visibility::Seat(seat),
@@ -935,9 +1001,7 @@ impl GameState {
     }
 
     fn do_witch_heal(&mut self, seat: Seat) -> Result<(), GameError> {
-        if self.phase != Phase::Night {
-            return Err(self.fail(Phase::Night));
-        }
+        self.require_night_stage(NightStage::WitchSave)?;
         self.check_night_seat(seat, Role::Witch)?;
         if self.heal_used {
             return Err(GameError::WitchLimit);
@@ -953,13 +1017,12 @@ impl GameState {
             return Err(GameError::WitchLimit);
         }
         self.night.saved = true;
+        self.advance_night_stage();
         Ok(())
     }
 
     fn do_witch_poison(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
-        if self.phase != Phase::Night {
-            return Err(self.fail(Phase::Night));
-        }
+        self.require_night_stage(NightStage::WitchPoison)?;
         self.check_night_seat(seat, Role::Witch)?;
         if self.poison_used || (self.night.saved && !self.both_potions_same_night) {
             return Err(GameError::WitchLimit);
@@ -971,13 +1034,12 @@ impl GameState {
             return Err(GameError::InvalidTarget(target));
         }
         self.night.poison = Some(target);
+        self.advance_night_stage();
         Ok(())
     }
 
     fn do_guard(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
-        if self.phase != Phase::Night {
-            return Err(self.fail(Phase::Night));
-        }
+        self.require_night_stage(NightStage::Guard)?;
         self.check_night_seat(seat, Role::Guard)?;
         let t = self
             .player(target)
@@ -989,6 +1051,7 @@ impl GameState {
             return Err(GameError::InvalidTarget(target)); // R8：默认连守无效
         }
         self.night.guard = Some(target);
+        self.advance_night_stage();
         Ok(())
     }
 
@@ -1039,48 +1102,156 @@ impl GameState {
             "phase",
             format!("第 {} 夜，天黑请闭眼", self.day),
         );
-        let alive = self.alive_seats();
-        let wolves: Vec<String> = alive
-            .iter()
-            .filter(|s| self.role_of(**s) == Some(Role::Wolf))
-            .map(|s| format!("{s} 号"))
-            .collect();
-        self.emit(
-            Visibility::Wolves,
-            "wolf_prompt",
-            format!(
-                "🐺 狼人行动（第 {} 夜，本夜限时内有效，超时视为空刀）：队友 {}。私聊 /kill 座位 选刀（可改，最后一次为准）。",
-                self.day,
-                wolves.join("、")
-            ),
-        );
-        for seat in alive {
-            let hint = match self.role_of(seat) {
-                Some(Role::Seer) => {
-                    "🔮 预言家行动（本夜限时内有效，超时视为放弃）：私聊 /check 座位 查验一名玩家。"
-                        .to_string()
-                }
-                Some(Role::Witch) => {
-                    "🧪 女巫行动（本夜限时内有效，超时视为放弃）：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶；刀口会单独告知）。"
-                        .to_string()
-                }
-                Some(Role::Guard) => {
-                    "🛡 守卫行动（本夜限时内有效，超时视为放弃）：私聊 /guard 座位 守护一名玩家（不能连守同一人）。"
-                        .to_string()
-                }
-                _ => continue,
-            };
-            self.emit(Visibility::Seat(seat), "night_prompt", hint);
+        let first = self.first_night_stage();
+        self.enter_night_stage(first);
+    }
+
+    /// 本夜第一段：有守卫就守卫先动，否则直接从狼人开始。
+    fn first_night_stage(&self) -> NightStage {
+        if self.alive_role(Role::Guard) {
+            NightStage::Guard
+        } else {
+            NightStage::Wolf
         }
     }
 
-    // ---- 白天 ----
+    fn alive_role(&self, role: Role) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.alive && !p.left && p.role == role)
+    }
+
+    fn alive_seat_of(&self, role: Role) -> Option<Seat> {
+        self.players
+            .iter()
+            .find(|p| p.alive && !p.left && p.role == role)
+            .map(|p| p.seat)
+    }
+
+    /// 进入某个夜段：公开一条只有“哪一段”的信息 + 给该角色发私聊提示。
+    fn enter_night_stage(&mut self, stage: NightStage) {
+        self.night_stage = stage;
+        if stage == NightStage::Done {
+            self.end_night();
+            return;
+        }
+        self.emit(
+            Visibility::Public,
+            "night_stage",
+            format!("🌙 第 {} 夜 · {}", self.day, stage.zh()),
+        );
+        match stage {
+            NightStage::Guard => {
+                if let Some(seat) = self.alive_seat_of(Role::Guard) {
+                    self.emit(
+                        Visibility::Seat(seat),
+                        "night_prompt",
+                        "🛡 守卫行动（限时内有效，超时视为放弃）：私聊 /guard 座位 守护一名玩家（不能连守同一人）。",
+                    );
+                }
+            }
+            NightStage::Wolf => {
+                let wolves: Vec<String> = self
+                    .alive_seats()
+                    .iter()
+                    .filter(|s| self.role_of(**s) == Some(Role::Wolf))
+                    .map(|s| format!("{s} 号"))
+                    .collect();
+                self.emit(
+                    Visibility::Wolves,
+                    "wolf_prompt",
+                    format!(
+                        "🐺 狼人行动（第 {} 夜，限时内有效，超时视为空刀）：队友 {}。私聊 /kill 座位 选刀。",
+                        self.day,
+                        wolves.join("、")
+                    ),
+                );
+            }
+            NightStage::Seer => {
+                if let Some(seat) = self.alive_seat_of(Role::Seer) {
+                    self.emit(
+                        Visibility::Seat(seat),
+                        "night_prompt",
+                        "🔮 预言家行动（限时内有效，超时视为放弃）：私聊 /check 座位 查验一名玩家。",
+                    );
+                }
+            }
+            NightStage::WitchSave => {
+                if let (Some(seat), Some(knife)) =
+                    (self.alive_seat_of(Role::Witch), self.night.knife)
+                {
+                    self.emit(
+                        Visibility::Seat(seat),
+                        "night_prompt",
+                        format!(
+                            "🧪 女巫·解药（限时内有效）：昨晚 {knife} 号被袭击。私聊 /save 使用解药，不用就等超时。"
+                        ),
+                    );
+                }
+            }
+            NightStage::WitchPoison => {
+                if let Some(seat) = self.alive_seat_of(Role::Witch) {
+                    self.emit(
+                        Visibility::Seat(seat),
+                        "night_prompt",
+                        "🧪 女巫·毒药（限时内有效）：私聊 /poison 座位 毒人，不用就等超时。",
+                    );
+                }
+            }
+            NightStage::Done => {}
+        }
+    }
+
+    /// 推进到下一段（跳过没人/没药的段），最后一段结束后结算天亮。
+    fn advance_night_stage(&mut self) {
+        let mut next = match self.night_stage {
+            NightStage::Guard => NightStage::Wolf,
+            NightStage::Wolf => NightStage::Seer,
+            NightStage::Seer => NightStage::WitchSave,
+            NightStage::WitchSave => NightStage::WitchPoison,
+            NightStage::WitchPoison | NightStage::Done => NightStage::Done,
+        };
+        loop {
+            match next {
+                NightStage::Guard => next = NightStage::Wolf,
+                NightStage::Wolf => break,
+                NightStage::Seer if self.alive_role(Role::Seer) => break,
+                NightStage::Seer => next = NightStage::WitchSave,
+                NightStage::WitchSave
+                    if self.alive_role(Role::Witch)
+                        && !self.heal_used
+                        && self.night.knife.is_some() =>
+                {
+                    break;
+                }
+                NightStage::WitchSave => next = NightStage::WitchPoison,
+                NightStage::WitchPoison if self.alive_role(Role::Witch) && !self.poison_used => {
+                    break;
+                }
+                NightStage::WitchPoison | NightStage::Done => {
+                    next = NightStage::Done;
+                    break;
+                }
+            }
+        }
+        self.enter_night_stage(next);
+    }
+
+    /// 当前夜段（非夜晚时为 `Done`）。
+    #[must_use]
+    pub fn night_stage(&self) -> NightStage {
+        if self.phase == Phase::Night {
+            self.night_stage
+        } else {
+            NightStage::Done
+        }
+    }
 
     fn do_advance(&mut self) -> Result<(), GameError> {
         match self.phase {
             Phase::Lobby | Phase::Finished => Err(self.fail(Phase::Night)),
             Phase::Night => {
-                self.end_night();
+                self.advance_night_stage();
                 Ok(())
             }
             Phase::Dawn => {

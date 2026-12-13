@@ -678,6 +678,7 @@ tg-ai-werewolf/
 | **v0.45** | 2026-12-12 | **配置接线一致性修复**：`guard.consecutive_same_target`→`NightRules.guard_no_repeat`、`guard.same_guard_and_save`→`NightRules`（core `GameState` 不再硬编码）、`vote.pk_tie_result`→`PkTie::{NoExile,Random}`（PK 再平票随机放逐已实现）、`speech.max_messages_per_turn`→`VoiceEngine` 配额；恢复路径 `Table::restore` 收成 `TableRestore` 结构并带规则回放（`GameState::replay_with`）。遗留待接线清单：`witch.self_save_any`、`witch.both_potions_same_night`、`hunter.can_shoot_when_poisoned`、`wolf.self_explode_enabled`、`vote.mode`（Poll/按钮选择）、`vote.announce_countdown_at`（倒计时提醒秒数） |
 | **v0.44** | 2026-12-12 | DEPLOY §6.9 日志与轮转（logrotate 模板、`WEREWOLF_LOG` 级别）；config.example 顶部「环境变量速查」（TG_BOT_TOKEN/LLM_API_KEY/WEREWOLF_LOG/代理） |
 | **v0.43** | 2026-12-12 | 容器探针升级：`deploy/healthcheck.sh` 先探 `GET /healthz`、失败回退 `--check`；Dockerfile 安装 curl 并改用该脚本；DEPLOY §5.5、SMOKE §4 增加 `/healthz` 验证步骤 |
+| **v0.42b** | 2026-12-13 | 夜间严格分段对齐 ASTR：守→狼→预→女巫解药→女巫毒药逐段提示、逐段限时；`WrongNightStage` 拒绝错段动作；`night.action_timeout_sec` 语义改为「每段」；AI/倒计时按段去重 |
 | **v0.42** | 2026-12-12 | 面板 `GET /healthz`（**免 token** 只读）：`status/uptime_sec/now/games[chat,phase,day,players,deadline_sec]`，不暴露玩家与身份；新增单测；适合容器健康探针/`curl` 一眼看健康 |
 | **v0.41** | 2026-12-12 | 运维脚本 `scripts/status.sh`（进程 + 最近日志 + 恢复体检一条龙）；DEPLOY §9 升级前自检说明（含 `--check` 四种恢复结论的解读） |
 | **v0.40** | 2026-12-12 | `--check` 增加**恢复体检**：逐白名单群打印「无快照（新局）/将恢复：phase 第 N 天（M 动作）/空报名残留→忽略/已结束→不恢复」，运维一眼知道重启后会发生什么 |

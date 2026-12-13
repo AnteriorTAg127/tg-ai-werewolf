@@ -42,9 +42,13 @@ fn table() -> Table<Bot> {
 #[test]
 fn sheriff_command_poll_and_board() {
     let mut table = table();
-    // 首夜直接推进到竞选报名
-    table.advance().expect("入夜→天亮");
-    assert_eq!(table.state().phase(), Phase::SheriffRun);
+    // 首夜直接推进到竞选报名（空过夜内各段 → 天亮 → 竞选）
+    let mut guard = 0;
+    while table.state().phase() != Phase::SheriffRun {
+        table.advance().expect("推进到竞选");
+        guard += 1;
+        assert!(guard < 20, "phase={:?}", table.state().phase());
+    }
 
     assert!(matches!(
         table.run_command(user_of(2), false, "/sheriff"),

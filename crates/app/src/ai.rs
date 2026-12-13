@@ -19,7 +19,7 @@ const MAX_DECISIONS_PER_DRIVE: usize = 12;
 pub struct AiRunner {
     engine: Engine<Box<dyn Provider + Send>>,
     /// 已行动标记：`(天, 阶段, 座位)`，避免同一夜/同一轮重复行动。
-    acted: BTreeSet<(u32, Phase, Seat)>,
+    acted: BTreeSet<(u32, Phase, werewolf_core::NightStage, Seat)>,
     /// 已发言标记。
     spoke: BTreeSet<(u32, Phase, Seat)>,
     /// 已投票标记。
@@ -202,6 +202,7 @@ impl AiRunner {
         let day = state.day();
         let phase = state.phase();
         let alive = state.alive_seats();
+        let stage = state.night_stage();
         let ai_seats: Vec<Seat> = table
             .ai_seats()
             .iter()
@@ -210,7 +211,7 @@ impl AiRunner {
             .collect();
         let Some(seat) = ai_seats
             .into_iter()
-            .find(|s| !self.acted.contains(&(day, phase, *s)))
+            .find(|s| !self.acted.contains(&(day, phase, stage, *s)))
         else {
             return false;
         };
@@ -218,11 +219,26 @@ impl AiRunner {
             return false;
         };
         let role = player.role;
+        // 夜内已改为严格顺序（守卫→狼→预言家→女巫解药→女巫毒药）：
+        // 只有轮到自己那一段才行动，避免在别的段里被核心拒绝后“永久已行动”。
+        let mine = match role {
+            werewolf_core::Role::Guard => matches!(stage, werewolf_core::NightStage::Guard),
+            werewolf_core::Role::Wolf => matches!(stage, werewolf_core::NightStage::Wolf),
+            werewolf_core::Role::Seer => matches!(stage, werewolf_core::NightStage::Seer),
+            werewolf_core::Role::Witch => matches!(
+                stage,
+                werewolf_core::NightStage::WitchSave | werewolf_core::NightStage::WitchPoison
+            ),
+            _ => false,
+        };
+        if !mine {
+            return false;
+        }
         let ctx = build_context(table, seat, speech_log, &alive);
         let (outcome, trace) = self.engine.decide(&ctx);
         let action = self.pick_action(table, seat, role, &outcome);
         self.record_trace(store, game_id, seat, &trace, &outcome);
-        self.acted.insert((day, phase, seat));
+        self.acted.insert((day, phase, stage, seat));
         match action {
             Some(action) => {
                 tracing::info!(seat, ?role, "AI 夜间行动");

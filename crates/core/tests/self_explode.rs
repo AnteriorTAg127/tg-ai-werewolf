@@ -20,9 +20,13 @@ fn seat_of(s: &GameState, role: Role) -> Seat {
 }
 
 fn to_speaking(s: &mut GameState) {
-    s.apply(Action::Advance).expect("天亮");
-    s.apply(Action::Advance).expect("发言");
-    assert_eq!(s.phase(), Phase::Speaking);
+    // 夜内分段：空过守卫/狼/预言家/女巫，天亮后（无死亡、无警长）进入白天发言。
+    let mut guard = 0;
+    while s.phase() != Phase::Speaking {
+        s.apply(Action::Advance).expect("推进到发言");
+        guard += 1;
+        assert!(guard < 20, "phase={:?}", s.phase());
+    }
 }
 
 #[test]
