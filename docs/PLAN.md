@@ -553,6 +553,15 @@ tg-ai-werewolf/
 
 ## 19. 变更记录
 
+### 私聊开局补位（v0.99，2026-12-13）
+
+- 缺口：玩家入座即禁言，群里打不出 `/start`；私聊 `/start` 之前不走 AI 补位，非管理员被「未满员」拒绝。
+- 修复：`Room::fill_ai_before_start()` 统一群内/私聊两个入口；私聊开局补位后 `users + ai_seats == seats`，
+  非管理员门槛自然满足。
+- 回归：`seated_player_can_start_from_private_chat_with_ai_fill`（1 真人 + 8 AI = 9 座，私聊 `/start` 直接进 Night）。
+- 入座私聊回执改为可操作指南（开局口令 / 禁言含义 / `/my` `/rules`）。
+
+
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | **v0.97** | 2026-12-13 | **A1/A2 落地（opt-in，默认关）**：`sheriff.order = run_order|left|right` 决定警长在场时的白天发言顺序（警左/警右绕圈）；`sheriff.badge_auto = true` 让警徽在警长死亡时自动移交下一位存活座位（末尾回绕、无继承者作废）；顺手修掉「警徽 destroy/自动路径不移交后不继续流程」的潜在卡死（`begin_badge` 现在先把 `BadgeResume` 存好再走非暂停分支）。新增 `crates/core/tests/badge_auto.rs`（左/右顺序、自动移交、destroy 回归）+ 配置解析测试；`docs/RULES.md`/`docs/TESTVECTORS.md`（S6–S9）/`docs/ROADMAP-v2.md`/`config.example.toml` 同步；版本 1.4.0 |

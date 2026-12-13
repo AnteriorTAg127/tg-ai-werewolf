@@ -987,10 +987,14 @@ impl<P: BotPort> Table<P> {
                          或把 perm.admin_player_policy 设为 reject。",
                     );
                 }
-                if self
-                    .port
-                    .send_private(user, &format!("已入座 {seat} 号，开局后请遵守发言规则。"))
-                {
+                if self.port.send_private(
+                    user,
+                    &format!(
+                        "已入座 {seat} 号。\n\
+                             开局：私聊我发 /start（空位会自动由 AI 补齐，不用等满人）。\n\
+                             群里会被禁言，轮到你发言时才解禁；身份看 /my，规则看 /rules。"
+                    ),
+                ) {
                     // 入座回执能发出去 = 私聊可达，直接记为预检通过（无需额外骚扰消息）。
                     self.note_dm(user);
                 } else {

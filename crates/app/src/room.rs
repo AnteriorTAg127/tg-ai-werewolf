@@ -663,6 +663,24 @@ impl<P: BotPort> Room<P> {
         }
     }
 
+    /// 开局前把空位补成 AI。
+    ///
+    /// 两个入口都要走：群里 `/start`（管理员）与**私聊 `/start`**（被禁言的玩家，唯一能
+    /// 自主开局的通道）。补位后 `users + ai_seats == seats`，非管理员的开局门槛才满足。
+    fn fill_ai_before_start(&mut self, text: &str) {
+        if !self.ai_fill
+            || self.table.state().phase() != Phase::Lobby
+            || !matches!(commands::parse(text), Some(Command::Start))
+        {
+            return;
+        }
+        match self.table.fill_with_ai(self.ai_max_fill) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(filled = n, "已用 AI 补满空位"),
+            Err(err) => tracing::warn!(error = err.zh(), "AI 补位失败"),
+        }
+    }
+
     fn handle_inner(&mut self, cmd: RoomCmd) -> Option<RoomReply> {
         match cmd {
             // 已在 `handle` 里归一化成 `Text`，不会走到这里。
@@ -682,16 +700,7 @@ impl<P: BotPort> Room<P> {
                         "📜 已私聊发你最近战绩。".to_string(),
                     )));
                 }
-                if self.ai_fill
-                    && self.table.state().phase() == Phase::Lobby
-                    && matches!(commands::parse(&text), Some(Command::Start))
-                {
-                    match self.table.fill_with_ai(self.ai_max_fill) {
-                        Ok(0) => {}
-                        Ok(n) => tracing::info!(filled = n, "已用 AI 补满空位"),
-                        Err(err) => tracing::warn!(error = err.zh(), "AI 补位失败"),
-                    }
-                }
+                self.fill_ai_before_start(&text);
                 let outcome = self.table.run_command(user, is_admin, &text);
                 let stamp_now = (
                     self.table.state().phase(),
@@ -731,6 +740,7 @@ impl<P: BotPort> Room<P> {
                     self.table.say_private(user, &card);
                     return Some(RoomReply::Command(CommandOutcome::Ok(card)));
                 }
+                self.fill_ai_before_start(&text);
                 let outcome = self.table.run_command(user, false, &text);
                 let stamp_now = (
                     self.table.state().phase(),
@@ -755,8 +765,14 @@ impl<P: BotPort> Room<P> {
             RoomCmd::JoinLink { user, seat } => Some(match self.table.join_as_player(user, seat) {
                 Ok(seat) => {
                     self.table.note_dm(user);
-                    self.table
-                        .say_private(user, &format!("已入座 {seat} 号，开局后请遵守发言规则。"));
+                    self.table.say_private(
+                        user,
+                        &format!(
+                            "已入座 {seat} 号。\n\
+                                 开局：私聊我发 /start（空位会自动由 AI 补齐，不用等满人）。\n\
+                                 群里会被禁言，轮到你发言时才解禁；身份看 /my，规则看 /rules。"
+                        ),
+                    );
                     RoomReply::Seated(seat)
                 }
                 Err(reason) => {
@@ -1518,6 +1534,45 @@ mod tests {
         assert_eq!(room.table().state().phase(), Phase::Night, "再开一局");
         let second = room.snapshot().game_id;
         assert_ne!(first, second, "第二局必须换 game_id，否则历史互相覆盖");
+    }
+
+    #[test]
+    fn seated_player_can_start_from_private_chat_with_ai_fill() {
+        // 回归：入座即禁言 → 群里打不出 /start；玩家必须在私聊里能开局，AI 补齐空位。
+        let bot = RecordingBot::default();
+        let mut room = Room::new(
+            werewolf_core::by_id("nine").expect("nine"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot.clone(),
+        );
+        room.ai_fill = true;
+        room.ai_max_fill = 12; // 9 人板，全部空位可补
+        assert_eq!(
+            room.handle(RoomCmd::JoinLink {
+                user: 501,
+                seat: None
+            }),
+            Some(RoomReply::Seated(1))
+        );
+        let reply = room.handle(RoomCmd::PrivateText {
+            user: 501,
+            text: "/start".to_string(),
+        });
+        assert!(
+            matches!(reply, Some(RoomReply::Command(CommandOutcome::Ok(_)))),
+            "{reply:?}"
+        );
+        assert_ne!(
+            room.table().state().phase(),
+            Phase::Lobby,
+            "私聊 /start 应该真的开局"
+        );
+        assert_eq!(
+            room.table().ai_seats().len(),
+            8,
+            "1 个真人 + 8 个 AI 补满 9 座"
+        );
     }
 
     #[test]

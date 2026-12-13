@@ -63,3 +63,8 @@ allow_admin = true
 4. 面板 `http://<ip>:8787/?token=...` 能看到这局
 
 更多： [REHEARSAL.md](REHEARSAL.md) 联调清单、[ACCEPTANCE.md](ACCEPTANCE.md) 验收标准、[CHEATSHEET.md](CHEATSHEET.md) 一页纸。
+
+### 玩家自己开局（不用管理员）
+
+每个座位上的玩家都能在**私聊**里发 `/start`：机器人会把空位补成 AI 后直接开局。
+群里开局仍保留给管理员；两条路径走同一套补位逻辑。
