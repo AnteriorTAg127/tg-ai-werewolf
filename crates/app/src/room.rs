@@ -1165,12 +1165,17 @@ impl<P: BotPort> Room<P> {
 
     /// 进入投票阶段后自动开票（含平票后的 PK 轮）。
     fn auto_open_poll(&mut self) {
-        if !matches!(
-            self.table.state().phase(),
-            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
-        ) || self.table.poll_open()
-        {
+        let phase = self.table.state().phase();
+        if !matches!(phase, Phase::Voting | Phase::PkVoting | Phase::SheriffVoting) {
             return;
+        }
+        if self.table.poll_open() {
+            if self.table.poll_in_phase(phase) {
+                return;
+            }
+            // 上一阶段（如警长选举）没结算掉的残留票：丢弃，否则新阶段永远不会开票，
+            // 群里只剩一句「请投票」而没有按钮/Poll。
+            self.table.abort_poll();
         }
         if let Some((_id, plan)) = self.table.open_poll() {
             self.table.say(plan.question());

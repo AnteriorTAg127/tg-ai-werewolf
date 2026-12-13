@@ -30,6 +30,8 @@ struct PollSession {
     id: PollId,
     plan: PollPlan,
     votes: PollVotes,
+    /// 开票时所在阶段；阶段变了说明这是上一轮的残留票。
+    phase: werewolf_core::Phase,
 }
 
 /// 一次群消息的处理结论（供 teloxide 层决定是否回删/回复）。
@@ -1338,6 +1340,7 @@ impl<P: BotPort> Table<P> {
             id,
             plan: plan.clone(),
             votes: PollVotes::new(),
+            phase: self.state.phase(),
         });
         Some((id, plan))
     }
@@ -1409,6 +1412,21 @@ impl<P: BotPort> Table<P> {
             return false;
         };
         session.votes.record(seat, choices, &session.plan).is_some()
+    }
+
+    /// 当前是否有进行中的投票。
+    #[must_use]
+    pub fn poll_in_phase(&self, phase: werewolf_core::Phase) -> bool {
+        self.poll.as_ref().is_some_and(|session| session.phase == phase)
+    }
+
+    /// 丢弃残留投票（不发结算、不推进阶段）：阶段已切换时用。
+    pub fn abort_poll(&mut self) {
+        if let Some(session) = self.poll.take() {
+            if session.id != 0 {
+                self.port.stop_poll(self.chat, session.id);
+            }
+        }
     }
 
     /// 关闭 Poll 并结算：先把票灌进引擎，再 `Advance` 出结果。
@@ -1611,5 +1629,55 @@ impl<P: BotPort> Table<P> {
                 delivered
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod poll_regression_tests {
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct NullBot;
+
+    impl BotPort for NullBot {
+        fn send_text(&mut self, _chat: ChatId, _text: &str) -> Option<MessageId> {
+            Some(1)
+        }
+
+        fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+            true
+        }
+
+        fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _restricted: bool) {}
+
+        fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
+
+        fn create_poll(&mut self, _chat: ChatId, _q: &str, _options: &[String]) -> PollId {
+            0
+        }
+
+        fn stop_poll(&mut self, _chat: ChatId, _poll_id: PollId) {}
+    }
+
+    #[test]
+    fn stale_poll_from_previous_phase_is_detected_and_aborted() {
+        // 回归：警长选举残留票会让 poll_open() 在白天投票阶段仍为真，
+        // 新阶段就不开票了（群里只剩一句「请投票」而没有按钮）。
+        let mut table: Table<NullBot> = Table::new(
+            werewolf_core::by_id("six").expect("six"),
+            99,
+            -100,
+            NullBot,
+        );
+        table.poll = Some(PollSession {
+            id: 0,
+            plan: PollPlan::sheriff(&[1]),
+            votes: PollVotes::new(),
+            phase: werewolf_core::Phase::SheriffVoting,
+        });
+        assert!(table.poll_open());
+        assert!(!table.poll_in_phase(werewolf_core::Phase::Voting));
+        table.abort_poll();
+        assert!(!table.poll_open(), "abort 后必须清空");
     }
 }

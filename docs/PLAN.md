@@ -553,6 +553,16 @@ tg-ai-werewolf/
 
 ## 19. 变更记录
 
+### 投票按钮消失（v1.0.3，2026-12-13）
+
+- 现象：白天投票只看到一句「请投票（可用 /vote 或按钮）」，没有按钮，也没有 Poll。
+- 根因：警长选举（SheriffVoting）的投票会话在阶段切换时没被结算/清空，`Table::poll_open()` 一直为真；
+  白天 Voting 进入 `Room::auto_open_poll` 时被这个残留会话挡掉，于是从不开票。
+- 修复：`PollSession` 记录开票阶段；新增 `Table::poll_in_phase(phase)` 与 `Table::abort_poll()`；
+  `Room::auto_open_poll` 检测到「有票但阶段不对」时先丢弃残留票再开新票。
+- 回归：`stale_poll_from_previous_phase_is_detected_and_aborted`（223 tests）。
+
+
 ### 心跳误推进阶段（v1.0.2，2026-12-13）
 
 - 现象：发言/投票/夜间显示限时 120 秒，实际十几秒就跳过。
