@@ -465,6 +465,7 @@ async fn run() -> Result<()> {
                 },
                 ai,
                 sheriff: Some(sheriff),
+                max_days: config.game.max_days,
             },
         );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");

@@ -1271,6 +1271,8 @@ pub struct RoomSetup {
     pub side_rules: werewolf_core::SideRules,
     /// 投票介质（`vote.mode`）。
     pub vote_mode: werewolf_tg::VoteMode,
+    /// 天数上限（`game.max_days`）；0 按 1 处理。
+    pub max_days: u32,
 }
 
 /// 警长配置（`[sheriff]` 透传）。
@@ -1324,6 +1326,7 @@ where
             room.table.set_max_messages(setup.max_messages);
             room.table.set_side_rules(setup.side_rules);
             room.table.set_vote_mode(setup.vote_mode);
+            room.table.set_max_days(setup.max_days);
             if let Some(sheriff) = setup.sheriff {
                 room.set_sheriff(sheriff.enabled, sheriff.badge, sheriff.weight);
                 room.set_sheriff_order(sheriff.order);
@@ -2050,6 +2053,46 @@ mod tests {
 
     const CHAT: ChatId = -100;
     const ADMIN: UserId = 999;
+
+    #[test]
+    fn default_room_is_not_capped_at_one_day() {
+        // 回归：`Room::with_timings` 用 `Table::new(board, 0, ..)`，核心把 0 夹成 1，
+        // 于是新开一局打完第 1 夜就 `day > max_days` → 直接判平局。
+        // 生产路径必须把 `RoomSetup.max_days`（config.game.max_days）灌进牌桌。
+        let bot = RecordingBot::default();
+        let mut room = Room::with_timings(
+            werewolf_core::by_id("six").expect("six"),
+            -100,
+            AdminPlayerPolicy::Reject,
+            bot,
+            Timings::uniform(1),
+        );
+        room.table.set_max_days(99);
+        for seat in 1..=6 {
+            let _ = room.handle(RoomCmd::JoinLink {
+                user: 800 + i64::from(seat),
+                seat: Some(seat),
+            });
+        }
+        room.handle(RoomCmd::Text {
+            user: ADMIN,
+            is_admin: true,
+            text: "/start".to_string(),
+        });
+        assert_eq!(room.table().state().phase(), Phase::Night);
+        for _ in 0..80 {
+            if room.table().state().result().is_some() {
+                break;
+            }
+            room.tick();
+        }
+        assert!(
+            room.table().state().result().is_none(),
+            "第 1 天结束不该判胜负，实际 {:?}",
+            room.table().state().result()
+        );
+        assert!(room.table().state().day() >= 2, "应能进入第 2 夜");
+    }
 
     #[test]
     fn timers_advance_to_voting_and_open_poll() {

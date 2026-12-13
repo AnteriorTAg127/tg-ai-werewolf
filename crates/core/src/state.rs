@@ -528,6 +528,11 @@ impl GameState {
         self.self_save_any || (self.self_save_first_night && self.day == 1)
     }
 
+    /// 设置天数上限（下限 1）：把 `app` 配置灌进运行中的牌桌。
+    pub fn set_max_days(&mut self, days: u32) {
+        self.max_days = days.max(1);
+    }
+
     /// 天数上限（用于快照恢复）。
     #[must_use]
     pub fn max_days(&self) -> u32 {

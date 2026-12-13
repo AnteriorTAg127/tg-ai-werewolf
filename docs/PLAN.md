@@ -553,6 +553,16 @@ tg-ai-werewolf/
 
 ## 19. 变更记录
 
+### 第一夜结束就判「平局」（v1.0.4，2026-12-13）
+
+- 现象：9 人局第 1 夜结束、白天投完票立刻「平局」。
+- 根因：`Room::with_timings` 用 `Table::new(board, 0, ..)`；核心 `GameState::new` 把 0 夹成 1，
+  于是 `begin_night` 里 `day(2) > max_days(1)` → `GameResult::Draw`。`config.game.max_days=99` 从没进过牌桌。
+- 修复：`RoomSetup.max_days`（main 传 `config.game.max_days`）→ `Table::set_max_days` → `GameState::set_max_days`；
+  恢复快照仍沿用「以当前配置为准」。
+- 回归：`default_room_is_not_capped_at_one_day`（224 tests）。
+
+
 ### 投票按钮消失（v1.0.3，2026-12-13）
 
 - 现象：白天投票只看到一句「请投票（可用 /vote 或按钮）」，没有按钮，也没有 Poll。

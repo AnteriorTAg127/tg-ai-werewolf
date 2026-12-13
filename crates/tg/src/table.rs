@@ -537,6 +537,11 @@ impl<P: BotPort> Table<P> {
         self.vote_mode = mode;
     }
 
+    /// 天数上限（`game.max_days`）；0 按 1 处理。
+    pub fn set_max_days(&mut self, days: u32) {
+        self.state.set_max_days(days);
+    }
+
     /// 每轮发言条数上限（`speech.max_messages_per_turn`）。
     pub fn set_max_messages(&mut self, n: u8) {
         self.max_messages = n;

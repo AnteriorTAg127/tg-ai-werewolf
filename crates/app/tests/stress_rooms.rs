@@ -80,6 +80,7 @@ fn run_groups(group_count: usize, budget: Duration) {
                 restore: None,
             }),
             werewolf_app::room::RoomSetup {
+                max_days: 99,
                 enforce_delete: true,
                 allow_abstain: true,
                 pk_enabled: true,
