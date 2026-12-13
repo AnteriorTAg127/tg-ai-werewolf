@@ -71,3 +71,16 @@ git clone --depth 1 https://github.com/guyu0327/ai-werewolf /tmp/up-b
 # 在本仓库执行以下命令，应当查不到上游代码片段（无 Python 源码、无上游字符串常量）
 grep -rn "astrbot\|from ..models import\|import asyncio" --include=*.rs . || echo "no upstream code found"
 ```
+
+## 7. 流程对照（借鉴落点）
+
+| ASTR 插件（上游） | 本项目（Rust） | 实现位置 |
+|---|---|---|
+| 夜晚按 守卫→狼人→预言家→女巫（解药/毒药）逐段收动作 | 同序严格分段，错段拒绝（`WrongNightStage`） | `crates/core/src/state.rs` `NightStage` / `advance_night_stage` |
+| 天亮公布死讯、首夜死者遗言 | `Dawn` → `LastWords`（首夜死亡可留遗言） | `state.rs` `enter_dawn` / `enter_last_words` |
+| 白天按座位顺序发言（警长决定起手） | `Speaking` + `SheriffOrder`（left/right/random） | `state.rs` `enter_first_speaking` |
+| 投票→放逐→遗言→下一夜；平票 PK | `Voting`/`PkVoting` → `LastWords` → `begin_night` | `state.rs` `close_voting` |
+| 猎人被刀/被票可开枪；被毒不可开枪 | `pending_hunter` + `hunter.poison_shoot` | `state.rs` / `settle.rs` |
+| 警长竞选、警徽移交/撕毁 | `SheriffRun`/`SheriffSpeech`/`SheriffVoting` + `badge_auto` | `state.rs` |
+| QQ 群禁言实现「只有发言人能说话」 | Telegram `restrictChatMember` 按阶段解禁/收回 + 越权撤回 | `crates/tg/src/table.rs` `refresh_voice` |
+| 后台面板看局 | 只读 HTTP 面板（Bearer）+ 回放 + 统计 | `crates/monitor` |
