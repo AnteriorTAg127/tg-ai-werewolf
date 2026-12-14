@@ -571,6 +571,32 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 读出某局 `seq > after` 的事件（SSE 增量用）。
+    ///
+    /// 面板的 SSE 每 400ms 轮询一次，用 `events()` 全量扫一局上千条事件会白白拷内存；
+    /// 这里直接让 SQLite 用主键范围过滤。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn events_since(
+        &self,
+        game_id: &str,
+        after: u64,
+    ) -> Result<Vec<(u64, String)>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare(
+            "SELECT seq, payload FROM events WHERE game_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![game_id, i64::try_from(after).unwrap_or(0)],
+            |row| {
+                let seq: i64 = row.get(0)?;
+                Ok((u64::try_from(seq).unwrap_or(0), row.get(1)?))
+            },
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 追加一条 AI 决策轨迹（`docs/PLAN.md` M4；供监看面板查看 prompt 与原始响应）。
     pub fn append_trace(&self, game_id: &str, seq: u64, payload: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("store lock");

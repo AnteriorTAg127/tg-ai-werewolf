@@ -541,7 +541,8 @@ async fn stream_events(
             if st.sent_done {
                 return None;
             }
-            let events = match st.store.events(&st.game) {
+            // 增量取：只读 `seq > last`，避免每 400ms 全量扫一局的历史事件。
+            let events = match st.store.events_since(&st.game, st.last) {
                 Ok(e) => e,
                 Err(err) => {
                     st.sent_done = true;

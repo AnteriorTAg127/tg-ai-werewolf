@@ -611,7 +611,7 @@ const state = {
   scope: "active", replay: null,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
-  remaining: null, deadline: null, phase: "", sse: null, poll: 0, toast: 0
+  remaining: null, deadline: null, phase: "", sse: null, sseRetry: 0, poll: 0, toast: 0
 };
 
 const store = {
@@ -959,7 +959,9 @@ async function refresh() {
     renderTimeline(true);
     $("raw").textContent = JSON.stringify({ detail: d, events: state.events.map((r) => r.payload) }, null, 2);
     if (state.promptsLoaded) loadPrompts();
-    if (!new URLSearchParams(location.search).has("nosse")) openStream();
+    // SSE 只跟着「当前是哪一局」走：每 3s 拉一次详情时不再重建长连接
+    // （旧实现每轮都 close+new 一个 EventSource，等于把长连接当轮询用）。
+    if (!new URLSearchParams(location.search).has("nosse") && !state.sse) openStream();
     schedulePoll();
   } catch (e) { handleError(e); }
 }
@@ -1000,7 +1002,16 @@ function openStream() {
   const url = "/api/games/" + encodeURIComponent(state.current) + "/stream?token=" + encodeURIComponent(state.token);
   const src = new EventSource(url);
   src.addEventListener("open", () => { $("dot").className = "dot"; setText($("conn"), "实时"); });
-  src.addEventListener("error", () => { $("dot").className = "dot bad"; setText($("conn"), "轮询兜底"); });
+  src.addEventListener("error", () => {
+    $("dot").className = "dot bad";
+    setText($("conn"), "轮询兜底");
+    // 显式关掉并退避重连：浏览器自带的自动重连会和我们的重建叠加，
+    // 代理层会留下没人读的游离连接。
+    src.close();
+    if (state.sse === src) state.sse = null;
+    clearTimeout(state.sseRetry);
+    state.sseRetry = setTimeout(() => { if (!state.sse && state.current) openStream(); }, 5000);
+  });
   src.addEventListener("game", (msg) => {
     try {
       const payload = JSON.parse(msg.data);
@@ -1024,7 +1035,10 @@ function openStream() {
   src.addEventListener("done", () => { src.close(); state.sse = null; refresh(); });
   state.sse = src;
 }
-function closeStream() { if (state.sse) { state.sse.close(); state.sse = null; } }
+function closeStream() {
+  clearTimeout(state.sseRetry);
+  if (state.sse) { state.sse.close(); state.sse = null; }
+}
 
 /* ---------- 倒计时 ---------- */
 function paintClock() {
