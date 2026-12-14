@@ -26,7 +26,8 @@ use teloxide_core::errors::{ApiError, RequestError};
 use teloxide_core::payloads::{AnswerCallbackQuerySetters, GetUpdatesSetters};
 use teloxide_core::prelude::Requester;
 use teloxide_core::types::{
-    CallbackQuery, ChatId as TgChatId, Update, UpdateKind, UserId as TgUserId,
+    CallbackQuery, ChatId as TgChatId, ChatMemberKind, ChatMemberUpdated, Update, UpdateKind,
+    UserId as TgUserId,
 };
 use tracing::{error, info, warn};
 
@@ -532,6 +533,30 @@ struct Ctx {
     game_id_of: String,
 }
 
+/// 处理成员状态变化：有人离开本群时，按「退群=弃权」通知房间。
+///
+/// 不做这件事的后果是：局中有人退群后，座位还挂着他、`users` 表还有他，
+/// 夜里等他行动、白天等他发言、投票等他弃票 —— 最坏要跑到 `max_days` 才收场。
+async fn handle_member_update(ctx: &Ctx, change: ChatMemberUpdated) {
+    if !matches!(
+        change.new_chat_member.kind,
+        ChatMemberKind::Left | ChatMemberKind::Banned(_)
+    ) {
+        return;
+    }
+    let chat = change.chat.id.0;
+    if !ctx.allowed.contains(&chat) {
+        return;
+    }
+    let Ok(user) = i64::try_from(change.new_chat_member.user.id.0) else {
+        return;
+    };
+    let room = ctx.rooms.lock().expect("rooms").get(&chat).cloned();
+    if let Some(room) = room {
+        let _ = room.send(RoomCmd::MemberLeft { user });
+    }
+}
+
 /// 处理内联按钮投票：`callback_data = wv:<chat>:<seat>`。
 async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
     let answer = ctx.bot.answer_callback_query(query.id.clone());
@@ -722,6 +747,11 @@ async fn handle_update(ctx: &Ctx, update: Update) -> Result<()> {
         UpdateKind::Message(msg) => handle_message(ctx, msg).await,
         UpdateKind::CallbackQuery(query) => {
             handle_callback(ctx, query).await;
+            Ok(())
+        }
+        // 有人退群：局中就按「弃权」立刻处理，别再让整局等他行动到超时。
+        UpdateKind::ChatMember(member) => {
+            handle_member_update(ctx, member).await;
             Ok(())
         }
         UpdateKind::PollAnswer(answer) => {

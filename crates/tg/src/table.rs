@@ -829,9 +829,22 @@ impl<P: BotPort> Table<P> {
             return CommandOutcome::Refused("你还没入座。".to_string());
         };
         // 错误由 run_command 统一私聊回执，避免重复两条。
+        // 成功回执不能只说「已记录」——夜里在自己的段之外发指令，核心会静默拒绝，
+        // 玩家会以为已经生效、然后整夜白过。这里显式比对夜段。
         match self.act(None, action_of(seat)) {
-            Ok(_) => CommandOutcome::Ok(format!("{seat} 号：已记录。")),
+            Ok(_) => CommandOutcome::Ok(format!(
+                "{seat} 号：已记录（{}）。",
+                self.night_stage_label()
+            )),
             Err(err) => CommandOutcome::Refused(err.zh()),
+        }
+    }
+
+    /// 当前夜段的中文标签（非夜间阶段返回阶段名）。
+    fn night_stage_label(&self) -> String {
+        match self.state.phase() {
+            Phase::Night => night_stage_zh(self.state.night_stage()).to_string(),
+            _ => self.state.phase().zh().to_string(),
         }
     }
 
@@ -1166,6 +1179,33 @@ impl<P: BotPort> Table<P> {
         match self.start(seed) {
             Ok(()) => CommandOutcome::Ok("开局！身份已私聊下发，入夜请闭眼。".to_string()),
             Err(err) => CommandOutcome::Refused(err.zh().to_string()),
+        }
+    }
+
+    /// 某人退群：座位交给状态机按「弃权」处理，本桌侧同步清理。
+    ///
+    /// - 大厅/终局：直接撤座；
+    /// - 局中：`do_leave` 把它标成弃权，并清掉所有指向他的悬空引用
+    ///   （发言权、猎人待开枪、警徽、上警/PK 名单、票箱）；
+    /// - 若他正被禁言在册，台账也要抹掉，避免退群后还挂着一个永久的「待解禁」。
+    ///
+    /// 返回被处理的座位；不在本桌则 `None`。
+    pub fn member_left(&mut self, user: UserId) -> Option<Seat> {
+        let seat = self.seat_of(user)?;
+        match self.state.apply(Action::Leave { seat }) {
+            Ok(events) => {
+                self.users.remove(&seat);
+                self.ai_seats.remove(&seat);
+                self.voice.leave(seat);
+                self.exempt.remove(&user);
+                self.flush_after_action(Some(&events));
+                self.say(&format!("{seat} 号已退群，本局按弃权处理。"));
+                Some(seat)
+            }
+            Err(err) => {
+                tracing::warn!(seat, error = err.zh(), "退群处理失败");
+                None
+            }
         }
     }
 

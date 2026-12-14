@@ -242,3 +242,35 @@ fn every_command_reply_is_non_empty() {
         );
     }
 }
+
+/// 【bug 记录】`/extend` 的非法参数被静默降级成默认 60 秒。
+///
+/// 现状（`Command::Extend(Option<u64>)` 的解析）：`/extend 99999999999999999999`（溢出）
+/// 与 `/extend -5`、`/extend abc` 都解析成 `Extend(None)`，房间层再按默认值处理。
+/// 管理员以为自己发了一条错的命令（期望「参数不对」），实际却**延长了默认时长**。
+#[test]
+fn extend_with_invalid_argument_must_not_silently_apply_default() {
+    let (mut room, _bot) = room_with("six", -7005, huge_timings(), None, true, 6, false);
+    let _ = room.handle(admin("/start"));
+    assert_eq!(phase(&room), Phase::Night);
+
+    // 逐条检查：非法参数必须「不改变计时 + 回执说参数不对」。
+    let mut failures = Vec::new();
+    // 空参数是合法用法（= 默认 60 秒），只有真写错的参数才必须被拒。
+    for arg in ["99999999999999999999", "-5", "abc"] {
+        let before = room.remaining_secs();
+        let reply = room.handle(admin(&format!("/extend {arg}")));
+        let after = room.remaining_secs();
+        eprintln!("/extend {arg:?} -> {reply:?}（{before}s -> {after}s）");
+        if after > before + 1 {
+            failures.push(format!(
+                "/extend {arg:?} 把 {before}s 变成 {after}s（回执 {reply:?}）"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "BUG：/extend 的非法参数被静默降级成「延长默认 60 秒」，管理员以为命令发错了、实际生效了：\n{}",
+        failures.join("\n")
+    );
+}

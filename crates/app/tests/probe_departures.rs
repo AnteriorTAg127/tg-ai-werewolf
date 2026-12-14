@@ -40,6 +40,59 @@ fn leave_mid_game_is_refused_nicely() {
     assert!(phase(&room).is_terminal(), "拒绝离座后仍应能打完");
 }
 
+/// 局中 `/leave` 的拒绝文案会引导用户「直接退群」——那就必须真的有人监听退群事件。
+///
+/// 历史事故：文案说「要退出请直接退群（按弃权处理）」，但 `RoomCmd` 里没有
+/// `left_chat_member` 入口，退群在引擎里什么都不发生：座位留着、身份留着，
+/// 而这个人已经从群里消失，收不到私聊也出不了声，对局会一直等他到 `max_days`。
+/// 现在 `RoomCmd::MemberLeft` 就是那个入口，这里验证「退群 = 立刻弃权」。
+#[test]
+fn leave_refusal_advice_must_match_actual_behavior() {
+    let (mut room, _bot) = room_with("six", -2008, human_timings(), None, true, 6, false);
+    join(&mut room, 301, Some(1));
+    join(&mut room, 302, Some(2));
+    let _ = room.handle(admin("/start"));
+    let Some(werewolf_app::RoomReply::Command(werewolf_tg::CommandOutcome::Refused(msg))) =
+        room.handle(say(301, "/leave"))
+    else {
+        panic!("局中 /leave 必须被拒绝");
+    };
+    eprintln!("局中 /leave 的拒绝文案 = {msg}");
+    let advises_group_leave = msg.contains("退群") || msg.contains("弃权");
+    assert!(
+        advises_group_leave,
+        "局中 /leave 的文案应把用户指向「直接退群（按弃权处理）」，实际是：{msg}"
+    );
+
+    // 文案承诺了「退群 = 弃权」，那就必须真有事件入口把它落实。
+    let reply = room.handle(werewolf_app::RoomCmd::MemberLeft { user: 301 });
+    assert!(
+        reply.is_some(),
+        "BUG：退群事件必须被房间处理，否则文案承诺的「退群=弃权」是假的"
+    );
+    assert_eq!(room.table().seat_of(301), None, "退群后必须释放座位");
+    let player = room.table().state().player(1);
+    assert!(
+        player.is_none_or(|p| !p.alive && p.left),
+        "退群后状态机必须把他标成弃权/出局，实际 {player:?}"
+    );
+    assert!(
+        room.table().state().speaker() != Some(1),
+        "退群者不能继续占着发言权"
+    );
+    // 退群后整局仍能正常收场，不能被一个走掉的人卡死。
+    // 退群发生在夜间：这一夜的剩余窗口走完必须能接着推进（分段推进：狼段→预言家段…），
+    // 而不是被一个走掉的人卡在夜里。
+    std::thread::sleep(std::time::Duration::from_millis(2_200));
+    let before = room.table().state().night_stage();
+    room.tick_if_due();
+    assert_ne!(
+        room.table().state().night_stage(),
+        before,
+        "有人退群后夜间仍必须到点推进，实际停在 {before:?}"
+    );
+}
+
 /// 局中有人想入座：必须被拒绝，且不能挤掉任何人。
 #[test]
 fn join_mid_game_is_refused_without_stealing_seat() {

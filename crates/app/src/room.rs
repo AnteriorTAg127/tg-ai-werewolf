@@ -76,6 +76,14 @@ pub enum RoomCmd {
         /// 指定座位（`None` 自动分配）。
         seat: Option<Seat>,
     },
+    /// 有成员退群（`left_chat_member`）。
+    ///
+    /// 局中退群=弃权：座位释放、**立刻**收走发言权并推进阶段，
+    /// 不再等他发言/行动把整局拖到超时。
+    MemberLeft {
+        /// 退群的用户。
+        user: UserId,
+    },
     /// 优雅关闭。
     Close,
 }
@@ -707,10 +715,26 @@ impl<P: BotPort> Room<P> {
         }
         match word {
             "extend" => {
-                let secs = parts
-                    .next()
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(60);
+                // 参数写错必须拒绝：早先 `unwrap_or(60)` 会让 `/extend abc` 静默加 60 秒。
+                let arg = parts.next();
+                let secs = match arg {
+                    None => 60,
+                    Some(raw) => match raw.parse::<u64>() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let msg = format!(
+                                "/extend 后面要跟正整数秒数（当前收到 `{raw}`），例如 `/werewolf extend 60`。"
+                            );
+                            self.table.say(&msg);
+                            return Some(RoomReply::Command(CommandOutcome::Refused(msg)));
+                        }
+                    },
+                };
+                if secs == 0 {
+                    let msg = "延长秒数必须大于 0。".to_string();
+                    self.table.say(&msg);
+                    return Some(RoomReply::Command(CommandOutcome::Refused(msg)));
+                }
                 let left = self.extend_time(secs);
                 self.table
                     .say(&format!("⏱ 已延长 {secs} 秒（本阶段剩余约 {left} 秒）"));
@@ -880,6 +904,9 @@ impl<P: BotPort> Room<P> {
                     self.table.say_private(user, &reason);
                     RoomReply::SeatRefused(reason)
                 }
+            }),
+            RoomCmd::MemberLeft { user } => self.table.member_left(user).map(|seat| {
+                RoomReply::Command(CommandOutcome::Ok(format!("{seat} 号已按退群（弃权）处理")))
             }),
             RoomCmd::Close => None,
         }
