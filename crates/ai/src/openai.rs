@@ -18,6 +18,8 @@ pub struct OpenAiProvider {
     /// 密钥（不落库、不打日志）。
     api_key: String,
     agent: ureq::Agent,
+    /// 构造时配置的超时（`with_proxy` 重建 agent 时沿用，不再硬编码 120s）。
+    timeout: std::time::Duration,
 }
 
 impl std::fmt::Debug for OpenAiProvider {
@@ -80,18 +82,29 @@ impl OpenAiProvider {
             model: model.to_string(),
             api_key: api_key.to_string(),
             agent,
+            timeout: std::time::Duration::from_secs(timeout_secs),
         }
     }
 
     /// 设置 HTTP 代理（如 `http://127.0.0.1:17890`）。
+    ///
+    /// 代理地址写错只记一条 `warn` 并退回直连：配置错不该让房间线程 panic
+    /// （旧实现 `Proxy::new(..).expect(..)` 会把整个房间打死）。
+    /// 超时沿用构造时配置的值，不再硬编码。
     #[must_use]
     pub fn with_proxy(mut self, proxy: Option<&str>) -> Self {
         if let Some(url) = proxy.filter(|p| !p.is_empty()) {
-            let proxy = ureq::Proxy::new(url).expect("代理 URL 合法");
-            self.agent = ureq::AgentBuilder::new()
-                .timeout(std::time::Duration::from_secs(120))
-                .proxy(proxy)
-                .build();
+            match ureq::Proxy::new(url) {
+                Ok(proxy) => {
+                    self.agent = ureq::AgentBuilder::new()
+                        .timeout(self.timeout)
+                        .proxy(proxy)
+                        .build();
+                }
+                Err(err) => {
+                    eprintln!("LLM 代理地址非法（{url}）：{err}，改用直连");
+                }
+            }
         }
         self
     }
@@ -133,20 +146,18 @@ impl Provider for OpenAiProvider {
             .first()
             .map(|c| &c.message)
             .ok_or_else(|| ProviderError::BadResponse("choices 为空".to_string()))?;
+        // 推理型模型在 `max_tokens` 吃紧时会把答案塞进 `reasoning_content`，
+        // 旧实现直接判空响应、白丢一次调用。这里先回退到推理内容，
+        // 让上层（`decision::parse_decision`）有机会从里面抽出 JSON 或口语答案。
         let text = match msg.content.clone() {
             Some(text) if !text.trim().is_empty() => text,
-            _ => {
-                let hint = if msg
-                    .reasoning_content
-                    .as_deref()
-                    .is_some_and(|r| !r.trim().is_empty())
-                {
-                    "模型只返回了 reasoning_content（推理型模型 token 预算不足或未给出最终答案）"
-                } else {
-                    "模型返回空 content"
-                };
-                return Err(ProviderError::BadResponse(hint.to_string()));
-            }
+            _ => match msg.reasoning_content.clone() {
+                Some(reason) if !reason.trim().is_empty() => {
+                    eprintln!("模型未给 content，回退使用 reasoning_content");
+                    reason
+                }
+                _ => return Err(ProviderError::BadResponse("模型返回空 content".to_string())),
+            },
         };
         let usage = body.usage.map(|u| Usage {
             prompt_tokens: u.prompt_tokens,

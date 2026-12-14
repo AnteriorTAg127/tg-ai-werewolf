@@ -92,7 +92,7 @@ fn talks_to_openai_compatible_endpoint() {
 }
 
 #[test]
-fn reasoning_only_response_is_reported() {
+fn reasoning_only_response_falls_back_to_reasoning() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let server = std::thread::spawn(move || {
@@ -115,10 +115,15 @@ fn reasoning_only_response_is_reported() {
         "test-key",
         5,
     );
-    let err = provider
+    // 推理型模型（DeepSeek-R1 / o1 系）在 token 预算吃紧时只回 reasoning_content，
+    // 旧实现直接判「空响应」白丢一次调用；现在回退使用它，让上层有机会抽出答案。
+    let resp = provider
         .complete(&ChatRequest::new("sys", "user"))
-        .expect_err("应报错");
-    let text = format!("{err:?}");
-    assert!(text.contains("reasoning_content"), "{text}");
+        .expect("回退到 reasoning_content");
+    assert!(
+        resp.text.contains("只有思考"),
+        "应回退使用推理内容：{:?}",
+        resp.text
+    );
     server.join().expect("server");
 }

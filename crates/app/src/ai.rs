@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use werewolf_ai::{AiContext, ChatRequest, DecisionOutcome, Engine, Provider, Trace, decision};
-use werewolf_core::{Action, Faction, Phase, Role, Seat};
+use werewolf_core::{Action, Faction, Phase, Role, Seat, Visibility};
 use werewolf_store::Store;
 use werewolf_tg::port::BotPort;
 use werewolf_tg::table::Table;
@@ -570,7 +570,8 @@ fn is_teammate<P: BotPort>(table: &Table<P>, seat: Seat, other: Seat) -> bool {
 }
 
 /// 按视角构建 AI 上下文：只包含这一座位该知道的私密信息。
-fn build_context<P: BotPort>(
+/// 组装一次 AI 决策的上下文（测试也用它，以便验证「不泄漏他人私密信息」）。
+pub fn build_context<P: BotPort>(
     table: &Table<P>,
     seat: Seat,
     speech_log: &[String],
@@ -595,9 +596,11 @@ fn build_context<P: BotPort>(
     let mut teammates = Vec::new();
     match player.role {
         Role::Wolf => {
-            for other in state.alive_seats() {
-                if other != seat && is_teammate(table, seat, other) {
-                    teammates.push(other);
+            // 队友列表与 `pick_action` 的兜底共用同一份定义：**全部**狼（含已出局），
+            // 否则旧代码只列活狼、兜底却按全座位找非队友，可能选中已死座位被核心拒绝。
+            for other in state.players() {
+                if other.seat != seat && is_teammate(table, seat, other.seat) {
+                    teammates.push(other.seat);
                 }
             }
             let votes: Vec<String> = state
@@ -643,7 +646,15 @@ fn build_context<P: BotPort>(
         }
         _ => {}
     }
-    let mut public_log: Vec<String> = state.events().iter().map(|ev| ev.text.clone()).collect();
+    // 只喂「群里真的出现过」的公开事件：`GameEvent.text` 是法官视角文案，
+    // 里面含私密事件（狼刀、查验、女巫用药）。旧实现把全部事件拼进 prompt，
+    // 等于把别人的夜间信息直接塞给 AI。
+    let mut public_log: Vec<String> = state
+        .events()
+        .iter()
+        .filter(|ev| matches!(ev.visibility, Visibility::Public))
+        .map(|ev| ev.text.clone())
+        .collect();
     public_log.extend(speech_log.iter().cloned());
     let legal_targets = if state.phase() == Phase::SheriffVoting {
         state
