@@ -1189,6 +1189,59 @@ impl<P: BotPort> Table<P> {
         voice.restore_all(&mut bridge)
     }
 
+    /// 按**真实状态**对齐禁言：toward-lock 一律禁言全部未豁免玩家（不论我们以为他们是什么状态），
+    /// toward-unlock 先解禁再按当前阶段重新施加。
+    ///
+    /// 与常规 [`Table::flush_after_action`] 的区别：VoiceEngine 的记忆可能已经和 Telegram
+    /// 实际不同步（重启/崩溃/手动改权限），这里不看记忆、全部重发一次。
+    /// 返回 `(下发禁言, 下发解禁)` 次数。
+    pub fn reconcile_voice(&mut self) -> (usize, usize) {
+        let chat = self.chat;
+        let users = self.users.clone();
+        let exempt = self.exempt.clone();
+        let mut muted = 0usize;
+        let mut freed = 0usize;
+        let phase = self.state.phase();
+        let speaker = self.state.speaker();
+        // 第一轮：把「不是当前发言人」的全部禁言（含记忆里以为已禁言的）；
+        // 当前发言人按阶段规则解禁。这样任何残留限制都会被强制归一。
+        for (seat, user) in &users {
+            if exempt.contains(user) {
+                continue;
+            }
+            let can_speak = match phase {
+                Phase::Lobby => true,
+                Phase::LastWords
+                | Phase::Speaking
+                | Phase::PkSpeaking
+                | Phase::SheriffSpeech
+                | Phase::Badge => speaker == Some(*seat),
+                Phase::Finished
+                | Phase::Night
+                | Phase::Dawn
+                | Phase::Voting
+                | Phase::PkVoting
+                | Phase::SheriffRun
+                | Phase::SheriffVoting => false,
+            };
+            self.port.restrict_text(chat, *user, can_speak);
+            if can_speak {
+                freed += 1;
+            } else {
+                muted += 1;
+            }
+        }
+        // VoiceEngine 的记忆跟着更新，避免下一轮重复下发。
+        let mut bridge = SeatBridge {
+            port: &mut self.port,
+            chat,
+            users: &self.users,
+            exempt: &self.exempt,
+        };
+        self.voice.enter(phase, speaker, &mut bridge);
+        (muted, freed)
+    }
+
     fn command_unlock_all(&mut self, _user: UserId, is_admin: bool) -> CommandOutcome {
         if !is_admin {
             return CommandOutcome::Refused("解除禁言仅管理员可用。".to_string());

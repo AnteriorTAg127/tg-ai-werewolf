@@ -235,6 +235,8 @@ pub struct Room<P: BotPort> {
     announced_vote: Option<(u32, Phase)>,
     /// 已私聊播报过「第 N 夜开始」的天数（每夜一次，避免刷屏）。
     announced_night: Option<u32>,
+    /// 本轮启动是否已做过一次「按真实状态对齐禁言」。
+    voice_reconciled: bool,
 }
 
 /// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
@@ -295,6 +297,7 @@ impl<P: BotPort> Room<P> {
             announced_speaker: None,
             announced_vote: None,
             announced_night: None,
+            voice_reconciled: false,
         }
     }
 
@@ -325,6 +328,7 @@ impl<P: BotPort> Room<P> {
     /// 修复「限时 120 秒，实际十几秒就过」：房间线程每 15 秒醒来一次刷板，
     /// 旧实现醒来就调用 [`Room::tick`] 无条件推进阶段，导致所有阶段最多存活 15 秒。
     pub fn tick_if_due(&mut self) -> Option<RoomReply> {
+        self.reconcile_voice_once();
         let due = self
             .deadline()
             .is_some_and(|deadline| deadline <= Instant::now());
@@ -333,6 +337,21 @@ impl<P: BotPort> Room<P> {
             return None;
         }
         self.tick()
+    }
+
+    /// 启动后第一次心跳时，按**真实状态**把禁言对齐一次。
+    ///
+    /// 为什么需要：进程崩溃/断电重启时，上一轮可能刚下发禁言、还没走到解禁，
+    /// VoiceEngine 的记忆也随进程消失（`enter` 会以为「大家都还被禁」，于是不重发）。
+    /// 这里不看记忆、全部重发一遍：该解的解、该禁的禁，把 Telegram 的残留状态清零。
+    /// 只在每轮启动后做一次，正常运行时零额外开销。
+    fn reconcile_voice_once(&mut self) {
+        if self.voice_reconciled {
+            return;
+        }
+        self.voice_reconciled = true;
+        let (muted, freed) = self.table.reconcile_voice();
+        tracing::info!(muted, freed, "启动禁言纠偏完成（按真实状态重发全部权限）");
     }
 
     /// 当前局面的快照行（持久化 / 测试用）。
@@ -579,6 +598,7 @@ impl<P: BotPort> Room<P> {
             announced_speaker: None,
             announced_vote: None,
             announced_night: None,
+            voice_reconciled: false,
         }
     }
 

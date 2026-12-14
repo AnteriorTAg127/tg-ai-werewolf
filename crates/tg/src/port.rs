@@ -16,6 +16,43 @@ pub type MessageId = i64;
 /// 一个投票（Poll）的 id：**Poll 消息的 `message_id`**（Telegram 的 `stopPoll` 按消息 id 关闭）。
 pub type PollId = i64;
 
+/// 群内一人当前的**实际**发言状态（以 Telegram 返回为准，而不是我们以为的）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberVoice {
+    /// `true` = 能发文字（其余媒体照样被禁）。
+    pub can_speak: bool,
+}
+
+/// 禁言台账：先记账、再执行、成功才销账。
+///
+/// 崩溃/断电后重启时按台账逐人解禁，避免「已经禁言但进程没来得及解」变成永久禁言。
+/// 生产实现落在 SQLite（`werewolf_store::Store`），测试用内存实现。
+pub trait MuteLedger: Send + Sync {
+    /// 记一条待解禁：该用户即将（或已经）被禁言。
+    fn arm(&self, chat: ChatId, user: UserId, message: Option<MessageId>);
+    /// 销账：确认该用户已解禁（或确认从未被禁）。
+    fn clear(&self, chat: ChatId, user: UserId);
+    /// 该群所有待解禁用户。
+    fn pending(&self, chat: ChatId) -> Vec<UserId>;
+    /// 启动兜底：全部待解禁的 `(chat, user)`。
+    fn all_pending(&self) -> Vec<(ChatId, UserId)> {
+        let _ = self;
+        Vec::new()
+    }
+}
+
+/// 空台账：不落盘（单测/只读场景）。
+#[derive(Debug, Default)]
+pub struct NullLedger;
+
+impl MuteLedger for NullLedger {
+    fn arm(&self, _chat: ChatId, _user: UserId, _message: Option<MessageId>) {}
+    fn clear(&self, _chat: ChatId, _user: UserId) {}
+    fn pending(&self, _chat: ChatId) -> Vec<UserId> {
+        Vec::new()
+    }
+}
+
 /// 群聊端口。
 pub trait BotPort {
     /// 群里发一条普通文本（公告、指令反馈）；返回消息 id（失败 `None`）。
@@ -56,4 +93,22 @@ pub trait BotPort {
     }
     /// 编辑状态板（失败静默：下一轮刷新会重发）。
     fn edit_text(&mut self, _chat: ChatId, _message_id: MessageId, _text: &str) {}
+
+    /// 是否**确认**发出了群消息（用于清台账：能发消息 = 肯定没被误禁言）。
+    ///
+    /// 默认按「有消息 id 就算成功」。
+    fn message_confirmed(&self, message_id: Option<MessageId>) -> bool {
+        message_id.is_some()
+    }
+
+    /// 读某人当前能否发文字；默认「读不到」。
+    fn member_voice(&mut self, _chat: ChatId, _user: UserId) -> Option<MemberVoice> {
+        None
+    }
+
+    /// 发起一轮「按真实状态对齐」：返回 `true` 表示需要调用方随后调用
+    /// [`BotPort::begin_reconcile`] 拿成员列表重算。默认不支持。
+    fn supports_member_list(&self) -> bool {
+        false
+    }
 }

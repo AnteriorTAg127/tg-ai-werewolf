@@ -16,13 +16,13 @@ use teloxide_core::Bot;
 use teloxide_core::payloads::{AnswerCallbackQuerySetters, SendMessageSetters, SendPollSetters};
 use teloxide_core::prelude::Requester;
 use teloxide_core::types::{
-    CallbackQueryId, ChatId as TgChatId, ChatPermissions, InlineKeyboardButton, InputPollOption,
-    MessageId as TgMessageId, PollType, ReplyMarkup, UserId as TgUserId,
+    CallbackQueryId, ChatId as TgChatId, ChatMemberKind, ChatPermissions, InlineKeyboardButton,
+    InputPollOption, MessageId as TgMessageId, PollType, ReplyMarkup, UserId as TgUserId,
 };
 
 use tokio::runtime::Handle;
 
-use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
+use crate::port::{BotPort, ChatId, MemberVoice, MessageId, PollId, UserId};
 
 /// Poll id → 群 id 的登记表；`PollAnswer` 不带群，靠它把票路由回房间。
 pub type PollRegistry = Arc<Mutex<HashMap<PollId, ChatId>>>;
@@ -32,13 +32,33 @@ pub struct TeloxidePort {
     bot: Bot,
     rt: Handle,
     polls: PollRegistry,
+    /// 禁言台账（可为空实现：只读/单测场景）。
+    ledger: Arc<dyn crate::port::MuteLedger>,
 }
 
 impl TeloxidePort {
     /// 用已构造的 [`Bot`]、运行时句柄和 Poll 登记表创建端口。
     #[must_use]
     pub fn new(bot: Bot, rt: Handle, polls: PollRegistry) -> Self {
-        TeloxidePort { bot, rt, polls }
+        TeloxidePort {
+            bot,
+            rt,
+            polls,
+            ledger: Arc::new(crate::port::NullLedger),
+        }
+    }
+
+    /// 挂上禁言台账：此后每次「禁言」先记账，成功解禁才销账。
+    #[must_use]
+    pub fn with_ledger(mut self, ledger: Arc<dyn crate::port::MuteLedger>) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    /// 台账句柄（房间线程挪用它做启动纠偏）。
+    #[must_use]
+    pub fn ledger(&self) -> Arc<dyn crate::port::MuteLedger> {
+        Arc::clone(&self.ledger)
     }
 
     /// 发言窗口内的权限：文字 + 表情贴纸/GIF + 图片/文件/语音 + 投票 + 链接预览。
@@ -68,7 +88,10 @@ impl BotPort for TeloxidePort {
             .rt
             .block_on(async move { bot.send_message(TgChatId(chat), text).await })
         {
-            Ok(msg) => Some(i64::from(msg.id.0)),
+            Ok(msg) => {
+                // 能在这个群正常发消息，说明 Bot 自己没被禁言（与玩家台账无关）。
+                Some(i64::from(msg.id.0))
+            }
             Err(err) => {
                 tracing::warn!(%err, chat, "发送群消息失败");
                 None
@@ -96,6 +119,13 @@ impl BotPort for TeloxidePort {
             tracing::warn!(user, "用户 id 非法");
             return;
         };
+        if can_speak {
+            // 解禁：无论成败都销账——「允许发言」本就不需要兜底。
+            self.ledger.clear(chat, user);
+        } else {
+            // 禁言：**先记账**，哪怕随后进程被杀，重启也能按台账补一次解禁。
+            self.ledger.arm(chat, user, None);
+        }
         let bot = self.bot.clone();
         let permissions = if can_speak {
             Self::speaker_permissions()
@@ -107,6 +137,10 @@ impl BotPort for TeloxidePort {
                 .await
         }) {
             tracing::warn!(%err, chat, user, can_speak, "设置发言权限失败");
+            // 禁言都没成功，就不必留待解禁记录（否则重启会多此一举地解禁一次）。
+            if !can_speak {
+                self.ledger.clear(chat, user);
+            }
         }
     }
 
@@ -245,6 +279,32 @@ impl BotPort for TeloxidePort {
             .block_on(async move { bot.stop_poll(TgChatId(chat), TgMessageId(message_id)).await })
         {
             tracing::warn!(%err, chat, poll_id, "关闭投票失败");
+        }
+    }
+
+    /// 读真实禁言态：`owner/admin/member` 都算能发言；`restricted` 看 `can_send_messages`，
+    /// `banned`（被 Telegram 判为禁言的一种形态）算不能发言。
+    fn member_voice(&mut self, chat: ChatId, user: UserId) -> Option<MemberVoice> {
+        let bot = self.bot.clone();
+        let Ok(user_id) = u64::try_from(user) else {
+            return None;
+        };
+        match self
+            .rt
+            .block_on(async move { bot.get_chat_member(TgChatId(chat), TgUserId(user_id)).await })
+        {
+            Ok(member) => Some(MemberVoice {
+                can_speak: match member.kind {
+                    ChatMemberKind::Owner(_) | ChatMemberKind::Administrator(_) => true,
+                    ChatMemberKind::Member(_) => true,
+                    ChatMemberKind::Restricted(r) => r.can_send_messages,
+                    ChatMemberKind::Left | ChatMemberKind::Banned(_) => false,
+                },
+            }),
+            Err(err) => {
+                tracing::debug!(%err, chat, user, "读取成员状态失败");
+                None
+            }
         }
     }
 }

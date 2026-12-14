@@ -151,6 +151,15 @@ impl Store {
              CREATE TABLE IF NOT EXISTS reviews (
                  game_id TEXT PRIMARY KEY,
                  payload TEXT NOT NULL
+             );
+             -- 禁言台账（「存了哪个人」）：任何一次「下发禁言」先记账、成功才销账。
+             -- 进程崩溃/断电后重启时按这张表逐人解禁，避免有人被永久禁言。
+             CREATE TABLE IF NOT EXISTS mutes (
+                 chat      INTEGER NOT NULL,
+                 user      INTEGER NOT NULL,
+                 message   INTEGER,
+                 created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                 PRIMARY KEY (chat, user)
              );",
         )?;
         // 补列：老库没有 sheriff 时加上。
@@ -200,6 +209,66 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// 记一条「已下发禁言」（幂等：同群同人只留一行，`message` 取最新）。
+    ///
+    /// # Errors
+    /// SQL 执行失败。
+    pub fn mute_upsert(
+        &self,
+        chat: i64,
+        user: i64,
+        message: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.lock().expect("store lock").execute(
+            "INSERT INTO mutes (chat, user, message, created_at) VALUES (?1, ?2, ?3, unixepoch())
+             ON CONFLICT(chat, user) DO UPDATE SET message = excluded.message, created_at = unixepoch()",
+            params![chat, user, message],
+        )?;
+        Ok(())
+    }
+
+    /// 销账：该用户已确认解禁（或确认从未被禁）。
+    ///
+    /// # Errors
+    /// SQL 执行失败。
+    pub fn mute_clear(&self, chat: i64, user: i64) -> Result<(), StoreError> {
+        self.conn.lock().expect("store lock").execute(
+            "DELETE FROM mutes WHERE chat = ?1 AND user = ?2",
+            params![chat, user],
+        )?;
+        Ok(())
+    }
+
+    /// 某个群里所有「被我们禁言过、且还没销账」的用户 id。
+    ///
+    /// # Errors
+    /// SQL 执行失败。
+    pub fn mutes_for_chat(&self, chat: i64) -> Result<Vec<i64>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare("SELECT user FROM mutes WHERE chat = ?1 ORDER BY user")?;
+        let rows = stmt.query_map(params![chat], |row| row.get::<_, i64>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// 全部待解禁名单（启动全局兜底用）：`(chat, user)` 按群、用户升序。
+    ///
+    /// # Errors
+    /// SQL 执行失败。
+    pub fn all_mutes(&self) -> Result<Vec<(i64, i64)>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = conn.prepare("SELECT chat, user FROM mutes ORDER BY chat, user")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// 写入/覆盖一局的快照。
@@ -884,5 +953,22 @@ mod tests {
         assert_eq!(events, vec![(1, "a".to_string()), (2, "b".to_string())]);
         store.delete("g1").expect("delete");
         assert!(store.events("g1").expect("events").is_empty());
+    }
+
+    #[test]
+    fn mute_ledger_roundtrip_and_idempotent() {
+        let store = Store::open_in_memory().expect("memory");
+        store.mute_upsert(-100, 7, Some(11)).expect("插入");
+        store.mute_upsert(-100, 7, Some(12)).expect("覆盖");
+        store.mute_upsert(-100, 9, None).expect("插入");
+        store.mute_upsert(-200, 3, None).expect("别的群");
+        assert_eq!(store.mutes_for_chat(-100).expect("查"), vec![7, 9]);
+        assert_eq!(
+            store.all_mutes().expect("全量"),
+            vec![(-200, 3), (-100, 7), (-100, 9)]
+        );
+        store.mute_clear(-100, 7).expect("销账");
+        assert_eq!(store.mutes_for_chat(-100).expect("查"), vec![9]);
+        store.mute_clear(-100, 7).expect("重复销账不报错");
     }
 }

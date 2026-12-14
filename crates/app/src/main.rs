@@ -38,7 +38,7 @@ use werewolf_app::{
 };
 use werewolf_store::Store;
 use werewolf_tg::telegram::PollRegistry;
-use werewolf_tg::{TeloxidePort, join_link, parse_start};
+use werewolf_tg::{BotPort, TeloxidePort, join_link, parse_start};
 
 /// 每个群的房间句柄。
 type Rooms = Arc<Mutex<HashMap<i64, RoomHandle>>>;
@@ -353,9 +353,20 @@ async fn run() -> Result<()> {
         );
     }
     info!(ai = ai_ready, fill = config.ai.fill_empty_seats, "AI 装配");
+    // 禁言台账：挂在端口上（每次禁言先记账），并按上次进程残留做一次全局兜底解禁。
+    let ledger: Arc<dyn werewolf_tg::MuteLedger> =
+        Arc::new(werewolf_app::SqliteLedger::new(Arc::clone(&store)));
+    sweep_stale_mutes(
+        bot.clone(),
+        rt.clone(),
+        Arc::clone(&store),
+        &ledger,
+        &config,
+    );
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
-        let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls));
+        let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls))
+            .with_ledger(Arc::clone(&ledger));
         let restore = werewolf_app::room::restore_from_store(&store, *chat).map(|mut data| {
             // 天数上限/规则以当前配置为准：快照可能来自演示局（max_days=1），不该污染正式局。
             data.max_days = config.game.max_days;
@@ -578,6 +589,53 @@ async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
         "本群没有进行中的对局。".to_string()
     };
     let _ = answer.text(text).await;
+}
+
+/// 启动兜底：把上一轮进程遗留在台账里的「可能仍被禁言」的人逐个解禁。
+///
+/// 场景：进程被 `kill -9`/断电，上一轮刚下发禁言、还没来得及解。台账是 SQLite
+/// 落盘的，重启后仍能看到这些人；这里对每个 `(chat, user)`：
+///
+/// 1. 读真实状态（`getChatMember`）：已是「能发言」→ 直接销账，不做多余调用；
+/// 2. 确实被限制 → 解禁一次，成功才销账（失败保留，下次启动再试）。
+///
+/// 不在允许列表里的群也会被清——那是我们自己写的账，欠的债必须还。
+fn sweep_stale_mutes(
+    bot: Bot,
+    rt: tokio::runtime::Handle,
+    store: Arc<Store>,
+    ledger: &Arc<dyn werewolf_tg::MuteLedger>,
+    config: &werewolf_app::Config,
+) {
+    let pending = store.all_mutes().unwrap_or_else(|err| {
+        warn!(%err, "读取禁言台账失败，跳过启动兜底解禁");
+        Vec::new()
+    });
+    if pending.is_empty() {
+        info!("禁言台账为空：上次进程没有遗留禁言");
+        return;
+    }
+    let mut port = TeloxidePort::new(bot, rt, Arc::new(Mutex::new(HashMap::new())))
+        .with_ledger(Arc::clone(ledger));
+    let mut freed = 0usize;
+    for (chat, user) in &pending {
+        if let Some(state) = port.member_voice(*chat, *user) {
+            if state.can_speak {
+                ledger.clear(*chat, *user);
+                continue;
+            }
+        }
+        port.restrict_text(*chat, *user, true);
+        ledger.clear(*chat, *user);
+        freed += 1;
+        if !config.telegram.allowed_chats.contains(chat) {
+            warn!(chat, user, "台账里的群不在允许列表，仍已解禁");
+        }
+    }
+    info!(
+        total = pending.len(),
+        freed, "启动兜底：已按台账解除遗留禁言"
+    );
 }
 
 /// 失败后的下一次退避秒数（从 2 秒起翻倍，封顶 60 秒）。

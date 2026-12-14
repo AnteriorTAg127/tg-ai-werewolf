@@ -1355,3 +1355,58 @@ fn board_shows_current_night_stage() {
     let text = twelve.render_board(Some(30));
     assert!(text.contains("黑夜 · 守卫行动"), "{text}");
 }
+
+#[test]
+fn reconcile_forces_real_state_for_every_seat() {
+    let mut t = Table::new(
+        werewolf_core::by_id("six").expect("six"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    for seat in 1..=6 {
+        t.seat(seat, user_of(seat)).expect("入座");
+    }
+    t.start(3).expect("开局");
+    // 模拟「进程重启后 VoiceEngine 记忆全丢」：恢复出来的 Table 会以为全员可发言。
+    let (muted, freed) = t.reconcile_voice();
+    assert_eq!(muted, 6, "夜里全员禁言");
+    assert_eq!(freed, 0);
+    // 六个座位都真发了一次禁言（不看记忆）。
+    let bot = t.port();
+    for seat in 1..=6 {
+        assert!(
+            restrict_of(bot, user_of(seat)).contains(&false),
+            "{seat} 号应被下发禁言，实际 {:?}",
+            restrict_of(bot, user_of(seat))
+        );
+    }
+}
+
+#[test]
+fn reconcile_frees_only_current_speaker_when_speaking() {
+    let mut t = table(); // nine：入夜
+    // 推进到白天发言阶段
+    while t.state().phase() == Phase::Night {
+        let _ = t.advance();
+    }
+    while matches!(t.state().phase(), Phase::Dawn | Phase::LastWords) {
+        let _ = t.advance();
+    }
+    assert_eq!(t.state().phase(), Phase::Speaking, "应进入发言人轮次");
+    let (muted, freed) = t.reconcile_voice();
+    assert_eq!(freed, 1, "只有当前发言人被解禁");
+    assert_eq!(muted, 8, "其余 8 人禁言");
+    let bot = t.port();
+    let speaker = t.state().speaker().expect("有发言人");
+    assert_eq!(restrict_of(bot, user_of(speaker)).last(), Some(&true));
+    for seat in 1..=9 {
+        if seat != speaker {
+            assert_eq!(
+                restrict_of(bot, user_of(seat)).last(),
+                Some(&false),
+                "{seat} 号应被禁言"
+            );
+        }
+    }
+}

@@ -18,7 +18,7 @@ pub mod vote_poll;
 
 pub use commands::{AdminPlayerPolicy, Command, CommandOutcome};
 pub use deeplink::{StartCommand, join_link, parse_start};
-pub use port::{BotPort, ChatId, MessageId, PollId, UserId};
+pub use port::{BotPort, ChatId, MemberVoice, MessageId, MuteLedger, NullLedger, PollId, UserId};
 pub use table::{HandleMessage, Table, TableRestore, VoteMode};
 pub use telegram::TeloxidePort;
 pub use vote_poll::{PollPlan, PollVotes};
