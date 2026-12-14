@@ -233,9 +233,13 @@ fn night_broadcast_order_matches_astr() {
     let mut per_night: std::collections::BTreeMap<u32, Vec<usize>> =
         std::collections::BTreeMap::new();
     for text in room.table().port().pub_texts.iter() {
+        // 只认「第 N 夜」，跳过同一文案族的「第 N 夜开始（每段限时…）」开场提示。
         let Some(rest) = text.strip_prefix("🌙 第 ") else {
             continue;
         };
+        if rest.contains("夜开始") {
+            continue;
+        }
         let Some((day, tail)) = rest.split_once(' ') else {
             continue;
         };
