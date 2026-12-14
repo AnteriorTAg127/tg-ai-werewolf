@@ -387,6 +387,7 @@ main{padding-top:0}
     <div class="rail-foot">
       <div><span id="dot" class="dot"></span> <span id="conn">连接中…</span></div>
       <div id="foot-meta">v— · 运行 —</div>
+<div id="mutes-hint" data-testid="mutes-hint" hidden style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;color:var(--dim);font-size:11px;line-height:1.5"><b style="color:var(--fg)">待解禁 <span id="mutes-count">0</span> 人</b><br><span style="color:var(--dim)">断电重启后会自动按这张台账解禁</span><div id="mutes-list" style="margin-top:4px;font-family:var(--mono);font-size:10.5px;word-break:break-all"></div></div>
       <div id="ai-hint" data-testid="ai-hint" hidden style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;color:var(--dim);font-size:11px;line-height:1.5">AI 未启用：未读到 LLM_API_KEY<br><span style="color:var(--dim)">只影响 AI 补位 / 全 AI 演示</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
         <button class="btn ghost icon" id="btn-token" title="设置访问令牌">令牌</button>
@@ -926,6 +927,12 @@ async function refresh() {
     state.adminEnabled = !!h.admin;
     setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
     $("ai-hint").hidden = !!h.ai_key;
+    const mutes = Array.isArray(h.mutes_pending) ? h.mutes_pending : [];
+    $("mutes-hint").hidden = mutes.length === 0;
+    setText($("mutes-count"), String(mutes.length));
+    const ml = $("mutes-list");
+    ml.replaceChildren();
+    for (const m of mutes.slice(0, 12)) ml.append(el("div", "", "群 " + m.chat + " · 用户 " + m.user));
     setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
     loadStats();
     state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));

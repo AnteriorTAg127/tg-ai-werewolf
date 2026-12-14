@@ -220,9 +220,15 @@ fn build_healthz(state: &App) -> serde_json::Value {
             })
         })
         .collect();
+    // 禁言台账：待解禁名单（谁被我们禁言过、进程还没销账）。
+    let mut mutes: Vec<serde_json::Value> = Vec::new();
+    for (chat, user) in state.store.all_mutes().unwrap_or_default() {
+        mutes.push(serde_json::json!({ "chat": chat, "user": user }));
+    }
     serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "mutes_pending": mutes,
         "admin": state.admin.is_some(),
         "uptime_sec": state.started.elapsed().as_secs(),
         "now": now,
@@ -680,6 +686,37 @@ mod tests {
         assert_eq!(value["games"][0]["board"], "six");
         assert_eq!(value["games"][0]["players"], 2);
         assert_eq!(value["games"][0]["day"], 2);
+        assert_eq!(value["mutes_pending"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn index_exposes_mutes_card() {
+        let html = include_str!("index.html");
+        for needle in ["mutes-hint", "mutes-count", "mutes-list", "mutes_pending"] {
+            assert!(html.contains(needle), "面板缺少 {needle}");
+        }
+    }
+
+    #[test]
+    fn healthz_lists_pending_mutes() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        store.mute_upsert(-100, 7, Some(1)).expect("arm");
+        store.mute_upsert(-100, 9, None).expect("arm");
+        let state = App {
+            store,
+            started: std::time::Instant::now(),
+            token: "t".to_string(),
+            expose_ai_prompts: false,
+            admin: None,
+        };
+        let value = build_healthz(&state);
+        assert_eq!(
+            value["mutes_pending"],
+            serde_json::json!([
+                { "chat": -100, "user": 7 },
+                { "chat": -100, "user": 9 }
+            ])
+        );
     }
 
     #[test]
