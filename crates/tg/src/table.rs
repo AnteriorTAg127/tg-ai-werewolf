@@ -1192,7 +1192,7 @@ impl<P: BotPort> Table<P> {
     /// 按**真实状态**对齐禁言：toward-lock 一律禁言全部未豁免玩家（不论我们以为他们是什么状态），
     /// toward-unlock 先解禁再按当前阶段重新施加。
     ///
-    /// 与常规 [`Table::flush_after_action`] 的区别：VoiceEngine 的记忆可能已经和 Telegram
+    /// 与常规 `flush_after_action` 的区别：VoiceEngine 的记忆可能已经和 Telegram
     /// 实际不同步（重启/崩溃/手动改权限），这里不看记忆、全部重发一次。
     /// 返回 `(下发禁言, 下发解禁)` 次数。
     pub fn reconcile_voice(&mut self) -> (usize, usize) {

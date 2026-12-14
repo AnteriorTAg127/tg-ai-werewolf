@@ -106,8 +106,7 @@ pub trait BotPort {
         None
     }
 
-    /// 发起一轮「按真实状态对齐」：返回 `true` 表示需要调用方随后调用
-    /// [`BotPort::begin_reconcile`] 拿成员列表重算。默认不支持。
+    /// 是否支持批量读取成员列表（默认不支持；纠偏走逐人 `member_voice`）。
     fn supports_member_list(&self) -> bool {
         false
     }
