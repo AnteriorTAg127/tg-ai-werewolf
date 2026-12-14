@@ -670,6 +670,7 @@ mod tests {
             roles: "{}".to_string(),
             votes: "[]".to_string(),
             winner: None,
+            ai_seats: "[]".to_string(),
         };
         store.save(&snapshot).expect("save");
         let state = App {
@@ -775,6 +776,7 @@ mod tests {
                 roles: "{}".into(),
                 votes: "[]".into(),
                 winner: None,
+                ai_seats: "[]".to_string(),
             })
             .expect("save");
         store
@@ -834,6 +836,7 @@ mod tests {
                 roles: "{}".into(),
                 votes: "[]".into(),
                 winner: None,
+                ai_seats: "[]".to_string(),
             })
             .expect("save");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -929,6 +932,7 @@ mod tests {
             roles: r#"{"1":"狼人","2":"村民"}"#.to_string(),
             votes: "[]".to_string(),
             winner: Some("good".to_string()),
+            ai_seats: "[]".to_string(),
         };
         snap.game_id = "done".to_string();
         store.save(&snap).expect("save");
@@ -1074,6 +1078,7 @@ mod tests {
                     roles: "{}".to_string(),
                     votes: "[]".to_string(),
                     winner: None,
+                    ai_seats: "[]".to_string(),
                 })
                 .expect("save");
         }
@@ -1177,6 +1182,7 @@ mod tests {
                 roles: "{}".to_string(),
                 votes: "[]".to_string(),
                 winner: None,
+                ai_seats: "[]".to_string(),
             })
             .expect("save");
     }
@@ -1214,6 +1220,7 @@ mod tests {
                 roles: "{}".into(),
                 votes: "[]".into(),
                 winner: None,
+                ai_seats: "[]".to_string(),
             })
             .expect("save");
         store.append_event("g1", 1, "\"GameStarted\"").expect("ev");

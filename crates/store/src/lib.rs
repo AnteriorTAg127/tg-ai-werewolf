@@ -70,6 +70,9 @@ pub struct Snapshot {
     /// 当前投票 JSON 数组 `[[from,to]]`（面板实时计票）。
     #[serde(default)]
     pub votes: String,
+    /// AI 占用的座位 JSON 数组（恢复时必须还原，否则 AI 座位凭空消失）。
+    #[serde(default)]
+    pub ai_seats: String,
 }
 
 /// 持久化句柄。
@@ -200,6 +203,10 @@ impl Store {
                 "ALTER TABLE games ADD COLUMN votes TEXT NOT NULL DEFAULT '[]';",
             ),
             ("winner", "ALTER TABLE games ADD COLUMN winner TEXT;"),
+            (
+                "ai_seats",
+                "ALTER TABLE games ADD COLUMN ai_seats TEXT NOT NULL DEFAULT '[]';",
+            ),
         ] {
             let exists: bool = conn
                 .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = ?1")?
@@ -277,8 +284,8 @@ impl Store {
     /// SQL 执行失败。
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.conn.lock().expect("store lock").execute(
-            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, started_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, unixepoch(), unixepoch())
+            "INSERT INTO games (game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, unixepoch(), unixepoch())
              ON CONFLICT(game_id) DO UPDATE SET
                  chat = excluded.chat,
                  board_id = excluded.board_id,
@@ -293,6 +300,7 @@ impl Store {
                  roles = excluded.roles,
                  votes = excluded.votes,
                  winner = excluded.winner,
+                 ai_seats = excluded.ai_seats,
                  updated_at = unixepoch()",
             params![
                 snapshot.game_id,
@@ -309,6 +317,7 @@ impl Store {
                 snapshot.roles,
                 snapshot.votes,
                 snapshot.winner,
+                snapshot.ai_seats,
             ],
         )?;
         Ok(())
@@ -321,7 +330,7 @@ impl Store {
     pub fn load(&self, game_id: &str) -> Result<Snapshot, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats
              FROM games WHERE game_id = ?1",
         )?;
         let snapshot = stmt.query_row([game_id], |row| {
@@ -340,6 +349,7 @@ impl Store {
                 roles: row.get(11)?,
                 votes: row.get(12)?,
                 winner: row.get(13)?,
+                ai_seats: row.get(14).unwrap_or_else(|_| "[]".to_string()),
             })
         })?;
         Ok(snapshot)
@@ -352,7 +362,7 @@ impl Store {
     pub fn for_chat(&self, chat: i64) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats
              FROM games WHERE chat = ?1 ORDER BY updated_at DESC, rowid DESC",
         )?;
         let rows = stmt.query_map([chat], snapshot_from_row)?;
@@ -366,7 +376,7 @@ impl Store {
     pub fn latest_for_chat(&self, chat: i64) -> Result<Option<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats
              FROM games WHERE chat = ?1 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
         )?;
         let mut rows = stmt.query([chat])?;
@@ -383,7 +393,7 @@ impl Store {
     pub fn all(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats
              FROM games ORDER BY rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -402,6 +412,7 @@ impl Store {
                 roles: row.get(11)?,
                 votes: row.get(12)?,
                 winner: row.get(13)?,
+                ai_seats: row.get(14).unwrap_or_else(|_| "[]".to_string()),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -507,7 +518,7 @@ impl Store {
     pub fn unfinished(&self) -> Result<Vec<Snapshot>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = conn.prepare(
-            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner
+            "SELECT game_id, chat, board_id, phase, max_days, day, actions, users, deadline_at, sheriff, alive, roles, votes, winner, ai_seats
              FROM games WHERE phase != 'finished' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -526,6 +537,7 @@ impl Store {
                 roles: row.get(11)?,
                 votes: row.get(12)?,
                 winner: row.get(13)?,
+                ai_seats: row.get(14).unwrap_or_else(|_| "[]".to_string()),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -693,6 +705,7 @@ fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
         roles: row.get(11)?,
         votes: row.get(12)?,
         winner: row.get(13)?,
+        ai_seats: row.get(14).unwrap_or_else(|_| "[]".to_string()),
     })
 }
 
@@ -738,6 +751,7 @@ mod tests {
             roles: "{}".to_string(),
             votes: "[]".to_string(),
             winner: None,
+            ai_seats: "[]".to_string(),
         }
     }
 

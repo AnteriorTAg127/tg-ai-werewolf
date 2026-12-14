@@ -650,6 +650,30 @@ impl GameState {
         self.sheriff_enabled
     }
 
+    /// 警徽模式（配置透传/换局保留用）。
+    #[must_use]
+    pub fn badge_mode(&self) -> BadgeMode {
+        self.badge_mode
+    }
+
+    /// 警长票权（配置透传/换局保留用）。
+    #[must_use]
+    pub fn sheriff_weight(&self) -> u32 {
+        self.sheriff_weight
+    }
+
+    /// 警长发言顺序（A1）。
+    #[must_use]
+    pub fn sheriff_order(&self) -> SheriffOrder {
+        self.sheriff_order
+    }
+
+    /// 警徽是否自动移交（A2）。
+    #[must_use]
+    pub fn sheriff_badge_auto(&self) -> bool {
+        self.badge_auto
+    }
+
     /// 上警候选人（报名阶段结束后到投票结束前有效）。
     #[must_use]
     pub fn sheriff_candidates(&self) -> &[Seat] {
@@ -838,10 +862,12 @@ impl GameState {
     // ---- 大厅 ----
 
     fn do_join(&mut self, seat: Seat) -> Result<(), GameError> {
-        if self.started {
+        // 终局（Finished）之后的空档等价于大厅：局已经打完，谁都可以重新占座。
+        // 只放行入座/离座，开局仍由 `do_start` 走 `reset_round`。
+        if self.started && self.phase != Phase::Finished {
             return Err(GameError::AlreadyStarted);
         }
-        if self.phase != Phase::Lobby {
+        if !matches!(self.phase, Phase::Lobby | Phase::Finished) {
             return Err(self.fail(Phase::Lobby));
         }
         if seat == 0 || seat > MAX_SEATS {
@@ -879,6 +905,13 @@ impl GameState {
             self.emit(Visibility::Public, "leave", format!("{seat} 号离开大厅"));
             return Ok(());
         }
+        if self.phase == Phase::Finished {
+            // 终局后的空档：座位真的释放（新人才能补进来），同时清理该座位的
+            // 一切残留（警长/上警/PK/待开枪/投票），否则会留下悬空引用把局卡死。
+            self.farewell_leave(seat);
+            self.emit(Visibility::Public, "leave", format!("{seat} 号离场"));
+            return Ok(());
+        }
         if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
             p.left = true;
             p.alive = false;
@@ -895,6 +928,36 @@ impl GameState {
         }
         self.last_words.retain(|s| *s != seat);
         Ok(())
+    }
+
+    /// 玩家彻底离开这张桌子：释放座位并清掉所有指向他的残留状态。
+    ///
+    /// 悬空引用（`pending_hunter`/`pending_badge`/`sheriff`/上警名单/PK 名单/票箱）
+    /// 会让 `advance` 永远卡在「等 4 号开枪」这类分支上，必须一并清掉。
+    fn farewell_leave(&mut self, seat: Seat) {
+        if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
+            p.alive = false;
+            p.can_vote = false;
+            p.left = true;
+        }
+        self.players.retain(|p| p.seat != seat);
+        if self.speaker == Some(seat) {
+            self.speaker = None;
+        }
+        self.speaking.retain(|s| *s != seat);
+        self.last_words.retain(|s| *s != seat);
+        self.sheriff_candidates.retain(|s| *s != seat);
+        self.pk.retain(|s| *s != seat);
+        if self.sheriff == Some(seat) {
+            self.sheriff = None;
+        }
+        if self.pending_hunter == Some(seat) {
+            self.pending_hunter = None;
+        }
+        if self.pending_badge == Some(seat) {
+            self.pending_badge = None;
+        }
+        self.votes.retain(|v| v.seat != seat);
     }
 
     fn do_start(&mut self, seed: u64) -> Result<(), GameError> {

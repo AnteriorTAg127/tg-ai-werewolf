@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
         votes: r#"[[3,2],[5,2],[8,2],[1,1],[7,1]]"#.into(),
         winner: None,
+        ai_seats: "[]".to_string(),
     })?;
     let events = [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),
@@ -80,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roles: r#"{"1":"狼人","2":"狼人","3":"预言家","4":"女巫","5":"猎人","6":"守卫","7":"平民","8":"平民","9":"平民"}"#.into(),
         votes: "[]".into(),
         winner: Some("wolf".into()),
+        ai_seats: "[]".to_string(),
     })?;
     store.save(&werewolf_store::Snapshot {
         game_id: "demo-good".into(),
@@ -96,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         votes: "[]".into(),
         roles: r#"{"1":"狼人","2":"预言家","3":"女巫","4":"猎人","5":"平民","6":"平民"}"#.into(),
         winner: Some("good".into()),
+        ai_seats: "[]".to_string(),
     })?;
     for (seq, kind, text, vis) in [
         (1, "GameStarted", "第 1 天开始 · 9 人标准局", r#""Public""#),

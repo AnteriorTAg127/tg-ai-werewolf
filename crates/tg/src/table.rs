@@ -149,6 +149,8 @@ pub struct TableRestore {
     pub side_rules: werewolf_core::SideRules,
     /// 投票介质。
     pub vote_mode: VoteMode,
+    /// AI 占用的座位（恢复时必须还原，否则 `reset_round` 会把它们丢掉）。
+    pub ai_seats: BTreeSet<Seat>,
 }
 
 /// 夜段中文标签（状态板用，不含身份）。
@@ -206,16 +208,19 @@ impl<P: BotPort> Table<P> {
         );
         state.set_side_rules(restore.side_rules);
         let vote_mode = restore.vote_mode;
+        // AI 座位没有 Telegram 用户，不进 VoiceEngine；但必须登记进 `ai_seats`，
+        // 否则「人齐了」的判定与 `reset_round` 的座位收集都会漏掉它们。
         let voice = VoiceEngine::new(restore.users.keys().copied().collect())
             .with_max_messages(restore.max_messages);
         let users = restore.users;
+        let ai_seats = restore.ai_seats;
         let chat = restore.chat;
         let max_messages = restore.max_messages;
         let mut table = Table {
             chat,
             state,
             voice,
-            ai_seats: BTreeSet::new(),
+            ai_seats,
             users,
             port,
             warnings: BTreeMap::new(),
@@ -563,6 +568,19 @@ impl<P: BotPort> Table<P> {
     /// 一局结束后回到大厅：保留座位/AI/配置，重开一份干净状态，便于“原班人马再来一局”。
     fn reset_round(&mut self) {
         let board = self.state.board().clone();
+        // 换局必须把「配置态」原样搬过去：`replay_with` 只还原板子/天数/夜间规则/PK 细则，
+        // `sheriff_enabled`、`badge_mode`、`sheriff_weight`、`sheriff_order`、`badge_auto`、
+        // `pk_enabled` 都会回落成默认值——第 2 局起就会静默变成「没有警长竞选」。
+        let (sheriff_on, badge_mode, weight) = (
+            self.state.sheriff_enabled(),
+            self.state.badge_mode(),
+            self.state.sheriff_weight(),
+        );
+        let (sheriff_order, badge_auto, pk_on) = (
+            self.state.sheriff_order(),
+            self.state.sheriff_badge_auto(),
+            self.state.pk_enabled(),
+        );
         // 座位保留：把已入座的玩家重新「登记」进新状态（Join 动作），
         // 否则核心状态机会认为大厅是空的（EmptyLobby）。
         let mut seats: std::collections::BTreeSet<Seat> = self.users.keys().copied().collect();
@@ -579,6 +597,10 @@ impl<P: BotPort> Table<P> {
             &joins,
         );
         state.set_side_rules(self.state.side_rules());
+        state.set_sheriff(sheriff_on, badge_mode, weight);
+        state.set_sheriff_order(sheriff_order);
+        state.set_sheriff_badge_auto(badge_auto);
+        state.set_pk_enabled(pk_on);
         // 兜底：`users` 里有、状态机里却没有的座位补一条 Join，
         // 否则这些人的离座/踢出会被核心当成 UnknownSeat，永远下不来。
         for seat in self.users.keys().copied() {
@@ -587,12 +609,28 @@ impl<P: BotPort> Table<P> {
             }
         }
         self.state = state;
-        let seats: Vec<Seat> = self.users.keys().copied().collect();
+        let mut seats: Vec<Seat> = self.users.keys().copied().collect();
+        seats.extend(self.ai_seats.iter().copied());
+        seats.sort_unstable();
+        seats.dedup();
         self.voice = VoiceEngine::new(seats).with_max_messages(self.max_messages);
         self.poll = None;
         self.board = None;
         self.warnings.clear();
         self.sheriff_hinted = false;
+        // 上一局终局把所有真人禁言了；新大厅里必须全部放开，否则
+        // `VoiceEngine` 记着「已解禁」而 Telegram 侧仍是禁言，玩家永远说不话。
+        // 只动记忆（`restore_all` 只给「记账为禁言中」的座位下发解禁），不会出现
+        // 「大厅两人同时可发言」——真正的解禁动作仍由随后的 `flush_after_action` 下发。
+        let chat = self.chat;
+        let users = &self.users;
+        let mut bridge = SeatBridge {
+            port: &mut self.port,
+            chat,
+            users,
+            exempt: &self.exempt,
+        };
+        self.voice.restore_all(&mut bridge);
     }
 
     /// 设置管理员入座策略（`admin_player_policy`）。
@@ -628,7 +666,8 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 已开局、重复入座、座位越界或被占、大厅满、引擎拒绝时返回人话原因。
     pub fn join_as_player(&mut self, user: UserId, seat: Option<Seat>) -> Result<Seat, String> {
-        if self.state.phase() != Phase::Lobby {
+        // 大厅、以及**终局之后的空档**都允许入座：否则打完一局后想换人的只能干等。
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return Err("本局已经开始，等下一局再来。".to_string());
         }
         if let Some(existing) = self.seat_of(user) {
@@ -641,7 +680,7 @@ impl<P: BotPort> Table<P> {
             Some(s) if self.users.contains_key(&s) => return Err(format!("{s} 号已被占用。")),
             Some(s) => s,
             None => (1..=seats)
-                .find(|s| !self.users.contains_key(s))
+                .find(|s| !self.users.contains_key(s) && !self.ai_seats.contains(s))
                 .ok_or_else(|| format!("大厅已满（{seats} 人）。"))?,
         };
         self.seat(seat, user).map_err(|err| err.zh().to_string())?;
@@ -870,7 +909,7 @@ impl<P: BotPort> Table<P> {
         if !is_admin {
             return CommandOutcome::Refused("只有管理员能加 AI 玩家。".to_string());
         }
-        if self.state.phase() != Phase::Lobby {
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("只能在开局前加 AI。".to_string());
         }
         let seat = match seat {
@@ -893,7 +932,7 @@ impl<P: BotPort> Table<P> {
         if !is_admin {
             return CommandOutcome::Refused("只有管理员能移出 AI。".to_string());
         }
-        if self.state.phase() != Phase::Lobby {
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("只能在开局前移出 AI。".to_string());
         }
         if !self.ai_seats.contains(&seat) {
@@ -1137,6 +1176,10 @@ impl<P: BotPort> Table<P> {
         if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("只能在开局前踢人。".to_string());
         }
+        if !self.users.contains_key(&seat) && self.ai_seats.contains(&seat) {
+            // AI 座位没有 Telegram 用户：走同一条撤座路径，只是不私聊。
+            return self.command_kick_ai(is_admin, seat);
+        }
         let Some(user) = self.users.get(&seat).copied() else {
             return CommandOutcome::Refused(format!("{seat} 号没有玩家。"));
         };
@@ -1160,7 +1203,7 @@ impl<P: BotPort> Table<P> {
         if !self.demo_allowed {
             return CommandOutcome::Refused("演示局未开启（ai.demo_mode = false）。".to_string());
         }
-        if self.state.phase() != Phase::Lobby {
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("当前不是大厅阶段。".to_string());
         }
         let filled = match self.fill_with_ai(usize::MAX) {
@@ -1196,6 +1239,39 @@ impl<P: BotPort> Table<P> {
             exempt: &self.exempt,
         };
         voice.restore_all(&mut bridge)
+    }
+
+    /// 恢复态的**首拍**对齐：只解禁，不再重新禁言。
+    ///
+    /// 崩溃/断电重启时上一轮留下的限制状态无人清理，`sweep_stale_mutes` 会按台账
+    /// 解禁，但房间线程的首拍若再按阶段 `reconcile_voice`，会把解禁又盖回去
+    /// （`Night`/`Voting`/`Finished` 全禁），玩家直到管理员手动 `/unlock-all` 都出不来。
+    /// 所以恢复后的第一次对齐走这一条：**所有人先放开**，之后由正常流程
+    /// （阶段推进 / 下一条消息）重新收权——多放几秒的发言权，比永久禁言安全得多。
+    #[must_use]
+    pub fn release_all_on_restore(&mut self) -> usize {
+        let chat = self.chat;
+        let users = &self.users;
+        let voice = &mut self.voice;
+        // 记忆里没记过的座位 `restore_all` 不会碰，所以先按真实用户全量下发一次解禁，
+        // 再把 VoiceEngine 的记忆整体归零（`enter` 之后会按阶段收权）。
+        let mut released = 0usize;
+        for (seat, user) in users.iter() {
+            if self.exempt.contains(user) {
+                continue;
+            }
+            self.port.restrict_text(chat, *user, true);
+            released += 1;
+            let _ = seat;
+        }
+        let mut bridge = SeatBridge {
+            port: &mut self.port,
+            chat,
+            users,
+            exempt: &self.exempt,
+        };
+        voice.restore_all(&mut bridge);
+        released
     }
 
     /// 按**真实状态**对齐禁言：toward-lock 一律禁言全部未豁免玩家（不论我们以为他们是什么状态），
@@ -1467,6 +1543,12 @@ impl<P: BotPort> Table<P> {
             // 按钮已在上面统一发出（见 use_poll 分支上方的 send_buttons）。
             0
         };
+        // 上一场 Poll 没关就覆盖会让群里那个按钮永远可点、回票被静默丢弃。
+        if let Some(old) = self.poll.take() {
+            if old.id != 0 {
+                self.port.stop_poll(self.chat, old.id);
+            }
+        }
         self.poll = Some(PollSession {
             id,
             plan: plan.clone(),
@@ -1539,9 +1621,14 @@ impl<P: BotPort> Table<P> {
 
     /// 按**座位**记票（AI 座位没有 Telegram 用户，走这条）。
     pub fn record_poll_answer_seat(&mut self, seat: Seat, choices: &[usize]) -> bool {
+        let phase = self.state.phase();
         let Some(session) = self.poll.as_mut() else {
             return false;
         };
+        // 上一阶段残留的按钮点回来：票属于旧场，直接丢弃。
+        if session.phase != phase {
+            return false;
+        }
         session.votes.record(seat, choices, &session.plan).is_some()
     }
 

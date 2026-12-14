@@ -180,6 +180,8 @@ pub struct RestoreData {
     pub game_id: String,
     /// 投票介质（`vote.mode`）。
     pub vote_mode: werewolf_tg::VoteMode,
+    /// AI 占用的座位（崩溃恢复后必须还原，否则 AI 座位凭空消失）。
+    pub ai_seats: Vec<Seat>,
 }
 
 /// 持久化配置：一个共享的 store + 可选的恢复数据。
@@ -237,6 +239,8 @@ pub struct Room<P: BotPort> {
     announced_night: Option<u32>,
     /// 本轮启动是否已做过一次「按真实状态对齐禁言」。
     voice_reconciled: bool,
+    /// 本房间是否来自快照恢复（首拍禁言策略不同）。
+    restored: bool,
 }
 
 /// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
@@ -298,6 +302,7 @@ impl<P: BotPort> Room<P> {
             announced_vote: None,
             announced_night: None,
             voice_reconciled: false,
+            restored: false,
         }
     }
 
@@ -350,8 +355,49 @@ impl<P: BotPort> Room<P> {
             return;
         }
         self.voice_reconciled = true;
+        if self.restored {
+            // 崩溃恢复：只解禁，不按阶段重新禁言。否则「启动兜底刚解完 → 首拍又全禁」，
+            // Finished 态没人 `/unlock-all` 就会永久禁言。
+            let released = self.table.release_all_on_restore();
+            // 放开之后立刻按阶段**收权**——此时 phase 仍是来时的阶段（我们是先解禁再收权，
+            // 顺序不再是「先全禁再解禁」，不会出现解了又禁回去的死循环）。
+            let (muted, freed) = self.table.reconcile_voice();
+            tracing::info!(
+                muted,
+                freed,
+                released,
+                "恢复态首拍：先全量解禁，再按阶段收权"
+            );
+            return;
+        }
         let (muted, freed) = self.table.reconcile_voice();
         tracing::info!(muted, freed, "启动禁言纠偏完成（按真实状态重发全部权限）");
+    }
+
+    /// AI 猎人：超时即按 AI 决策开枪（失败则放弃），保证局能继续。
+    fn ai_shoot_or_pass(&mut self, hunter: Seat) {
+        // 规则回退：带走「当前存活且最可疑」的一个人——AI 没有推理时取第一个非猎人座位，
+        // 至少保证局能推进（真正的 LLM 决策留给后续版本的 `AiRunner`）。
+        let target = self
+            .table
+            .state()
+            .alive_seats()
+            .into_iter()
+            .find(|seat| *seat != hunter);
+        let action = werewolf_core::Action::HunterShoot {
+            seat: hunter,
+            target,
+        };
+        if let Err(err) = self.table.act(None, action) {
+            tracing::warn!(hunter, ?err, "AI 猎人开枪失败，改为放弃");
+            let _ = self.table.act(
+                None,
+                werewolf_core::Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        }
     }
 
     /// 当前局面的快照行（持久化 / 测试用）。
@@ -381,6 +427,8 @@ impl<P: BotPort> Room<P> {
             votes: serde_json::to_string(&self.table.current_votes())
                 .unwrap_or_else(|_| "[]".to_string()),
             users: serde_json::to_string(self.table.users()).unwrap_or_else(|_| "{}".to_string()),
+            ai_seats: serde_json::to_string(self.table.ai_seats())
+                .unwrap_or_else(|_| "[]".to_string()),
             deadline_at: self.deadline().map(|d| {
                 let now = std::time::SystemTime::now();
                 let left = d.saturating_duration_since(std::time::Instant::now());
@@ -559,6 +607,7 @@ impl<P: BotPort> Room<P> {
                 max_messages: data.max_messages,
                 side_rules: data.side_rules,
                 vote_mode: data.vote_mode,
+                ai_seats: data.ai_seats.iter().copied().collect(),
             },
             &data.actions,
             port,
@@ -599,6 +648,7 @@ impl<P: BotPort> Room<P> {
             announced_vote: None,
             announced_night: None,
             voice_reconciled: false,
+            restored: true,
         }
     }
 
@@ -709,8 +759,10 @@ impl<P: BotPort> Room<P> {
     /// 两个入口都要走：群里 `/start`（管理员）与**私聊 `/start`**（被禁言的玩家，唯一能
     /// 自主开局的通道）。补位后 `users + ai_seats == seats`，非管理员的开局门槛才满足。
     fn fill_ai_before_start(&mut self, text: &str) {
+        // 终局后的空档同样适用：`/start` 会先 `reset_round` 回大厅，
+        // 若不在这里补位，非管理员在终局后永远开不了新局。
         if !self.ai_fill
-            || self.table.state().phase() != Phase::Lobby
+            || !matches!(self.table.state().phase(), Phase::Lobby | Phase::Finished)
             || !matches!(commands::parse(text), Some(Command::Start))
         {
             return;
@@ -943,6 +995,14 @@ impl<P: BotPort> Room<P> {
             return None;
         }
         self.announce_countdown();
+        // 猎人挂起（被刀/被毒/被放逐）时核心会拒绝 `Advance`，只有 `HunterShoot` 能解锁。
+        // AI 猎人不会自己开枪（`AiRunner::drive` 只认 Night/Speaking/Vote 等），
+        // 若这里不代为决定，整局会永久停在 Dawn/LastWords —— 实测踩到过。
+        if let Some(hunter) = self.table.state().pending_hunter() {
+            if self.table.is_ai(hunter) {
+                self.ai_shoot_or_pass(hunter);
+            }
+        }
         let phase = self.table.state().phase();
         let result = match phase {
             Phase::Night
@@ -1413,6 +1473,8 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
     let board = werewolf_core::by_id(&snapshot.board_id)?;
     let actions: Vec<Action> = serde_json::from_str(&snapshot.actions).ok()?;
     let users: BTreeMap<Seat, UserId> = serde_json::from_str(&snapshot.users).ok()?;
+    // 老快照没有 `ai_seats` 字段：解析失败按「没有 AI」处理，不阻断恢复。
+    let ai_seats: Vec<Seat> = serde_json::from_str(&snapshot.ai_seats).unwrap_or_default();
     // 报名阶段没有任何玩家：无论 actions 里剩多少 join，都不恢复——
     // 否则会恢复出一个 0 人「幽灵房间」（曾因残留 join 动作污染过线上库）。
     if snapshot.phase == "lobby" && users.is_empty() {
@@ -1429,6 +1491,7 @@ pub fn restore_from_store(store: &werewolf_store::Store, chat: ChatId) -> Option
         side_rules: werewolf_core::SideRules::default(),
         vote_mode: werewolf_tg::VoteMode::default(),
         game_id: snapshot.game_id,
+        ai_seats,
     })
 }
 
@@ -1534,6 +1597,7 @@ mod tests {
             roles: "{}".to_string(),
             votes: "[]".to_string(),
             winner: None,
+            ai_seats: "[]".to_string(),
         };
         store.save(&snap).expect("save");
         assert!(
@@ -2296,6 +2360,7 @@ mod tests {
             votes: "[]".to_string(),
             sheriff: None,
             winner: None,
+            ai_seats: "[]".to_string(),
         };
         // 1) 动作用 JSON 截断：不恢复、按新局处理（不能让 Bot 起不来）。
         store.save(&base).expect("save corrupt actions");

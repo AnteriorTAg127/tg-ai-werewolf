@@ -139,3 +139,34 @@ fn leaving_mid_game_is_refused_with_reason() {
     assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
     assert_eq!(room.table().seat_of(303), Some(3), "局中离座被拒，座位还在");
 }
+
+/// 回归：AI 猎人被刀死后不能把整局卡在 Dawn。
+///
+/// 核心在 `pending_hunter` 存在时拒绝 `Advance`，而 AI 不会自己开枪；
+/// 主持层必须在 tick 里代拍这一枪，否则 9 人局里一旦 AI 是猎人且首夜被刀，局就永远停住。
+#[test]
+fn ai_hunter_does_not_stall_the_game() {
+    let mut room = room(-903);
+    assert!(room.table_mut().join_as_player(404, Some(1)).is_ok());
+    let started = outcome(room.handle(cmd(404, "/werewolf demo")));
+    assert!(matches!(started, CommandOutcome::Ok(_)), "{started:?}");
+    assert!(room.table().ai_seats().len() >= 8, "演示局应补满 AI");
+
+    let mut iterations = 0;
+    let mut stuck_at_dawn = 0;
+    while !room.table().state().phase().is_terminal() && iterations < 900 {
+        iterations += 1;
+        if room.table().state().phase() == Phase::Dawn
+            && room.table().state().pending_hunter().is_some()
+        {
+            stuck_at_dawn += 1;
+            assert!(stuck_at_dawn < 5, "AI 猎人待开枪超过 5 拍：局被卡死在 Dawn");
+        }
+        room.tick();
+    }
+    assert!(
+        room.table().state().phase().is_terminal(),
+        "900 tick 内应结束（实际 {:?}）",
+        room.table().state().phase()
+    );
+}

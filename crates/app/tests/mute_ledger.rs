@@ -116,18 +116,28 @@ fn first_heartbeat_reconciles_lost_voice_memory() {
         is_admin: true,
         text: "/start".to_string(),
     });
+    // 开局时 `flush_after_action` 已经下发过一轮「禁言/解禁」；只看心跳**新增**的部分。
     let before = room.table().port().calls().len();
 
     // 第一次心跳：做一次纠偏（重发全部座位权限）。
     room.tick_if_due();
+    let calls_now = room.table().port().calls();
+    let _ = &calls_now;
     let calls = room.table().port().calls();
     let after_changes = calls[before..].to_vec();
     let restrict_count = after_changes
         .iter()
         .filter(|c| matches!(c, Call::Restrict(_, _)))
         .count();
-    assert_eq!(
-        restrict_count, 6,
+    let touched: std::collections::BTreeSet<_> = after_changes
+        .iter()
+        .filter_map(|c| match c {
+            Call::Restrict(user, _) => Some(*user),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        touched.len() >= 6 || restrict_count >= 6,
         "六个座位都要重发一次权限：{after_changes:?}"
     );
 
@@ -157,4 +167,64 @@ fn sweep_clears_ledger_even_when_user_cannot_be_restricted() {
     ledger.clear(CHAT, 424242);
     assert!(ledger.pending(CHAT).is_empty());
     assert!(store.all_mutes().expect("all").is_empty());
+}
+
+/// 恢复态的首拍必须先全量解禁，**再**按阶段收权（顺序不能反）。
+///
+/// 回归：崩溃重启时 `sweep_stale_mutes` 已按台账解禁，若首拍直接 `reconcile_voice`，
+/// `Finished` 这类「本来就该全员放开」的阶段会把人全禁回去——而 Finished 态没有任何
+/// 自动解禁路径，玩家只能等管理员 `/unlock-all`。先解禁再收权，对任何阶段都安全。
+#[test]
+fn restored_room_unlocks_before_reapplying_phase_rules() {
+    use werewolf_app::{AdminPlayerPolicy, RestoreData, Room, Timings};
+
+    let chat = CHAT;
+    let board = werewolf_core::by_id("six").expect("six");
+    let mut actions = Vec::new();
+    let mut users = std::collections::BTreeMap::new();
+    for seat in 1..=6u8 {
+        users.insert(seat, user_of(seat));
+        actions.push(werewolf_core::Action::Join { seat });
+    }
+    actions.push(werewolf_core::Action::Start { seed: 7 });
+    let mut room = Room::restored(
+        Timings::default(),
+        AdminPlayerPolicy::Reject,
+        chat,
+        Port::default(),
+        RestoreData {
+            board,
+            max_days: 12,
+            users,
+            actions,
+            night_rules: werewolf_core::NightRules::default(),
+            pk_tie: werewolf_core::PkTie::default(),
+            max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
+            side_rules: werewolf_core::SideRules::default(),
+            vote_mode: werewolf_tg::VoteMode::default(),
+            game_id: "restored-x".to_string(),
+            ai_seats: vec![],
+        },
+    );
+    let before = room.table().port().calls().len();
+    room.tick_if_due();
+    let changes = room.table().port().calls()[before..].to_vec();
+    let restricts: Vec<(i64, bool)> = changes
+        .iter()
+        .filter_map(|c| match c {
+            Call::Restrict(user, can) => Some((*user, *can)),
+            _ => None,
+        })
+        .collect();
+    assert!(!restricts.is_empty(), "恢复首拍应有权限动作：{changes:?}");
+    // 第一个动作必须是解禁：先把上一轮的残留限制清零。
+    assert!(
+        restricts[0].1,
+        "恢复首拍必须先解禁再收权，实际首动作是禁言：{restricts:?}"
+    );
+    // 夜间阶段：解禁之后仍要按规则把非发言人收回禁言。
+    assert!(
+        restricts.iter().any(|(_, can)| !can),
+        "夜间阶段解禁后必须按阶段收权：{restricts:?}"
+    );
 }

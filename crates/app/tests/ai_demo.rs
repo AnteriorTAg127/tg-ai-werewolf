@@ -227,7 +227,11 @@ fn night_broadcast_order_matches_astr() {
         iterations += 1;
         room.tick();
     }
-    assert!(room.table().state().phase().is_terminal(), "应跑完一局");
+    assert!(
+        room.table().state().phase().is_terminal(),
+        "应跑完一局（实际 phase={:?} iters={iterations} phase_secs 可能为 0 导致投票窗立即过期）",
+        room.table().state().phase()
+    );
 
     let expected = ["狼人行动", "预言家行动", "女巫·解药", "女巫·毒药"];
     let mut per_night: std::collections::BTreeMap<u32, Vec<usize>> =
