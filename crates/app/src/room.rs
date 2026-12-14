@@ -346,6 +346,13 @@ impl<P: BotPort> Room<P> {
             .deadline()
             .is_some_and(|deadline| deadline <= Instant::now());
         if !due {
+            // 「AI 兜底节拍」：AI 是唯一的自动行动者，一旦某次决策被拒
+            // （LLM 超时、阶段竞态），旧实现只等阶段边界再驱动，整局就卡在
+            // 「等他行动/发言/投票」上。这里每到心跳都补一次，且与 deadline 无关。
+            if self.ai.is_some() && self.drive_ai() > 0 {
+                self.sync_stamp();
+                self.maybe_refresh_board(true);
+            }
             self.refresh_board_if_due();
             return None;
         }
@@ -384,14 +391,27 @@ impl<P: BotPort> Room<P> {
 
     /// AI 猎人：超时即按 AI 决策开枪（失败则放弃），保证局能继续。
     fn ai_shoot_or_pass(&mut self, hunter: Seat) {
-        // 规则回退：带走「当前存活且最可疑」的一个人——AI 没有推理时取第一个非猎人座位，
-        // 至少保证局能推进（真正的 LLM 决策留给后续版本的 `AiRunner`）。
-        let target = self
-            .table
-            .state()
-            .alive_seats()
-            .into_iter()
-            .find(|seat| *seat != hunter);
+        // 先让 AI 自己选人（有模型就按模型，失败再按稳定伪随机挑一个存活者）；
+        // 旧实现固定带走座位号最小的活人，线上等于「AI 猎人必刀 1 号」。
+        let target = match self.ai.as_mut() {
+            Some(ai) => {
+                let store = self.persist.as_ref().map(|p| p.store.clone());
+                let game_id = self.table.chat_id().to_string();
+                ai.hunter_shot(
+                    &self.table,
+                    hunter,
+                    store.as_deref(),
+                    &game_id,
+                    &self.speech_log,
+                )
+            }
+            None => self
+                .table
+                .state()
+                .alive_seats()
+                .into_iter()
+                .find(|seat| *seat != hunter),
+        };
         let action = werewolf_core::Action::HunterShoot {
             seat: hunter,
             target,

@@ -486,7 +486,7 @@ main{padding-top:0}
             <header>
               <h3>席位</h3>
               <div class="hintrow">
-                <button class="btn ghost sm" id="roles-toggle" title="切换身份显示（截图/投屏时建议隐藏）">隐藏身份</button>
+                <button class="btn ghost sm" id="roles-toggle" title="切换身份显示（投屏/录屏前请确认已关闭）">显示身份</button>
                 <span class="hint" id="seats-hint">点击座位查看该玩家可见事件</span>
               </div>
             </header>
@@ -607,7 +607,7 @@ const KIND_TONE = [
 const kindCls = (k) => KIND_TONE.find(([re]) => re.test(k || ""))?.[1] || "";
 
 const state = {
-  rolesVisible: true, adminEnabled: false,
+  rolesVisible: false, revealed: false, adminEnabled: false,
   scope: "active", replay: null,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
@@ -615,7 +615,7 @@ const state = {
 };
 
 const store = {
-  get rolesVisible() { try { const v = localStorage.getItem("werewolf.monitor.roles"); return v == null ? null : v === "1"; } catch { return null; } },
+  get rolesVisible() { try { const v = localStorage.getItem("werewolf.monitor.roles"); return v == null ? false : v === "1"; } catch { return false; } },
   set rolesVisible(v) { try { localStorage.setItem("werewolf.monitor.roles", v ? "1" : "0"); } catch {} },
   get token() { return localStorage.getItem("werewolf.monitor.token") || ""; },
   set token(v) { v ? localStorage.setItem("werewolf.monitor.token", v) : localStorage.removeItem("werewolf.monitor.token"); },
@@ -946,7 +946,9 @@ async function refresh() {
     if (!state.current || !state.games.some((g) => String(g.game_id) === String(state.current))) {
       state.current = String(state.games[0].game_id);
     }
-    const d = await api("/api/games/" + encodeURIComponent(state.current));
+    // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
+  const reveal = state.rolesVisible && state.revealed === true;
+  const d = await api("/api/games/" + encodeURIComponent(state.current) + (reveal ? "?reveal=1" : ""));
     state.detail = d;
     await loadEvents(1);
     showLocked(false); showGame(true);
@@ -976,7 +978,9 @@ function schedulePoll() {
 }
 async function fetchDetail() {
   if (!state.current) return;
-  const d = await api("/api/games/" + encodeURIComponent(state.current));
+  // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
+  const reveal = state.rolesVisible && state.revealed === true;
+  const d = await api("/api/games/" + encodeURIComponent(state.current) + (reveal ? "?reveal=1" : ""));
   const prev = state.detail;
   state.detail = d;
   if (d.events > state.maxSeq) await loadEvents(state.maxSeq + 1);
@@ -1210,7 +1214,9 @@ function bind() {
   });
   $("btn-export").addEventListener("click", async () => {
     try {
-      const d = await api("/api/games/" + encodeURIComponent(state.current));
+      // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
+  const reveal = state.rolesVisible && state.revealed === true;
+  const d = await api("/api/games/" + encodeURIComponent(state.current) + (reveal ? "?reveal=1" : ""));
       const blob = new Blob([JSON.stringify({ detail: d, events: state.events }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = "werewolf-" + state.current + ".json"; a.click();
@@ -1290,16 +1296,27 @@ function bindRolesToggle() {
     b.setAttribute("aria-pressed", String(!state.rolesVisible));
   };
   b.addEventListener("click", () => {
-    state.rolesVisible = !state.rolesVisible;
-    store.rolesVisible = state.rolesVisible;
+    const next = !state.rolesVisible;
+    if (next && !state.revealed) {
+      // 上帝视角是一次性授权：每次开启都要显式确认，防止「上次开了忘关」的投屏事故。
+      const ok = confirm(
+        "显示全部玩家身份？\n身份与实时票型会出现在页面上，投屏/录屏/直播前请确认已经关闭。",
+      );
+      if (!ok) return;
+      state.revealed = true;
+    }
+    state.rolesVisible = next;
+    if (!next) state.revealed = false;
+    store.rolesVisible = next;
     paint();
-    if (state.detail && state.detail.snapshot) renderSeats(state.detail.snapshot);
+    fetchDetail();
   });
   paint();
 }
 
 function boot() {
-  state.rolesVisible = store.rolesVisible !== false;
+  // 默认**不显示**身份：投屏/录屏第一次打开就是全身份裸奔是事故，必须手动开。
+  state.rolesVisible = store.rolesVisible === true;
   const qs = new URLSearchParams(location.search);
   const tk = qs.get("token");
   if (tk) { store.token = tk; history.replaceState(null, "", location.pathname); }

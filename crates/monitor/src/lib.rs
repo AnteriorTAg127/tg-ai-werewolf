@@ -199,11 +199,11 @@ fn build_healthz(state: &App) -> serde_json::Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0);
-    let games: Vec<serde_json::Value> = state
-        .store
-        .unfinished()
-        .unwrap_or_default()
-        .into_iter()
+    // 未鉴权的健康检查**不收**任何细节：群 ID、牌桌、禁言名单都算敏感信息
+    // （群 ID 配合深链足以定位并骚扰一个真实群）。这里只给计数与自身状态。
+    let unfinished = state.store.unfinished().unwrap_or_default();
+    let games: Vec<serde_json::Value> = unfinished
+        .iter()
         .map(|snapshot| {
             let players =
                 serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&snapshot.users)
@@ -211,7 +211,6 @@ fn build_healthz(state: &App) -> serde_json::Value {
                     .unwrap_or(0);
             let deadline_sec = snapshot.deadline_at.map(|at| (at - now).max(0));
             serde_json::json!({
-                "chat": snapshot.chat,
                 "board": snapshot.board_id,
                 "phase": snapshot.phase,
                 "day": snapshot.day,
@@ -220,25 +219,34 @@ fn build_healthz(state: &App) -> serde_json::Value {
             })
         })
         .collect();
-    // 禁言台账：待解禁名单（谁被我们禁言过、进程还没销账）。
-    let mut mutes: Vec<serde_json::Value> = Vec::new();
-    for (chat, user) in state.store.all_mutes().unwrap_or_default() {
-        mutes.push(serde_json::json!({ "chat": chat, "user": user }));
-    }
+    let mutes_pending = state.store.all_mutes().map(|m| m.len()).unwrap_or(0);
     serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "mutes_pending": mutes,
+        "mutes_pending": mutes_pending,
         "admin": state.admin.is_some(),
         "uptime_sec": state.started.elapsed().as_secs(),
         "now": now,
         "games": games,
+        // 明细（含群 ID / 台账）请走鉴权后的 /api/*。
         // AI 是否具备运行条件：只暴露“有没有 key”，不暴露 key 本身。
         "ai_key": std::env::var("LLM_API_KEY").map(|v| !v.trim().is_empty()).unwrap_or(false),
     })
 }
 
-/// 从 header 或 query 取 token 并比对（常量时间比对无需：token 是随机 32 hex）。
+/// 常量时间比较：避免「逐字节计时」试探 token。
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = u8::from(a.len() != b.len());
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// 从 header 或 query 取 token 并比对。
 fn authorized(state: &App, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
     let from_header = headers
         .get(header::AUTHORIZATION)
@@ -246,7 +254,9 @@ fn authorized(state: &App, headers: &HeaderMap, query: &HashMap<String, String>)
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim);
     let from_query = query.get("token").map(String::as_str);
-    from_header.or(from_query) == Some(state.token.as_str())
+    from_header
+        .or(from_query)
+        .is_some_and(|got| ct_eq(got, state.token.as_str()))
 }
 
 fn unauthorized() -> Response {
@@ -362,6 +372,10 @@ async fn games(
                 let mut value = serde_json::to_value(snap).unwrap_or(serde_json::Value::Null);
                 if let Some(obj) = value.as_object_mut() {
                     obj.insert("round".into(), json!(round_index(&all, &snap.game_id)));
+                    // 列表接口不带上帝视角：身份表与实时票型只在单局详情里、
+                    // 且必须显式 `?reveal=1` 才返回（直播/投屏场景的安全底线）。
+                    obj.remove("roles");
+                    obj.remove("current_votes");
                 }
                 values.push(value);
             }
@@ -416,9 +430,20 @@ async fn detail(
     let events = state.store.max_event_seq(&id).unwrap_or(0);
     let traces = state.store.traces(&id).map(|t| t.len()).unwrap_or(0);
     let remaining = snap.deadline_at.map(|d| (d - unix_now()).max(0));
+    // 上帝视角需要显式 `?reveal=1`：默认只给「谁坐在几号、活没活」，
+    // 不给身份表与实时票型，避免投屏/录屏时一开页面就裸奔。
+    let reveal = q.get("reveal").is_some_and(|v| v == "1" || v == "true");
+    let mut snapshot = serde_json::to_value(&snap).unwrap_or(serde_json::Value::Null);
+    if !reveal {
+        if let Some(obj) = snapshot.as_object_mut() {
+            obj.remove("roles");
+            obj.remove("current_votes");
+        }
+    }
     Json(json!({
         "remaining_sec": remaining,
-        "snapshot": snap,
+        "reveal": reveal,
+        "snapshot": snapshot,
         "events": events,
         "traces": traces,
         "finished": snap.phase == "finished",
@@ -683,11 +708,15 @@ mod tests {
         let value = build_healthz(&state);
         assert_eq!(value["status"], "ok");
         assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(value["games"][0]["chat"], 42);
+        // 未鉴权的健康检查不再回群 ID（群 ID + 深链足以定位一个真实群）。
+        assert!(
+            value["games"][0].get("chat").is_none(),
+            "healthz 不该暴露 chat：{value}"
+        );
         assert_eq!(value["games"][0]["board"], "six");
         assert_eq!(value["games"][0]["players"], 2);
         assert_eq!(value["games"][0]["day"], 2);
-        assert_eq!(value["mutes_pending"], serde_json::json!([]));
+        assert_eq!(value["mutes_pending"], serde_json::json!(0));
     }
 
     #[test]
@@ -711,13 +740,16 @@ mod tests {
             admin: None,
         };
         let value = build_healthz(&state);
-        assert_eq!(
-            value["mutes_pending"],
-            serde_json::json!([
-                { "chat": -100, "user": 7 },
-                { "chat": -100, "user": 9 }
-            ])
-        );
+        // 只给条数：谁被禁言属于敏感信息，要走鉴权端点。
+        assert_eq!(value["mutes_pending"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn token_compare_is_exact() {
+        assert!(ct_eq("abc", "abc"));
+        assert!(!ct_eq("abc", "abd"));
+        assert!(!ct_eq("abc", "abcd"));
+        assert!(!ct_eq("", "x"));
     }
 
     #[test]

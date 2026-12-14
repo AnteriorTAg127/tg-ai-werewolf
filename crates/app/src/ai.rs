@@ -22,6 +22,8 @@ pub struct AiRunner {
     acted: BTreeSet<(u32, Phase, werewolf_core::NightStage, Seat)>,
     /// 已发言标记。
     spoke: BTreeSet<(u32, Phase, Seat)>,
+    /// 「一次性阶段」的幂等标记（上警 / 移交警徽），与天数无关。
+    acted_on: BTreeSet<(Phase, Seat)>,
     /// 已投票标记。
     voted: BTreeSet<(u32, Phase, Seat)>,
     trace_seq: u64,
@@ -35,6 +37,7 @@ impl AiRunner {
             engine: Engine::new(provider),
             acted: BTreeSet::new(),
             spoke: BTreeSet::new(),
+            acted_on: BTreeSet::new(),
             voted: BTreeSet::new(),
             trace_seq: 0,
         }
@@ -161,6 +164,38 @@ impl AiRunner {
         Some(text)
     }
 
+    /// AI 猎人开枪选人：问一次模型，失败回退到「随机一个存活者」。
+    ///
+    /// 旧实现固定带走向量里的第一个座位，线上等于「AI 猎人必刀 1 号」，
+    /// 玩家几局就能反推并利用。
+    pub fn hunter_shot<P: BotPort>(
+        &mut self,
+        table: &Table<P>,
+        hunter: Seat,
+        store: Option<&Store>,
+        game_id: &str,
+        speech_log: &[String],
+    ) -> Option<Seat> {
+        let alive = table.state().alive_seats();
+        let candidates: Vec<Seat> = alive.iter().copied().filter(|s| *s != hunter).collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let ctx = build_context(table, hunter, speech_log, &alive);
+        let (outcome, trace) = self.engine.decide(&ctx);
+        self.record_trace(store, game_id, hunter, &trace, &outcome);
+        outcome
+            .decision
+            .target
+            .or(outcome.decision.vote)
+            .filter(|t| candidates.contains(t))
+            .or_else(|| {
+                candidates
+                    .get(pick_index(candidates.len(), usize::from(hunter)))
+                    .copied()
+            })
+    }
+
     /// 驱动一步：按当前阶段让该行动的 AI 行动，返回动作数量。
     pub fn drive<P: BotPort>(
         &mut self,
@@ -236,15 +271,24 @@ impl AiRunner {
         }
         let ctx = build_context(table, seat, speech_log, &alive);
         let (outcome, trace) = self.engine.decide(&ctx);
-        let action = self.pick_action(table, seat, role, &outcome);
+        let action = self.pick_action(table, seat, role, stage, &outcome);
         self.record_trace(store, game_id, seat, &trace, &outcome);
-        self.acted.insert((day, phase, stage, seat));
+        // 幂等标记必须在动作**成功之后**才落：核心可能因为阶段竞态拒绝
+        // （例如本段刚好被计时器推走），那时插标就等于「这个座位当夜永远不出手」，
+        // 整局会卡在等他行动上。失败就留在待办里，下一次 drive 再试。
         match action {
             Some(action) => {
                 tracing::info!(seat, ?role, "AI 夜间行动");
-                let _ = table.act(Some(seat), action);
+                if let Err(err) = table.act(Some(seat), action) {
+                    tracing::warn!(seat, ?role, error = err.zh(), "AI 夜间行动被拒，留待重试");
+                    return false;
+                }
+                self.acted.insert((day, phase, stage, seat));
             }
-            None => tracing::debug!(seat, ?role, "AI 夜间不行动"),
+            None => {
+                tracing::debug!(seat, ?role, "AI 夜间不行动");
+                self.acted.insert((day, phase, stage, seat));
+            }
         }
         true
     }
@@ -278,7 +322,9 @@ impl AiRunner {
         self.spoke.insert((day, phase, speaker));
         table.say_as(speaker, &text);
         // 说完立即把发言权交给下一位（AI 不需等满时长）。
-        let _ = table.advance();
+        if let Err(err) = table.advance() {
+            tracing::warn!(speaker, error = err.zh(), "AI 发言后推进失败");
+        }
         true
     }
 
@@ -324,15 +370,21 @@ impl AiRunner {
             })
             .filter(|t| candidates.contains(t) && *t != seat);
         self.record_trace(store, game_id, seat, &trace, &outcome);
-        self.voted.insert((day, phase, seat));
         if let Some(target) = target {
             if let Some(index) = candidates.iter().position(|c| *c == target) {
-                table.record_poll_answer_seat(seat, &[index]);
-                tracing::info!(seat, target, "AI 投票");
-                return true;
+                let accepted = table.record_poll_answer_seat(seat, &[index]);
+                if accepted {
+                    self.voted.insert((day, phase, seat));
+                    tracing::info!(seat, target, "AI 投票");
+                    return true;
+                }
+                // 投票被拒（阶段已变/票箱已关）：不插标，等下一次驱动重试。
+                tracing::warn!(seat, target, "AI 投票被拒，留待重试");
+                return false;
             }
         }
         // 不投 = 弃票，也视为已决定。
+        self.voted.insert((day, phase, seat));
         tracing::info!(seat, "AI 弃票");
         true
     }
@@ -341,16 +393,20 @@ impl AiRunner {
     fn sheriff_run<P: BotPort>(&mut self, table: &mut Table<P>) -> bool {
         let alive = table.state().alive_seats();
         let running = table.state().sheriff_candidates().to_vec();
-        let Some(seat) = table
-            .ai_seats()
-            .iter()
-            .copied()
-            .find(|s| alive.contains(s) && !running.contains(s) && wants_badge(table, *s))
-        else {
+        let Some(seat) = table.ai_seats().iter().copied().find(|s| {
+            alive.contains(s)
+                && !running.contains(s)
+                && !self.acted_on.contains(&(Phase::SheriffRun, *s))
+                && wants_badge(table, *s)
+        }) else {
             return false;
         };
         tracing::info!(seat, "AI 上警");
-        let _ = table.act(Some(seat), Action::SheriffRun { seat, run: true });
+        if let Err(err) = table.act(Some(seat), Action::SheriffRun { seat, run: true }) {
+            tracing::warn!(seat, error = err.zh(), "AI 上警被拒");
+            return false;
+        }
+        self.acted_on.insert((Phase::SheriffRun, seat));
         true
     }
 
@@ -362,10 +418,22 @@ impl AiRunner {
         if !table.is_ai(from) {
             return false;
         }
+        // 配置开了「自动移交」就交给核心处理，AI 不要再抢一次（否则每次
+        // `progress_hooks` 都会白烧一次调用）。
+        if table.state().sheriff_badge_auto() {
+            return false;
+        }
+        if self.acted_on.contains(&(Phase::Badge, from)) {
+            return false;
+        }
         let alive = table.state().alive_seats();
         let to = alive.iter().copied().find(|t| *t != from);
         tracing::info!(from, ?to, "AI 移交警徽");
-        let _ = table.act(Some(from), Action::BadgeTransfer { from, to });
+        if let Err(err) = table.act(Some(from), Action::BadgeTransfer { from, to }) {
+            tracing::warn!(from, error = err.zh(), "AI 移交警徽被拒");
+            return false;
+        }
+        self.acted_on.insert((Phase::Badge, from));
         true
     }
 
@@ -374,6 +442,7 @@ impl AiRunner {
         table: &Table<P>,
         seat: Seat,
         role: Role,
+        stage: werewolf_core::NightStage,
         outcome: &DecisionOutcome,
     ) -> Option<Action> {
         let alive = table.state().alive_seats();
@@ -407,7 +476,23 @@ impl AiRunner {
                 Some(Action::SeerCheck { seat, target: t })
             }
             Role::Witch => {
-                let action = outcome.decision.action.as_deref().unwrap_or("skip");
+                // 夜段是顺序推进的：`WitchSave` 段只接受解药，`WitchPoison` 段只接受毒药。
+                // 旧实现只看模型给的 action，一旦模型（或回退）说 "skip"，这段就被跳过，
+                // 女巫整夜沉默、解药永远用不出去。
+                let wants = match stage {
+                    werewolf_core::NightStage::WitchSave => "heal",
+                    werewolf_core::NightStage::WitchPoison => "poison",
+                    _ => "skip",
+                };
+                let action = outcome.decision.action.as_deref().unwrap_or(wants);
+                if stage == werewolf_core::NightStage::WitchSave
+                    && action != "heal"
+                    && !table.state().heal_used()
+                    && table.state().night().knife.is_some()
+                {
+                    // 本段唯一合法动作就是救人：模型没给 target 也要救。
+                    return Some(Action::WitchHeal { seat });
+                }
                 if action == "heal" && !table.state().heal_used() {
                     Some(Action::WitchHeal { seat })
                 } else if action == "poison" && !table.state().poison_used() {
@@ -462,6 +547,16 @@ impl AiRunner {
             tracing::warn!(%err, "AI 轨迹落库失败");
         }
     }
+}
+
+/// 用「座位 + 天数」做一个稳定的伪随机下标：同一局面每次算出的结果一致，
+/// 但不会永远是 0 号（避免「AI 猎人必刀 1 号」这种可被利用的确定性）。
+fn pick_index(len: usize, salt: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let mixed = (salt.wrapping_mul(97) ^ (salt >> 3)).wrapping_mul(2_654_435_761);
+    mixed % len
 }
 
 fn is_teammate<P: BotPort>(table: &Table<P>, seat: Seat, other: Seat) -> bool {
