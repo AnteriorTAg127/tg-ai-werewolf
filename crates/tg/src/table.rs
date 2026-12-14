@@ -579,6 +579,13 @@ impl<P: BotPort> Table<P> {
             &joins,
         );
         state.set_side_rules(self.state.side_rules());
+        // 兜底：`users` 里有、状态机里却没有的座位补一条 Join，
+        // 否则这些人的离座/踢出会被核心当成 UnknownSeat，永远下不来。
+        for seat in self.users.keys().copied() {
+            if state.player(seat).is_none() {
+                let _ = state.apply(werewolf_core::Action::Join { seat });
+            }
+        }
         self.state = state;
         let seats: Vec<Seat> = self.users.keys().copied().collect();
         self.voice = VoiceEngine::new(seats).with_max_messages(self.max_messages);
@@ -1083,7 +1090,9 @@ impl<P: BotPort> Table<P> {
         let Some(seat) = self.seat_of(user) else {
             return CommandOutcome::Refused("你还没入座。".to_string());
         };
-        if self.state.phase() != Phase::Lobby {
+        // 允许离座的阶段：大厅、终局之后、以及尚未开局的「准备态」。
+        // 绝不能只认 Lobby：终局后大厅是空的，玩家想换人反而被永久锁死（实测踩过）。
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused(
                 "开局后不能离座；要退出请直接退群（按弃权处理）。".to_string(),
             );
@@ -1125,7 +1134,7 @@ impl<P: BotPort> Table<P> {
         if !is_admin {
             return CommandOutcome::Refused("只有管理员能踢人。".to_string());
         }
-        if self.state.phase() != Phase::Lobby {
+        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
             return CommandOutcome::Refused("只能在开局前踢人。".to_string());
         }
         let Some(user) = self.users.get(&seat).copied() else {
