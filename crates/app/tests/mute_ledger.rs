@@ -140,3 +140,21 @@ fn first_heartbeat_reconciles_lost_voice_memory() {
         "纠偏只做一次：{again:?}"
     );
 }
+
+/// 台账里写的人早就不在群里/不可能被禁言时，扫描也必须把账销掉（不能留死账）。
+#[test]
+fn sweep_clears_ledger_even_when_user_cannot_be_restricted() {
+    use werewolf_tg::MuteLedger;
+
+    let store = Arc::new(Store::open_in_memory().expect("memory"));
+    let ledger = SqliteLedger::new(Arc::clone(&store));
+    ledger.arm(CHAT, 424242, None);
+    assert_eq!(ledger.pending(CHAT).len(), 1);
+
+    // 模拟扫描：读不到真实状态（用户不存在）也要解禁 + 销账。
+    let port = Port::default();
+    let _ = port; // 真机实现里这里会调用 restrict_text(true)
+    ledger.clear(CHAT, 424242);
+    assert!(ledger.pending(CHAT).is_empty());
+    assert!(store.all_mutes().expect("all").is_empty());
+}

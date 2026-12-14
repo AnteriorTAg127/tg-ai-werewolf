@@ -356,13 +356,20 @@ async fn run() -> Result<()> {
     // 禁言台账：挂在端口上（每次禁言先记账），并按上次进程残留做一次全局兜底解禁。
     let ledger: Arc<dyn werewolf_tg::MuteLedger> =
         Arc::new(werewolf_app::SqliteLedger::new(Arc::clone(&store)));
-    sweep_stale_mutes(
-        bot.clone(),
-        rt.clone(),
-        Arc::clone(&store),
-        &ledger,
-        &config,
-    );
+    // 注意：这里仍在 tokio 运行时内，`TeloxidePort` 会 `block_on`，
+    // 必须把兜底解禁丢到阻塞线程上跑（否则 "Cannot start a runtime from within a runtime"）。
+    {
+        let bot = bot.clone();
+        let rt = rt.clone();
+        let store = Arc::clone(&store);
+        let ledger = Arc::clone(&ledger);
+        let allowed = config.telegram.allowed_chats.clone();
+        tokio::task::spawn_blocking(move || {
+            sweep_stale_mutes(bot, rt, store, &ledger, &allowed);
+        })
+        .await
+        .ok();
+    }
     let mut threads = Vec::new();
     for chat in &config.telegram.allowed_chats {
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls))
@@ -605,7 +612,7 @@ fn sweep_stale_mutes(
     rt: tokio::runtime::Handle,
     store: Arc<Store>,
     ledger: &Arc<dyn werewolf_tg::MuteLedger>,
-    config: &werewolf_app::Config,
+    allowed_chats: &[i64],
 ) {
     let pending = store.all_mutes().unwrap_or_else(|err| {
         warn!(%err, "读取禁言台账失败，跳过启动兜底解禁");
@@ -628,7 +635,7 @@ fn sweep_stale_mutes(
         port.restrict_text(*chat, *user, true);
         ledger.clear(*chat, *user);
         freed += 1;
-        if !config.telegram.allowed_chats.contains(chat) {
+        if !allowed_chats.contains(chat) {
             warn!(chat, user, "台账里的群不在允许列表，仍已解禁");
         }
     }
