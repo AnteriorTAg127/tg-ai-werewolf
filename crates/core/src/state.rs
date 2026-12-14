@@ -1482,8 +1482,15 @@ impl GameState {
             }
         }
         match self.phase {
+            // 猎人被放逐时，`exile()` 会同时打开「遗言窗口」和「待开枪」。
+            // 旧实现在这里直接 `clear()` 掉遗言，等于把被放逐猎人的遗言吃了；
+            // 正确做法是把发言权留给他自己，说完再走正常的放逐后流程。
+            Phase::LastWords if self.speaker == Some(seat) && self.last_words.contains(&seat) => {
+                // 遗言还没说：直接把发言权交回给他，不要跳到「第一个活人」。
+                self.phase = Phase::Speaking;
+                self.emit(Visibility::Public, "speaking", format!("请 {seat} 号发言"));
+            }
             Phase::LastWords => {
-                // 猎人自己在遗言窗口：开枪结束后按放逐流程继续。
                 self.last_words.clear();
                 self.enter_speaking();
             }
