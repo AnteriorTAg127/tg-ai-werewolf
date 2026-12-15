@@ -32,7 +32,7 @@ impl werewolf_tg::BotPort for WatchingBot {
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         let mut shared = self.0.lock().expect("bot");
         shared.speakable.insert(user, can_speak);
         let now = shared.speakable.values().filter(|v| **v).count();
@@ -41,7 +41,9 @@ impl werewolf_tg::BotPort for WatchingBot {
             now <= 1,
             "禁言矩阵被破坏：{now} 人同时可发言（最后操作 user={user} can_speak={can_speak}）"
         );
+        true
     }
+
     fn delete_message(&mut self, _chat: ChatId, _message_id: werewolf_tg::MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         1

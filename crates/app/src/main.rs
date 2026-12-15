@@ -277,7 +277,14 @@ async fn run() -> Result<()> {
         } else {
             config.monitor.bind.clone()
         };
-        let url = format!("http://{bind}/?token={token}");
+        // 日志会长期留存/被贴进 issue：URL 里只放打码后的 token（D-1）。
+        // 完整入口在启动横幅里只打一次，且提示「不要贴出去」。
+        let masked = if token.len() > 8 {
+            format!("{}…{}", &token[..4], &token[token.len() - 4..])
+        } else {
+            "…".to_string()
+        };
+        let url = format!("http://{bind}/?token={masked}");
         let cfg = werewolf_monitor::MonitorConfig {
             bind: bind.clone(),
             token,
@@ -372,7 +379,14 @@ async fn run() -> Result<()> {
         .ok();
     }
     let mut threads = Vec::new();
+    // 群 id 去重：重复项会开出两个房间线程抢同一个群（两份禁言、两份 Poll、两份台账），
+    // 表现为「投票偶尔不生效」「有人被禁两次」。
+    let mut seen_chats = std::collections::BTreeSet::new();
     for chat in &config.telegram.allowed_chats {
+        if !seen_chats.insert(*chat) {
+            warn!(chat, "telegram.allowed_chats 里有重复项，已跳过");
+            continue;
+        }
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls))
             .with_ledger(Arc::clone(&ledger));
         let restore = werewolf_app::room::restore_from_store(&store, *chat).map(|mut data| {
@@ -393,6 +407,8 @@ async fn run() -> Result<()> {
                 werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
                 werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
             };
+            // 胜负条件同样是配置项：快照沿用旧板子会导致「六个好人」之类反向送赢（D-2）。
+            data.board.win = config.game.win_condition.into();
             data.max_messages = config.speech.max_messages_per_turn;
             data.vote_mode = match config.vote.mode {
                 werewolf_app::config::VoteMode::Auto => werewolf_tg::VoteMode::Auto,
@@ -650,23 +666,36 @@ fn sweep_stale_mutes(
     let mut port = TeloxidePort::new(bot, rt, Arc::new(Mutex::new(HashMap::new())))
         .with_ledger(Arc::clone(ledger));
     let mut freed = 0usize;
+    let mut kept = 0usize;
     for (chat, user) in &pending {
+        // 真实状态优先：读得到且已能发言 → 销账走人，不发多余请求（D-4）。
         if let Some(state) = port.member_voice(*chat, *user) {
             if state.can_speak {
                 ledger.clear(*chat, *user);
                 continue;
             }
         }
+        // 读不到真实状态（网络/权限/被踢）时仍然解一次：那是我们欠的债。
         port.restrict_text(*chat, *user, true);
-        ledger.clear(*chat, *user);
-        freed += 1;
+        // **只有解禁成功才销账**：失败保留记录，下次启动再试（旧实现无条件 clear，
+        // 一旦失败这个人就永久留在禁言里且再也无人知晓）。
+        let still_muted = port
+            .member_voice(*chat, *user)
+            .is_some_and(|state| !state.can_speak);
+        if still_muted {
+            kept += 1;
+            warn!(chat, user, "兜底解禁失败，台账保留，下次启动重试");
+        } else {
+            ledger.clear(*chat, *user);
+            freed += 1;
+        }
         if !allowed_chats.contains(chat) {
-            warn!(chat, user, "台账里的群不在允许列表，仍已解禁");
+            warn!(chat, user, "台账里的群不在允许列表，仍已处理");
         }
     }
     info!(
         total = pending.len(),
-        freed, "启动兜底：已按台账解除遗留禁言"
+        freed, kept, "启动兜底：已按台账解除遗留禁言"
     );
 }
 

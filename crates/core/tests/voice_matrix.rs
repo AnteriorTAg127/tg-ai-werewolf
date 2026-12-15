@@ -109,7 +109,10 @@ fn leaving_player_is_no_longer_managed() {
     let (mut e, mut port) = engine(&seats(4));
     e.enter(Phase::Night, None, &mut port);
     let before = port.calls().len();
-    e.leave(4);
+    e.leave(4, &mut port);
+    // 离场先解禁：4 号必须收到一条「允许发言」，否则群里会留下幽灵禁言（J-2 / I-6）。
+    assert_eq!(&port.calls()[before..], &[(4, true)]);
+    let before = port.calls().len();
     e.enter(Phase::Speaking, Some(1), &mut port);
     let calls = port.calls();
     // 只有 1 号被放行，已离场的 4 号不再收到任何调用。
@@ -117,7 +120,7 @@ fn leaving_player_is_no_longer_managed() {
     assert!(
         calls
             .iter()
-            .all(|(seat, _)| *seat != 4 || calls[..before].contains(&(4, false)))
+            .all(|(seat, _)| *seat != 4 || calls[..before].contains(&(4, true)))
     );
 }
 

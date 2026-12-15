@@ -114,15 +114,12 @@ impl BotPort for TeloxidePort {
         }
     }
 
-    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) -> bool {
         let Ok(user_id) = u64::try_from(user) else {
             tracing::warn!(user, "用户 id 非法");
-            return;
+            return false;
         };
-        if can_speak {
-            // 解禁：无论成败都销账——「允许发言」本就不需要兜底。
-            self.ledger.clear(chat, user);
-        } else {
+        if !can_speak {
             // 禁言：**先记账**，哪怕随后进程被杀，重启也能按台账补一次解禁。
             self.ledger.arm(chat, user, None);
         }
@@ -132,14 +129,29 @@ impl BotPort for TeloxidePort {
         } else {
             ChatPermissions::empty()
         };
-        if let Err(err) = self.rt.block_on(async move {
+        match self.rt.block_on(async move {
             bot.restrict_chat_member(TgChatId(chat), TgUserId(user_id), permissions)
                 .await
         }) {
-            tracing::warn!(%err, chat, user, can_speak, "设置发言权限失败");
-            // 禁言都没成功，就不必留待解禁记录（否则重启会多此一举地解禁一次）。
-            if !can_speak {
-                self.ledger.clear(chat, user);
+            Ok(_) => {
+                // **只有平台确认了才销账**：解禁失败还销账 = 人还禁着、台账却空了，
+                // 重启也不会再补，就成了永久禁言。
+                if can_speak {
+                    self.ledger.clear(chat, user);
+                }
+                true
+            }
+            Err(err) => {
+                tracing::warn!(%err, chat, user, can_speak, "设置发言权限失败");
+                if !can_speak {
+                    // 禁言都没成功，就不必留待解禁记录（否则重启会多此一举地解禁一次）。
+                    self.ledger.clear(chat, user);
+                } else {
+                    // 解禁失败：保留台账「已解除」的旧标记没有意义，
+                    // 重新 arm 一次，交给重启兜底与下一次 enter 重试。
+                    self.ledger.arm(chat, user, None);
+                }
+                false
             }
         }
     }

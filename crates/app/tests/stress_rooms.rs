@@ -26,13 +26,15 @@ impl BotPort for CountingPort {
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, can_speak: bool) -> bool {
         self.calls.lock().expect("lock").push(if can_speak {
             "unmute".to_string()
         } else {
             "mute".to_string()
         });
+        true
     }
+
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         self.calls.lock().expect("lock").push("poll".to_string());

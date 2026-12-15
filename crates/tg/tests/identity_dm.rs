@@ -21,7 +21,9 @@ impl BotPort for RecordingBot {
         self.privates.push((user, text.to_string()));
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
+    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) -> bool {
+        true
+    }
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         123

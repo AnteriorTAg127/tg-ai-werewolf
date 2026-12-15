@@ -35,8 +35,9 @@ impl BotPort for RecordingBot {
         self.calls.push(Call::Private(user, text.to_string()));
         ok
     }
-    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         self.calls.push(Call::Restrict(user, can_speak));
+        true
     }
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
         self.calls.push(Call::Delete(chat, message_id));

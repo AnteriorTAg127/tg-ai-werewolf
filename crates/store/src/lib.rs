@@ -120,8 +120,12 @@ impl Store {
 
     fn init(conn: &Connection) -> Result<(), StoreError> {
         conn.execute_batch(
+            // busy_timeout 必须显式设：多房间线程 + 面板 SSE + 启动恢复共用一把锁，
+            // 不设的话写写撞车直接返回 SQLITE_BUSY（默认 0ms 立即失败），
+            // 而调用方普遍只 warn 一次，表现为「事件流静默落后于快照」。
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
              CREATE TABLE IF NOT EXISTS games (
                  game_id   TEXT PRIMARY KEY,
                  chat      INTEGER NOT NULL,
@@ -178,8 +182,9 @@ impl Store {
             .exists([])?;
         if !has_started {
             conn.execute_batch(
-                "ALTER TABLE games ADD COLUMN started_at INTEGER;
-                 UPDATE games SET started_at = updated_at WHERE started_at IS NULL;",
+                // 老库没有可靠的开局时间：留 NULL（统计侧把 NULL 当「未知」跳过），
+                // 不要用 updated_at 冒充——那会让所有历史局的对局时长恒为 0（F-0）。
+                "ALTER TABLE games ADD COLUMN started_at INTEGER;",
             )?;
         }
         // 补列：老库没有 deadline_at 时加上（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
@@ -601,7 +606,7 @@ impl Store {
     pub fn append_trace(&self, game_id: &str, seq: u64, payload: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("store lock");
         conn.execute(
-            "INSERT OR REPLACE INTO ai_traces (seq, game_id, payload) VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO ai_traces (seq, game_id, payload) VALUES (?1, ?2, ?3)",
             rusqlite::params![i64::try_from(seq).unwrap_or(i64::MAX), game_id, payload],
         )?;
         Ok(())
@@ -626,7 +631,7 @@ impl Store {
     pub fn append_review(&self, game_id: &str, payload: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("store lock");
         conn.execute(
-            "INSERT OR REPLACE INTO reviews (game_id, payload) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO reviews (game_id, payload) VALUES (?1, ?2)",
             rusqlite::params![game_id, payload],
         )?;
         Ok(())

@@ -116,15 +116,16 @@ struct SeatBridge<'a, P: BotPort> {
 }
 
 impl<P: BotPort> ChatPort for SeatBridge<'_, P> {
-    fn set_text_voice(&mut self, seat: Seat, can_speak: bool) {
-        if let Some(user) = self.users.get(&seat) {
-            // 群主/管理员无法被 Bot 禁言（Telegram 会回 "can't remove chat owner"），
-            // 这类座位直接豁免，避免每轮无意义调用与告警。
-            if self.exempt.contains(user) {
-                return;
-            }
-            self.port.restrict_text(self.chat, *user, can_speak);
+    fn set_text_voice(&mut self, seat: Seat, can_speak: bool) -> bool {
+        let Some(user) = self.users.get(&seat) else {
+            return false;
+        };
+        // 群主/管理员无法被 Bot 禁言（Telegram 会回 "can't remove chat owner"），
+        // 这类座位直接豁免，避免每轮无意义调用与告警。
+        if self.exempt.contains(user) {
+            return true;
         }
+        self.port.restrict_text(self.chat, *user, can_speak)
     }
 }
 
@@ -501,6 +502,22 @@ impl<P: BotPort> Table<P> {
         };
         self.flush_after_action(Some(&events));
         Ok(events)
+    }
+
+    /// 让某个座位离场：先解禁、成功才摘台账（失败留下欠账，下次阶段切换重试）。
+    ///
+    /// 必须在 `users.remove` **之前**调用——端口要靠 `users` 找到 `user_id`。
+    fn release_voice(&mut self, seat: Seat) {
+        let users = &self.users;
+        let exempt = &self.exempt;
+        let chat = self.chat;
+        let mut bridge = SeatBridge {
+            port: &mut self.port,
+            chat,
+            users,
+            exempt,
+        };
+        self.voice.leave(seat, &mut bridge);
     }
 
     /// 配置警长竞选（开局前调用；`Room` 从 `[sheriff]` 配置透传）。
@@ -954,7 +971,7 @@ impl<P: BotPort> Table<P> {
         match self.state.apply(Action::Leave { seat }) {
             Ok(events) => {
                 self.ai_seats.remove(&seat);
-                self.voice.leave(seat);
+                self.release_voice(seat);
                 self.flush_after_action(Some(&events));
                 CommandOutcome::Ok(format!("🤖 已移出 {seat} 号 AI。"))
             }
@@ -1151,8 +1168,8 @@ impl<P: BotPort> Table<P> {
         }
         match self.state.apply(Action::Leave { seat }) {
             Ok(events) => {
+                self.release_voice(seat);
                 self.users.remove(&seat);
-                self.voice.leave(seat);
                 self.flush_after_action(Some(&events));
                 CommandOutcome::Ok(format!("已离开 {seat} 号。"))
             }
@@ -1194,9 +1211,9 @@ impl<P: BotPort> Table<P> {
         let seat = self.seat_of(user)?;
         match self.state.apply(Action::Leave { seat }) {
             Ok(events) => {
+                self.release_voice(seat);
                 self.users.remove(&seat);
                 self.ai_seats.remove(&seat);
-                self.voice.leave(seat);
                 self.exempt.remove(&user);
                 self.flush_after_action(Some(&events));
                 self.say(&format!("{seat} 号已退群，本局按弃权处理。"));
@@ -1225,8 +1242,8 @@ impl<P: BotPort> Table<P> {
         };
         match self.state.apply(Action::Leave { seat }) {
             Ok(events) => {
+                self.release_voice(seat);
                 self.users.remove(&seat);
-                self.voice.leave(seat);
                 self.flush_after_action(Some(&events));
                 self.port
                     .send_private(user, &format!("你已被移出 {seat} 号座位。"));
@@ -1908,7 +1925,9 @@ mod poll_regression_tests {
             true
         }
 
-        fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _restricted: bool) {}
+        fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _restricted: bool) -> bool {
+            true
+        }
 
         fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
 

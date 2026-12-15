@@ -60,7 +60,9 @@ pub fn tally_wolf_votes(
 
     let target = match mode {
         WolfTieBreak::Earliest => top[0],
-        WolfTieBreak::Random => top[pick_in(seed, day, "wolf", top.len())],
+        // 种子派生与 `GameState` 的 `NightBuffer::knife_from_votes` 必须完全一致，
+        // 否则「测试里 earliest、线上 random」两套结果（见审计 I-1）。
+        WolfTieBreak::Random => top[pick_in(seed ^ votes.len() as u64, day, "wolf", top.len())],
     };
     Some(WolfDecision {
         target,

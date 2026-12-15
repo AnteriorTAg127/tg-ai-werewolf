@@ -63,7 +63,11 @@ pub trait BotPort {
     fn send_private(&mut self, user: UserId, text: &str) -> bool;
     /// 设置某用户能否发文字：`true` = 只允许 `can_send_messages`，其余媒体/贴纸/投票一律禁止；
     /// `false` = 全部禁止。限制**不带到期时间**。
-    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool);
+    /// 设置某人能否发文字；返回 `true` = 平台已确认生效。
+    ///
+    /// 返回值的意义：失败时调用方**不能**把「已解禁」写进本地记忆，
+    /// 否则一次 429/网络抖动就把某人永久钉在禁言里（审计 I-6）。
+    fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) -> bool;
     /// 删除一条消息（R15：禁止阶段发言的清理）。
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId);
     /// 在群里发起非匿名单选举投票，返回 Poll id。

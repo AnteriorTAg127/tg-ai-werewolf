@@ -23,11 +23,13 @@ impl BotPort for WatchingBot {
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         self.speakable.insert(user, can_speak);
         let speaking = self.speakable.values().filter(|v| **v).count();
         assert!(speaking <= 1, "同时可发言人数 = {speaking}");
+        true
     }
+
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _q: &str, _o: &[String]) -> PollId {
         1

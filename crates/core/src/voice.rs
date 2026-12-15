@@ -14,8 +14,11 @@ use crate::role::Seat;
 
 /// 对群成员权限的最小操作面。
 pub trait ChatPort {
-    /// 设置某座位当前能否发文字。
-    fn set_text_voice(&mut self, seat: Seat, can_speak: bool);
+    /// 设置某座位当前能否发文字；返回 `true` = 平台已确认生效。
+    ///
+    /// 失败（`false`）时引擎**不更新记忆**，下一次 `enter` 会再试一次——
+    /// 否则一次 429/网络抖动就会把某人永久钉在禁言里。
+    fn set_text_voice(&mut self, seat: Seat, can_speak: bool) -> bool;
 }
 
 /// 一条消息的处理结果。
@@ -47,8 +50,9 @@ impl RecordingPort {
 }
 
 impl ChatPort for RecordingPort {
-    fn set_text_voice(&mut self, seat: Seat, can_speak: bool) {
+    fn set_text_voice(&mut self, seat: Seat, can_speak: bool) -> bool {
         self.calls.push((seat, can_speak));
+        true
     }
 }
 
@@ -67,6 +71,8 @@ pub struct VoiceEngine {
     state: Vec<(Seat, bool)>,
     used: u8,
     seats: Vec<Seat>,
+    /// 下发失败、还没补上的 (座位, 目标状态)；宿主读 [`VoiceEngine::stuck`] 打日志/告警。
+    stuck: Vec<(Seat, bool)>,
 }
 
 impl VoiceEngine {
@@ -79,7 +85,17 @@ impl VoiceEngine {
             state: seats.iter().map(|s| (*s, true)).collect(),
             used: 0,
             seats,
+            stuck: Vec::new(),
         }
+    }
+
+    /// 还没成功下发的权限变更（平台失败留下的欠账）。
+    ///
+    /// 每次 `enter`/`restore_all` 成功后自动清空；非空说明有人当前的实际权限
+    /// 与引擎记忆不一致，宿主应当打日志并在下一次阶段切换时重试。
+    #[must_use]
+    pub fn stuck(&self) -> &[(Seat, bool)] {
+        &self.stuck
     }
 
     /// 直接在引擎上设置单轮条数上限（用于已构建的 Table）。
@@ -146,20 +162,24 @@ impl VoiceEngine {
             _ => None,
         };
         for (seat, want) in target {
-            let changed = match self.state.iter_mut().find(|(s, _)| *s == seat) {
-                Some(entry) if entry.1 != want => {
-                    entry.1 = want;
-                    true
-                }
-                Some(_) => false,
-                None => {
-                    self.state.push((seat, want));
-                    true
-                }
-            };
-            if changed {
-                port.set_text_voice(seat, want);
+            let known = self.state.iter().find(|(s, _)| *s == seat).map(|(_, v)| *v);
+            if known == Some(want) {
+                continue;
             }
+            // **先下发、成功才写记忆**：写记忆等于「这件事已完成」，
+            // 平台没确认就不能记账，否则下一次 enter 会因「状态没变化」而跳过（I-6）。
+            if !port.set_text_voice(seat, want) {
+                // 纯引擎不依赖日志设施：把失败记进台面，由宿主读 `stuck()` 打日志/告警。
+                if !self.stuck.contains(&(seat, want)) {
+                    self.stuck.push((seat, want));
+                }
+                continue;
+            }
+            match self.state.iter_mut().find(|(s, _)| *s == seat) {
+                Some(entry) => entry.1 = want,
+                None => self.state.push((seat, want)),
+            }
+            self.stuck.retain(|(s, w)| *s != seat || *w != want);
         }
     }
 
@@ -184,9 +204,11 @@ impl VoiceEngine {
         let mut released = 0;
         for i in 0..self.state.len() {
             if !self.state[i].1 {
-                port.set_text_voice(self.state[i].0, true);
-                self.state[i].1 = true;
-                released += 1;
+                // 成功才销账簿；失败保留「仍被禁」的记忆，下次纠偏再试。
+                if port.set_text_voice(self.state[i].0, true) {
+                    self.state[i].1 = true;
+                    released += 1;
+                }
             }
         }
         self.current = None;
@@ -195,9 +217,30 @@ impl VoiceEngine {
     }
 
     /// 退群/离场：不再管理该座位的权限。
-    pub fn leave(&mut self, seat: Seat) {
+    ///
+    /// 只摘记忆是不够的：人已经走了，但 Telegram 那边的 restriction 还在，
+    /// 下次他再进群/再入座时就是「幽灵禁言」。所以**先尝试解禁**，
+    /// 成功才把台账销掉；失败则保留这笔欠账（`stuck`），等下一次 `enter` 重试。
+    pub fn leave<C: ChatPort>(&mut self, seat: Seat, port: &mut C) {
+        let blocked = self.state.iter().any(|(s, ok)| *s == seat && !*ok);
+        if blocked && !port.set_text_voice(seat, true) {
+            if !self.stuck.contains(&(seat, true)) {
+                self.stuck.push((seat, true));
+            }
+            // 记忆里留着「被禁」，下一次 enter 会再试。
+            if let Some(entry) = self.state.iter_mut().find(|(s, _)| *s == seat) {
+                entry.1 = false;
+            }
+            self.seats.retain(|s| *s != seat);
+            if self.current == Some(seat) {
+                self.current = None;
+                self.used = 0;
+            }
+            return;
+        }
         self.seats.retain(|s| *s != seat);
         self.state.retain(|(s, _)| *s != seat);
+        self.stuck.retain(|(s, _)| *s != seat);
         if self.current == Some(seat) {
             self.current = None;
             self.used = 0;

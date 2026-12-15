@@ -27,6 +27,8 @@ pub struct AiRunner {
     /// 已投票标记。
     voted: BTreeSet<(u32, Phase, Seat)>,
     trace_seq: u64,
+    /// `trace_seq` 所属的局：换局必须从 1 重新数，否则第 2 局的轨迹会按主键覆盖第 1 局。
+    trace_game: Option<String>,
 }
 
 impl AiRunner {
@@ -40,7 +42,23 @@ impl AiRunner {
             acted_on: BTreeSet::new(),
             voted: BTreeSet::new(),
             trace_seq: 0,
+            trace_game: None,
         }
+    }
+
+    /// 下一条轨迹的序号。
+    ///
+    /// `ai_traces` 主键是 `(game_id, seq)`：跨局复用同一个 seq 会**静默覆盖**上一局的
+    /// 决策轨迹（`append_trace` 用的是 `INSERT OR REPLACE`）。所以换局时归零。
+    fn next_trace_seq(&mut self, game_id: &str) -> u64 {
+        match &self.trace_game {
+            Some(current) if current == game_id => self.trace_seq += 1,
+            _ => {
+                self.trace_seq = 1;
+                self.trace_game = Some(game_id.to_string());
+            }
+        }
+        self.trace_seq
     }
 
     /// provider 名称（日志/状态用）。
@@ -149,7 +167,7 @@ impl AiRunner {
             return None;
         }
         if let Some(store) = store {
-            self.trace_seq += 1;
+            let seq = self.next_trace_seq(game_id);
             let payload = serde_json::json!({
                 "seat": null,
                 "source": source,
@@ -157,7 +175,7 @@ impl AiRunner {
                 "raw_response": response.text,
                 "decision": {"speech": text},
             });
-            if let Err(err) = store.append_trace(game_id, self.trace_seq, &payload.to_string()) {
+            if let Err(err) = store.append_trace(game_id, seq, &payload.to_string()) {
                 tracing::warn!(%err, "AI 轨迹落库失败");
             }
         }
@@ -524,7 +542,7 @@ impl AiRunner {
         trace: &Trace,
         outcome: &DecisionOutcome,
     ) {
-        self.trace_seq += 1;
+        let seq = self.next_trace_seq(game_id);
         let Some(store) = store else {
             return;
         };
@@ -543,7 +561,7 @@ impl AiRunner {
                 "confidence": outcome.decision.confidence,
             },
         });
-        if let Err(err) = store.append_trace(game_id, self.trace_seq, &payload.to_string()) {
+        if let Err(err) = store.append_trace(game_id, seq, &payload.to_string()) {
             tracing::warn!(%err, "AI 轨迹落库失败");
         }
     }

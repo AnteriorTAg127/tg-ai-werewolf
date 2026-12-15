@@ -83,9 +83,11 @@ impl BotPort for RecordingBot {
             .push((user, text.to_string()));
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         self.restricts.lock().expect("lock").push((user, can_speak));
+        true
     }
+
     fn delete_message(&mut self, _chat: ChatId, message_id: MessageId) {
         self.deletes.lock().expect("lock").push(message_id);
     }

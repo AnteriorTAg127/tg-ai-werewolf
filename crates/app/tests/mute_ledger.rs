@@ -42,12 +42,14 @@ impl BotPort for Port {
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) {
+    fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         self.calls
             .lock()
             .expect("calls")
             .push(Call::Restrict(user, can_speak));
+        true
     }
+
     fn delete_message(&mut self, _chat: ChatId, _message_id: MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, _question: &str, _options: &[String]) -> PollId {
         0

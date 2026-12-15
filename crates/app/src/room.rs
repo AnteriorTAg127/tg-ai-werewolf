@@ -251,6 +251,14 @@ pub struct Room<P: BotPort> {
     restored: bool,
 }
 
+impl<P: BotPort> Room<P> {
+    /// 本局唯一的 `game_id`（AI 轨迹与复盘都按它落库）。
+    #[must_use]
+    pub fn game_id(&self) -> &str {
+        &self.game_id
+    }
+}
+
 /// 生成一局唯一的 game_id（时间戳 + 进程内自增序号，避免同一毫秒内碰撞）。
 fn new_game_id(chat: ChatId) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -396,7 +404,7 @@ impl<P: BotPort> Room<P> {
         let target = match self.ai.as_mut() {
             Some(ai) => {
                 let store = self.persist.as_ref().map(|p| p.store.clone());
-                let game_id = self.table.chat_id().to_string();
+                let game_id = self.game_id.clone();
                 ai.hunter_shot(
                     &self.table,
                     hunter,
@@ -551,8 +559,15 @@ impl<P: BotPort> Room<P> {
         };
         // 报名阶段还没人入座：不写库（否则每次启动都留一行 0 人快照，
         // 面板/健康检查会显示一个幽灵房）。
+        //
+        // 但**恢复出来的局**例外：那一行是上次进程留下的，用户从 actions 重放得不到
+        // `Table.users`，若在这里短路，库里那行就永远停在旧值（僵尸行，F/D-3）。
         if self.table.state().phase() == Phase::Lobby && self.table.users().is_empty() {
-            return;
+            if !self.restored {
+                return;
+            }
+            // 恢复局没人了：直接把这行标记掉，不再重复写。
+            self.restored = false;
         }
         let snapshot = self.snapshot();
         if let Err(err) = persist.store.save(&snapshot) {
@@ -1253,7 +1268,7 @@ impl<P: BotPort> Room<P> {
             return;
         };
         let store = self.persist.as_ref().map(|p| p.store.clone());
-        let game_id = self.table.chat_id().to_string();
+        let game_id = self.game_id.clone();
         let lines = self.speech_log.clone();
         if let Some(text) = ai.narrate(stamp.0, stamp.1, &lines, store.as_deref(), &game_id) {
             self.table.say(&format!("🎙 {text}"));
@@ -1286,7 +1301,7 @@ impl<P: BotPort> Room<P> {
             return 0;
         };
         let store = self.persist.as_ref().map(|p| p.store.clone());
-        let game_id = self.table.chat_id().to_string();
+        let game_id = self.game_id.clone();
         let acted = ai.drive(
             &mut self.table,
             store.as_deref(),
@@ -1586,11 +1601,12 @@ mod tests {
                 .push(Call::Private(user, text.to_string()));
             true
         }
-        fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) {
+        fn restrict_text(&mut self, chat: ChatId, user: UserId, can_speak: bool) -> bool {
             self.calls
                 .lock()
                 .expect("lock")
                 .push(Call::Restrict(chat, user, can_speak));
+            true
         }
         fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
             self.calls

@@ -26,7 +26,10 @@ impl werewolf_tg::BotPort for RecordingBot {
     fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
         true
     }
-    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) {}
+    fn restrict_text(&mut self, _chat: ChatId, _user: UserId, _can_speak: bool) -> bool {
+        true
+    }
+
     fn delete_message(&mut self, _chat: ChatId, _message_id: werewolf_tg::MessageId) {}
     fn create_poll(&mut self, _chat: ChatId, question: &str, _options: &[String]) -> PollId {
         self.polls.push(question.to_string());
@@ -100,7 +103,8 @@ fn all_ai_game_finishes_and_persists_traces() {
     );
     assert!(room.table().state().result().is_some(), "有胜负结果");
 
-    let traces = store.traces("-100").expect("traces");
+    // 轨迹现在按**本局** game_id 落库（此前误用 chat_id，会让 ai_traces 变成孤儿行）。
+    let traces = store.traces(room.game_id()).expect("traces");
     assert!(!traces.is_empty(), "每个 AI 决策都要落 Trace");
     assert!(
         traces.iter().all(|(_, body)| body.contains("\"request\"")),
