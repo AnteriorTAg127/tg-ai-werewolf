@@ -927,12 +927,13 @@ async function refresh() {
     state.adminEnabled = !!h.admin;
     setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
     $("ai-hint").hidden = !!h.ai_key;
-    const mutes = Array.isArray(h.mutes_pending) ? h.mutes_pending : [];
-    $("mutes-hint").hidden = mutes.length === 0;
-    setText($("mutes-count"), String(mutes.length));
+    // 后端只给「还有几条禁言欠账」这个数字；明细（群/用户）要鉴权后的 /api/mutes 才有。
+    const pending = Number(h.mutes_pending) || 0;
+    $("mutes-hint").hidden = pending === 0;
+    setText($("mutes-count"), String(pending));
     const ml = $("mutes-list");
     ml.replaceChildren();
-    for (const m of mutes.slice(0, 12)) ml.append(el("div", "", "群 " + m.chat + " · 用户 " + m.user));
+    if (pending > 0) ml.append(el("div", "", "还有 " + pending + " 条禁言未解除：重启后会自动补，或到设置里手动解锁"));
     setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
     loadStats();
     state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));

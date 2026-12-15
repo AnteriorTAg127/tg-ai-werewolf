@@ -116,6 +116,8 @@ pub async fn serve_on_with_admin(
         .route("/api/games/{id}/prompts", get(prompts))
         .route("/api/games/{id}/admin", post(admin_action))
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
+        .route("/api/mutes", get(mutes_list))
+        .route("/api/mutes/release", post(release_mutes))
         .with_state(state);
     tracing::info!(bind = %config.bind, "监看面板已启动（Bearer 鉴权）");
     axum::serve(listener, app).await
@@ -185,9 +187,83 @@ async fn admin_action(
     }
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("index.html"))
+/// `GET /api/mutes`：禁言欠账明细（群 + 用户 + 到期时间）。
+///
+/// 只给鉴权后的调用方：这是「谁被禁着」的名单，混进 `/healthz` 等于把群成员关系
+/// 暴露给任何能访问面板端口的人（E-4）。
+async fn mutes_list(
+    State(state): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers, &q) {
+        return unauthorized();
+    }
+    match state.store.all_mutes() {
+        Ok(list) => {
+            let rows: Vec<serde_json::Value> = list
+                .iter()
+                .map(|(chat, user)| serde_json::json!({"chat": chat, "user": user}))
+                .collect();
+            Json(json!({"count": rows.len(), "mutes": rows})).into_response()
+        }
+        Err(err) => error_json(err),
+    }
 }
+
+/// `POST /api/mutes/release`：请 Bot 进程立刻把所有欠账解禁一次（人工兜底）。
+async fn release_mutes(
+    State(state): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers, &q) {
+        return unauthorized();
+    }
+    let Some(admin) = state.admin.as_ref() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "该面板是只读模式（未接 Bot 进程）",
+        )
+            .into_response();
+    };
+    let req = AdminRequest {
+        chat: 0,
+        action: "unlock_all".to_string(),
+        seat: None,
+        text: None,
+    };
+    match admin.send(req) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({"ok": true}))).into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Bot 进程未接收操作").into_response(),
+    }
+}
+
+async fn index(
+    State(state): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let mut response = Html(include_str!("index.html")).into_response();
+    // 带 `?token=` 进来时校验通过就种一个 HttpOnly + SameSite=Strict 的 Cookie：
+    // 之后 token 不必一直挂在地址栏（历史记录/截图/Referer 都会带走它，E-1）。
+    if let Some(token) = q.get("token") {
+        if ct_eq(token.trim(), state.token.trim()) {
+            let cookie = format!(
+                "{COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800",
+                state.token.trim()
+            );
+            if let Ok(value) = cookie.parse() {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::SET_COOKIE, value);
+            }
+        }
+    }
+    response
+}
+
+/// 面板会话 Cookie 名。
+const COOKIE_NAME: &str = "werewolf_monitor";
 
 /// 只读健康检查（无需 token，便于 `curl`/健康探针；不暴露玩家与身份）。
 async fn healthz(State(state): State<Arc<App>>) -> Json<serde_json::Value> {
@@ -254,8 +330,19 @@ fn authorized(state: &App, headers: &HeaderMap, query: &HashMap<String, String>)
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim);
     let from_query = query.get("token").map(String::as_str);
+    let from_cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.split(';').find_map(|part| {
+                part.trim()
+                    .strip_prefix(COOKIE_NAME)
+                    .and_then(|rest| rest.strip_prefix('='))
+            })
+        });
     from_header
         .or(from_query)
+        .or(from_cookie)
         .is_some_and(|got| ct_eq(got, state.token.as_str()))
 }
 
@@ -375,7 +462,7 @@ async fn games(
                     // 列表接口不带上帝视角：身份表与实时票型只在单局详情里、
                     // 且必须显式 `?reveal=1` 才返回（直播/投屏场景的安全底线）。
                     obj.remove("roles");
-                    obj.remove("current_votes");
+                    obj.remove("votes");
                 }
                 values.push(value);
             }
@@ -437,7 +524,7 @@ async fn detail(
     if !reveal {
         if let Some(obj) = snapshot.as_object_mut() {
             obj.remove("roles");
-            obj.remove("current_votes");
+            obj.remove("votes");
         }
     }
     Json(json!({
