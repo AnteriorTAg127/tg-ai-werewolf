@@ -256,6 +256,35 @@ pub struct NightBuffer {
     pub seer_checks: Vec<(Seat, Seat, bool)>,
 }
 
+impl NightBuffer {
+    /// 按狼队票数决定刀口：票最多者胜，平票用 `seed` 定序随机，没有票就是空刀。
+    ///
+    /// 与 `wolf::tally_wolf_votes` 同一语义，但确定性来自局 seed，
+    /// 保证「同一份 Action 序列重放得到同一刀口」（A-10 / A-16）。
+    #[must_use]
+    pub fn knife_from_votes(&self, seed: u64) -> Option<Seat> {
+        let mut counts: Vec<(Seat, usize)> = Vec::new();
+        for (_, t) in &self.wolf_votes {
+            match counts.iter_mut().find(|(s, _)| s == t) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((*t, 1)),
+            }
+        }
+        let best = counts.iter().map(|(_, n)| *n).max()?;
+        let mut tied: Vec<Seat> = counts
+            .iter()
+            .filter(|(_, n)| *n == best)
+            .map(|(s, _)| *s)
+            .collect();
+        tied.sort_unstable();
+        if tied.len() == 1 {
+            return tied.first().copied();
+        }
+        let idx = SplitMix64::new(seed ^ self.wolf_votes.len() as u64).pick_index(tied.len());
+        tied.get(idx).copied()
+    }
+}
+
 /// 警长死亡时警徽的处理方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -935,6 +964,18 @@ impl GameState {
             self.speaking.retain(|s| *s != seat);
         }
         self.last_words.retain(|s| *s != seat);
+        self.sheriff_candidates.retain(|s| *s != seat);
+        self.pk.retain(|s| *s != seat);
+        self.votes.retain(|v| v.seat != seat);
+        if self.pending_hunter == Some(seat) {
+            self.pending_hunter = None;
+        }
+        if self.pending_badge == Some(seat) {
+            self.pending_badge = None;
+        }
+        if self.sheriff == Some(seat) {
+            self.sheriff = None;
+        }
         Ok(())
     }
 
@@ -1026,9 +1067,14 @@ impl GameState {
             if !victim.alive || victim.left || victim.role == Role::Wolf {
                 return Err(GameError::InvalidTarget(t));
             }
+            // 同一只狼改主意：覆盖自己那一票，而不是留两条（A-10）。
+            self.night.wolf_votes.retain(|(s, _)| *s != seat);
             self.night.wolf_votes.push((seat, t));
+        } else {
+            self.night.wolf_votes.retain(|(s, _)| *s != seat);
         }
-        self.night.knife = target;
+        // 刀口按狼队票数决定（平票随机），最后一次推送不再生效，与 `wolf.rs` 对齐。
+        self.night.knife = self.night.knife_from_votes(self.seed);
         self.advance_night_stage();
         // 女巫得知刀口（规则 §4：女巫“得知刀口”）：狼人改刀会重复告知，以最后一次为准。
         if let Some(t) = target {
@@ -1082,6 +1128,12 @@ impl GameState {
         }
         if self.night.poison.is_some() && !self.both_potions_same_night {
             return Err(GameError::WitchLimit);
+        }
+        if self.night.poison == Some(self.night.knife.unwrap_or(0)) {
+            // 自己刚毒了这个人又要救，等于白烧两瓶药，直接拒（A-11）。
+            return Err(GameError::Refused(
+                "你已经给这个座位下了毒，同一夜再救回来没有意义".to_string(),
+            ));
         }
         // 没被刀的一夜用了解药等于白烧一次技能，直接拒（旧实现不校验，A-11）。
         if self.night.knife.is_none() {
@@ -1253,6 +1305,8 @@ impl GameState {
                 }
             }
             NightStage::WitchSave => {
+                // 只对女巫本人提示。绝不能向 `Wolves` 发「本夜没有女巫段」之类的事件：
+                // 那等于开局就把「本局无女巫」告诉狼队（审计 A-2）。
                 if let (Some(seat), Some(knife)) =
                     (self.alive_seat_of(Role::Witch), self.night.knife)
                 {
@@ -1275,6 +1329,40 @@ impl GameState {
                 }
             }
             NightStage::Done => {}
+        }
+    }
+
+    /// 从当前段往后找第一个「有人能动」的段；找不到就是 `Done`（结算天亮）。
+    ///
+    /// 与 `advance_night_stage` 的区别：那个只走一步，这个一路收敛，
+    /// 保证「全跳过的一夜」不会占用多次 tick（A-14）。
+    fn next_actionable_stage(&self) -> NightStage {
+        let mut stage = match self.night_stage {
+            NightStage::Guard => NightStage::Wolf,
+            NightStage::Wolf => NightStage::Seer,
+            NightStage::Seer => NightStage::WitchSave,
+            NightStage::WitchSave => NightStage::WitchPoison,
+            NightStage::WitchPoison | NightStage::Done => NightStage::Done,
+        };
+        loop {
+            match stage {
+                NightStage::Guard if self.alive_role(Role::Guard) => return stage,
+                NightStage::Guard | NightStage::Wolf => return NightStage::Wolf,
+                NightStage::Seer if self.alive_role(Role::Seer) => return stage,
+                NightStage::Seer => stage = NightStage::WitchSave,
+                NightStage::WitchSave
+                    if self.alive_role(Role::Witch)
+                        && !self.heal_used
+                        && self.night.knife.is_some() =>
+                {
+                    return stage;
+                }
+                NightStage::WitchSave => stage = NightStage::WitchPoison,
+                NightStage::WitchPoison if self.alive_role(Role::Witch) && !self.poison_used => {
+                    return stage;
+                }
+                NightStage::WitchPoison | NightStage::Done => return NightStage::Done,
+            }
         }
     }
 
