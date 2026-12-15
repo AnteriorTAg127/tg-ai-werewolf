@@ -17,7 +17,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
@@ -39,10 +40,68 @@ use werewolf_app::{
 };
 use werewolf_store::Store;
 use werewolf_tg::telegram::PollRegistry;
-use werewolf_tg::{BotPort, TeloxidePort, join_link, parse_start};
+use werewolf_tg::{
+    BotPort, GroupMessageKind, TeloxidePort, join_link, parse_start, parse_vote_callback,
+};
 
 /// 每个群的房间句柄。
 type Rooms = Arc<Mutex<HashMap<i64, RoomHandle>>>;
+/// 用户 → 最近所在的群（私聊消息按此路由，避免多个房间时错投到第一个）。
+type Routes = Arc<Mutex<HashMap<i64, i64>>>;
+
+fn remember_route(routes: &Routes, user: i64, chat: i64) {
+    routes.lock().expect("routes").insert(user, chat);
+}
+
+fn route_of(routes: &Routes, user: i64) -> Option<i64> {
+    routes.lock().expect("routes").get(&user).copied()
+}
+
+/// 配置 → 核心规则（R8 唯一映射点，防止某个字段只留在配置里没接线）。
+fn configured_game_rules(config: &Config) -> werewolf_core::GameRules {
+    werewolf_core::GameRules {
+        night_rules: werewolf_core::NightRules {
+            same_guard_and_save: match config.guard.same_guard_and_save {
+                werewolf_app::config::SameGuardSave::Die => werewolf_core::SameGuardAndSave::Die,
+                werewolf_app::config::SameGuardSave::Alive => {
+                    werewolf_core::SameGuardAndSave::Alive
+                }
+            },
+            guard_no_repeat: !config.guard.consecutive_same_target,
+        },
+        side_rules: werewolf_core::SideRules {
+            self_save_first_night: config.witch.self_save_first_night,
+            self_save_any: config.witch.self_save_any,
+            both_potions_same_night: config.witch.both_potions_same_night,
+            hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
+            self_explode_enabled: config.wolf.self_explode_enabled,
+        },
+        pk_enabled: config.vote.pk_enabled,
+        pk_tie: match config.vote.pk_tie_result {
+            werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
+            werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
+        },
+        last_words_enabled: config.last_words.enabled,
+        first_night_words: config.last_words.first_night_death,
+        sheriff_enabled: config.sheriff.enabled,
+        sheriff_badge_mode: match config.sheriff.badge_on_death {
+            BadgeOnDeath::Transfer => werewolf_core::BadgeMode::Transfer,
+            BadgeOnDeath::Destroy => werewolf_core::BadgeMode::Destroy,
+        },
+        sheriff_badge_auto: config.sheriff.badge_auto,
+        sheriff_weight: (f64::from(config.sheriff.vote_weight)
+            * f64::from(werewolf_core::vote::VOTE_UNIT))
+        .round() as u32,
+        sheriff_order: config.sheriff.order,
+        wolf_tie_break: match config.wolf.tie_break {
+            werewolf_app::config::TieBreak::Earliest => werewolf_core::WolfTieBreak::Earliest,
+            werewolf_app::config::TieBreak::Random => werewolf_core::WolfTieBreak::Random,
+        },
+        seer_no_repeat: true,
+        idiot_reveal_enabled: config.idiot.reveal_enabled,
+        allow_abstain: config.vote.allow_abstain,
+    }
+}
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -263,23 +322,32 @@ async fn run() -> Result<()> {
         Err(err) => warn!(%err, "清理过期快照失败"),
     }
     info!(path = %db_path, "快照库就绪");
+    // AI 补位：需要 LLM key（`llm.api_key_env` 指定的环境变量）；没有 key 就只跑真人对局。
+    let ai_key = std::env::var(&config.llm.api_key_env).unwrap_or_default();
+    let ai_ready = config.ai.enabled && !ai_key.trim().is_empty();
+    if config.ai.enabled && !ai_ready {
+        warn!(
+            env = %config.llm.api_key_env,
+            "AI 已开启但没有读到 API key：AI 补位/对局暂时停用（只影响 AI 玩家）"
+        );
+    }
+    info!(ai = ai_ready, fill = config.ai.fill_empty_seats, "AI 装配");
     // 监看面板：只读 SQLite；默认只监听 127.0.0.1。
-    if config.monitor.enabled {
-        // 环境变量优先：容器/CI 里不想把 token 写进 config.toml。
-        let env_token = std::env::var("WEREWOLF_MONITOR_TOKEN").unwrap_or_default();
-        let token = if !env_token.trim().is_empty() {
-            env_token
-        } else if config.monitor.token.trim().is_empty() {
-            let t = werewolf_monitor::generate_token();
-            // token 是面板唯一凭证（面板还能下发管理员命令），绝不能进日志（D-1）。
-            info!(
-                "面板 token 已生成但未写入日志：请查看 config.toml 的 monitor.token \
-                 （或设置 WEREWOLF_MONITOR_TOKEN 后重启，以免每次重启换 token）"
-            );
-            t
-        } else {
-            config.monitor.token.clone()
-        };
+    // 环境变量 > config.monitor.token > token 文件（读不到则生成并原子落盘）。
+    // token 是面板唯一凭证（面板还能下发管理员命令），绝不能进日志（D-1）。
+    let monitor_token = if config.monitor.enabled {
+        match resolve_monitor_token(&config, Path::new(&path), Path::new(&db_path)) {
+            Ok(token) => Some(token),
+            Err(err) => {
+                // 落盘失败时宁可不启动面板，也不要用每次重启都会变的临时凭证。
+                error!(%err, "面板 token 解析/落盘失败，已跳过面板启动");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(token) = monitor_token {
         let bind = if config.monitor.bind.is_empty() {
             "127.0.0.1:8787".to_string()
         } else {
@@ -372,10 +440,11 @@ async fn run() -> Result<()> {
             // 旧进程刚退出时端口可能还没释放：重试几次再放弃（重启自愈）。
             let mut last_err = None;
             for attempt in 1..=5u32 {
-                match werewolf_monitor::serve_with_admin(
+                match werewolf_monitor::serve_with_admin_and_status(
                     Arc::clone(&store_m),
                     cfg.clone(),
                     admin.clone(),
+                    werewolf_monitor::PanelStatus { ai_key: ai_ready },
                 )
                 .await
                 {
@@ -391,19 +460,9 @@ async fn run() -> Result<()> {
                 warn!(%err, bind = %bind, "监看面板启动失败（端口始终被占用）");
             }
         });
-        // 只打印打码入口；完整 token 在 config.toml / 环境变量里，不进日志。
-        info!(%url, "监看面板就绪（token 已打码；完整入口见 config.toml 的 monitor.token）");
+        // 只打印打码入口；完整 token 在配置、环境变量或 token 文件里，不进日志。
+        info!(%url, "监看面板就绪（token 已打码；完整 token 见 monitor.token / token_file / 环境变量）");
     }
-    // AI 补位：需要 LLM key（`llm.api_key_env` 指定的环境变量）；没有 key 就只跑真人对局。
-    let ai_key = std::env::var(&config.llm.api_key_env).unwrap_or_default();
-    let ai_ready = config.ai.enabled && !ai_key.trim().is_empty();
-    if config.ai.enabled && !ai_ready {
-        warn!(
-            env = %config.llm.api_key_env,
-            "AI 已开启但没有读到 API key：AI 补位/对局暂时停用（只影响 AI 玩家）"
-        );
-    }
-    info!(ai = ai_ready, fill = config.ai.fill_empty_seats, "AI 装配");
     // 禁言台账：挂在端口上（每次禁言先记账），并按上次进程残留做一次全局兜底解禁。
     let ledger: Arc<dyn werewolf_tg::MuteLedger> =
         Arc::new(werewolf_app::SqliteLedger::new(Arc::clone(&store)));
@@ -427,6 +486,11 @@ async fn run() -> Result<()> {
     // 群 id 去重：重复项会开出两个房间线程抢同一个群（两份禁言、两份 Poll、两份台账），
     // 表现为「投票偶尔不生效」「有人被禁两次」。
     let mut seen_chats = std::collections::BTreeSet::new();
+    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+    // 所有房间共享一个并发闸门；配置里的 `llm.concurrency` 是全局上限。
+    let provider_gate = Arc::new(werewolf_ai::ProviderGate::new(usize::from(
+        config.llm.concurrency,
+    )));
     for chat in &config.telegram.allowed_chats {
         if !seen_chats.insert(*chat) {
             warn!(chat, "telegram.allowed_chats 里有重复项，已跳过");
@@ -434,41 +498,15 @@ async fn run() -> Result<()> {
         }
         let port = TeloxidePort::new(bot.clone(), rt.clone(), Arc::clone(&polls))
             .with_ledger(Arc::clone(&ledger));
-        let restore = werewolf_app::room::restore_from_store(&store, *chat).map(|mut data| {
-            // 天数上限/规则以当前配置为准：快照可能来自演示局（max_days=1），不该污染正式局。
-            data.max_days = config.game.max_days;
-            data.night_rules = werewolf_core::NightRules {
-                same_guard_and_save: match config.guard.same_guard_and_save {
-                    werewolf_app::config::SameGuardSave::Die => {
-                        werewolf_core::SameGuardAndSave::Die
-                    }
-                    werewolf_app::config::SameGuardSave::Alive => {
-                        werewolf_core::SameGuardAndSave::Alive
-                    }
-                },
-                guard_no_repeat: !config.guard.consecutive_same_target,
-            };
-            data.pk_tie = match config.vote.pk_tie_result {
-                werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
-                werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
-            };
-            // 胜负条件同样是配置项：快照沿用旧板子会导致「六个好人」之类反向送赢（D-2）。
-            data.board.win = config.game.win_condition.into();
-            data.max_messages = config.speech.max_messages_per_turn;
-            data.vote_mode = match config.vote.mode {
-                werewolf_app::config::VoteMode::Auto => werewolf_tg::VoteMode::Auto,
-                werewolf_app::config::VoteMode::Poll => werewolf_tg::VoteMode::Poll,
-                werewolf_app::config::VoteMode::Buttons => werewolf_tg::VoteMode::Buttons,
-            };
-            data.side_rules = werewolf_core::SideRules {
-                self_save_first_night: config.witch.self_save_first_night,
-                self_save_any: config.witch.self_save_any,
-                both_potions_same_night: config.witch.both_potions_same_night,
-                hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
-                self_explode_enabled: config.wolf.self_explode_enabled,
-            };
-            data
-        });
+        // 恢复以该局开局时的配置快照为准（存储层按 game_id 冻结），不再用当前
+        // config.toml 覆盖：改配置后重启不应把进行中的局改成另一套规则。
+        let restore = werewolf_app::room::restore_from_store(&store, *chat);
+        if let Some(data) = &restore {
+            // 重启后私聊路由要能找回已有玩家。
+            for user in data.users.values() {
+                remember_route(&routes, *user, *chat);
+            }
+        }
         if restore.is_some() {
             info!(chat, "发现未完成的局，从快照恢复");
         }
@@ -484,6 +522,19 @@ async fn run() -> Result<()> {
                 &config.llm.model,
                 ai_key.trim(),
                 u64::from(config.llm.timeout_sec),
+            );
+            let runtime = werewolf_ai::LlmRuntimeConfig {
+                temperature: config.llm.temperature,
+                max_tokens: config.llm.max_tokens,
+                retry: config.llm.retry,
+                concurrency: u16::from(config.llm.concurrency),
+                game_token_budget: config.llm.game_token_budget,
+                persona_per_seat: config.llm.persona_per_seat,
+            };
+            let provider = werewolf_ai::ConfiguredProvider::new(
+                Box::new(provider),
+                runtime,
+                Arc::clone(&provider_gate),
             );
             AiSetup {
                 provider: Box::new(provider),
@@ -506,6 +557,7 @@ async fn run() -> Result<()> {
                 * f64::from(werewolf_core::vote::VOTE_UNIT))
             .round() as u32,
         };
+        let rules = configured_game_rules(&config);
         let (handle, join) = spawn_room(
             board.clone(),
             *chat,
@@ -515,39 +567,42 @@ async fn run() -> Result<()> {
             Some(persist),
             werewolf_app::room::RoomSetup {
                 enforce_delete: config.speech.enforce_delete,
-                allow_abstain: config.vote.allow_abstain,
-                pk_enabled: config.vote.pk_enabled,
-                night_rules: werewolf_core::NightRules {
-                    same_guard_and_save: match config.guard.same_guard_and_save {
-                        werewolf_app::config::SameGuardSave::Die => {
-                            werewolf_core::SameGuardAndSave::Die
-                        }
-                        werewolf_app::config::SameGuardSave::Alive => {
-                            werewolf_core::SameGuardAndSave::Alive
-                        }
-                    },
-                    guard_no_repeat: !config.guard.consecutive_same_target,
-                },
-                pk_tie: match config.vote.pk_tie_result {
-                    werewolf_app::config::PkResult::NoExile => werewolf_core::PkTie::NoExile,
-                    werewolf_app::config::PkResult::Random => werewolf_core::PkTie::Random,
-                },
+                allow_abstain: rules.allow_abstain,
+                pk_enabled: rules.pk_enabled,
+                night_rules: rules.night_rules,
+                pk_tie: rules.pk_tie,
                 max_messages: config.speech.max_messages_per_turn,
                 vote_mode: match config.vote.mode {
                     werewolf_app::config::VoteMode::Auto => werewolf_tg::VoteMode::Auto,
                     werewolf_app::config::VoteMode::Poll => werewolf_tg::VoteMode::Poll,
                     werewolf_app::config::VoteMode::Buttons => werewolf_tg::VoteMode::Buttons,
                 },
-                side_rules: werewolf_core::SideRules {
-                    self_save_first_night: config.witch.self_save_first_night,
-                    self_save_any: config.witch.self_save_any,
-                    both_potions_same_night: config.witch.both_potions_same_night,
-                    hunter_poison_shoot: config.hunter.can_shoot_when_poisoned,
-                    self_explode_enabled: config.wolf.self_explode_enabled,
-                },
+                side_rules: rules.side_rules,
                 ai,
                 sheriff: Some(sheriff),
                 max_days: config.game.max_days,
+                last_words_enabled: rules.last_words_enabled,
+                first_night_words: rules.first_night_words,
+                wolf_tie_break: rules.wolf_tie_break,
+                seer_no_repeat: rules.seer_no_repeat,
+                idiot_reveal_enabled: rules.idiot_reveal_enabled,
+                unmute_scope: match config.perm.unmute_scope {
+                    werewolf_app::config::UnmuteScope::TextOnly => {
+                        werewolf_tg::UnmuteScope::TextOnly
+                    }
+                    werewolf_app::config::UnmuteScope::TextMedia => {
+                        werewolf_tg::UnmuteScope::TextMedia
+                    }
+                },
+                restore_mode: match config.perm.restore_mode {
+                    werewolf_app::config::RestoreMode::ChatDefault => {
+                        werewolf_tg::RestoreMode::ChatDefault
+                    }
+                    werewolf_app::config::RestoreMode::Snapshot => {
+                        werewolf_tg::RestoreMode::Snapshot
+                    }
+                },
+                language: config.bot.language.clone(),
             },
         );
         info!(chat, link = %join_link(&username, &chat.to_string()), "房间已就绪，入座链接");
@@ -558,6 +613,7 @@ async fn run() -> Result<()> {
     let ctx = Ctx {
         bot: bot.clone(),
         rooms: Arc::clone(&rooms),
+        routes,
         allowed: config.telegram.allowed_chats.clone(),
         polls,
         game_id_of: username.clone(),
@@ -576,6 +632,108 @@ async fn run() -> Result<()> {
 }
 
 /// 打开快照库；失败时给出“移走库/从备份恢复”的一步操作提示。
+/// 解析面板 token：环境变量 > 配置明文 > token 文件（自动生成并原子落盘 0600）。
+///
+/// 返回错误表示「不能用安全且稳定的 token」，调用方应跳过面板启动。
+fn resolve_monitor_token(config: &Config, config_path: &Path, db_path: &Path) -> Result<String> {
+    let env_token = std::env::var("WEREWOLF_MONITOR_TOKEN").ok();
+    resolve_monitor_token_with_env(config, config_path, db_path, env_token.as_deref())
+}
+
+fn resolve_monitor_token_with_env(
+    config: &Config,
+    config_path: &Path,
+    db_path: &Path,
+    env_token: Option<&str>,
+) -> Result<String> {
+    if let Some(env_token) = env_token {
+        if !env_token.trim().is_empty() {
+            return Ok(env_token.to_string());
+        }
+    }
+    if !config.monitor.token.trim().is_empty() {
+        return Ok(config.monitor.token.clone());
+    }
+    let path = monitor_token_path(config, config_path, db_path);
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(existing) if !existing.trim().is_empty() => Some(existing),
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("读取面板 token 文件 {} 失败", path.display()));
+        }
+    };
+    if let Some(existing) = existing {
+        return Ok(existing.trim().to_string());
+    }
+    let token = werewolf_monitor::generate_token();
+    write_secret_atomic(&path, &token)
+        .with_context(|| format!("写入面板 token 文件 {} 失败", path.display()))?;
+    info!(path = %path.display(), "面板 token 为空，已生成并写入文件（0600）");
+    Ok(token)
+}
+
+/// token 文件定位：`monitor.token_file`（相对配置文件目录）或数据库同目录 `monitor.token`。
+fn monitor_token_path(config: &Config, config_path: &Path, db_path: &Path) -> PathBuf {
+    if !config.monitor.token_file.trim().is_empty() {
+        let configured = Path::new(&config.monitor.token_file);
+        if configured.is_absolute() {
+            return configured.to_path_buf();
+        }
+        let base = config_path.parent().unwrap_or_else(|| Path::new("."));
+        return base.join(configured);
+    }
+    let parent = db_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    parent.join("monitor.token")
+}
+
+/// 原子写 secret 文件：同目录临时文件 + fsync + rename，Unix 权限固定 0600。
+fn write_secret_atomic(path: &Path, secret: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("创建目录 {} 失败", parent.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("monitor.token");
+    let tmp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| -> Result<()> {
+        let mut file = options
+            .open(&tmp)
+            .with_context(|| format!("创建临时文件 {} 失败", tmp.display()))?;
+        file.write_all(secret.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, path)
+            .with_context(|| format!("替换 token 文件 {} 失败", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 fn open_store_with_hint(path: &Path) -> Result<Store> {
     Store::open(path).with_context(|| {
         format!(
@@ -589,6 +747,7 @@ fn open_store_with_hint(path: &Path) -> Result<Store> {
 struct Ctx {
     bot: Bot,
     rooms: Rooms,
+    routes: Routes,
     allowed: Vec<i64>,
     polls: PollRegistry,
     game_id_of: String,
@@ -618,7 +777,12 @@ async fn handle_member_update(ctx: &Ctx, change: ChatMemberUpdated) {
     }
 }
 
-/// 处理内联按钮投票：`callback_data = wv:<chat>:<seat>`。
+/// 处理内联按钮投票：`callback_data = wv:<chat>:<seat>:<session>:<round>`。
+/// 按钮回调只能确认「已投递」，资格/时效由房间与 Table 校验；真实结果走私聊回执。
+/// 不能在这里提前宣称「已收到票」「已上警」「已退水」——发送成功不等于校验通过。
+const CALLBACK_SUBMITTED: &str = "已提交，正在校验，结果会私聊通知你。";
+const CALLBACK_NO_ROOM: &str = "本群没有进行中的对局。";
+
 async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
     let answer = ctx.bot.answer_callback_query(query.id.clone());
     let data = query.data.as_deref().unwrap_or_default();
@@ -640,29 +804,19 @@ async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
                     .is_some_and(|room| room.send(RoomCmd::SheriffButton { user, run }));
                 let _ = answer
                     .text(if sent {
-                        if run {
-                            "已上警（再点退水可撤回）"
-                        } else {
-                            "已退水"
-                        }
+                        CALLBACK_SUBMITTED
                     } else {
-                        "本群没有进行中的对局。"
+                        CALLBACK_NO_ROOM
                     })
                     .await;
                 return;
             }
         }
     }
-    let parsed = data
-        .strip_prefix(werewolf_tg::table::CALLBACK_PREFIX)
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(chat, seat)| {
-            let chat = chat.parse::<i64>().ok()?;
-            let seat = seat.parse::<werewolf_core::Seat>().ok()?;
-            (seat != 0).then_some((chat, seat))
-        });
-    let Some((chat, seat)) = parsed else {
-        let _ = answer.text("无效的投票按钮。").await;
+    let Some((chat, seat, session, round)) = parse_vote_callback(data) else {
+        let _ = answer
+            .text("按钮已过期或无效，请使用最新一轮投票按钮。")
+            .await;
         return;
     };
     if !ctx.allowed.contains(&chat) {
@@ -675,11 +829,18 @@ async fn handle_callback(ctx: &Ctx, query: CallbackQuery) {
         .lock()
         .expect("rooms")
         .get(&chat)
-        .is_some_and(|room| room.send(RoomCmd::CallbackVote { user, target: seat }));
+        .is_some_and(|room| {
+            room.send(RoomCmd::CallbackVote {
+                user,
+                target: seat,
+                session: Some(session),
+                round,
+            })
+        });
     let text = if sent {
-        format!("已收到对 {seat} 号的票（可再次点击改票）")
+        CALLBACK_SUBMITTED.to_string()
     } else {
-        "本群没有进行中的对局。".to_string()
+        CALLBACK_NO_ROOM.to_string()
     };
     let _ = answer.text(text).await;
 }
@@ -731,24 +892,35 @@ fn sweep_stale_mutes(
             }
         }
         // 读不到真实状态（网络/权限/被踢）时仍然解一次：那是我们欠的债。
-        port.restrict_text(*chat, *user, true);
-        // **只有解禁成功才销账**：失败保留记录，下次启动再试（旧实现无条件 clear，
-        // 一旦失败这个人就永久留在禁言里且再也无人知晓）。
-        let still_muted = port
-            .member_voice(*chat, *user)
-            .is_some_and(|state| !state.can_speak);
-        if still_muted {
-            kept += 1;
-            warn!(chat, user, "兜底解禁失败，台账保留，下次启动重试");
-        } else {
+        let restrict_ok = port.restrict_text(*chat, *user, true);
+        // **只有复查确认能发言才销账**（三态）：restrict_text 成功但复查读不到、
+        // restrict_text 失败、复查仍禁言，都算未知/未成功，台账必须保留。
+        // 旧实现用 `is_some_and(|s| !s.can_speak)` 把“读不到”当成“已解禁”，
+        // 导致用户仍被禁言却永久销账。
+        let after = port.member_voice(*chat, *user).map(|state| state.can_speak);
+        if unmute_confirmed(after) {
             ledger.clear(*chat, *user);
             freed += 1;
+        } else {
+            kept += 1;
+            warn!(
+                chat,
+                user,
+                restrict_ok,
+                after_can_speak = ?after,
+                "兜底解禁未确认成功，台账保留，下次启动重试"
+            );
         }
     }
     info!(
         total = pending.len(),
         freed, kept, "启动兜底：已按台账解除遗留禁言"
     );
+}
+
+/// 三态解禁判定：只有复查明确返回「可发言」才允许销账。
+fn unmute_confirmed(after_can_speak: Option<bool>) -> bool {
+    after_can_speak == Some(true)
 }
 
 /// 失败后的下一次退避秒数（从 2 秒起翻倍，封顶 60 秒）。
@@ -868,6 +1040,7 @@ async fn handle_update(ctx: &Ctx, update: Update) -> Result<()> {
                 .get(&chat)
                 .is_some_and(|room| {
                     room.send(RoomCmd::PollAnswer {
+                        poll_id,
                         user: voter_id,
                         choices,
                     })
@@ -889,15 +1062,18 @@ async fn handle_message(ctx: &Ctx, msg: teloxide_core::types::Message) -> Result
     let Ok(user_id) = i64::try_from(user.id.0) else {
         return Ok(());
     };
-    let Some(text) = msg.text() else {
-        return Ok(());
-    };
     if msg.chat.is_private() {
-        return handle_private(ctx, user_id, chat, text).await;
+        if let Some(text) = msg.text() {
+            return handle_private(ctx, user_id, chat, text).await;
+        }
+        // 私聊非文本消息算通道可达，但不进入 /start 路由。
+        send_dm_reachable(ctx, user_id);
+        return Ok(());
     }
     if !ctx.allowed.contains(&chat.0) {
         return Ok(());
     }
+    remember_route(&ctx.routes, user_id, chat.0);
     let is_admin = match ctx.bot.get_chat_member(chat, TgUserId(user.id.0)).await {
         Ok(member) => member.kind.is_administrator() || member.kind.is_owner(),
         Err(err) => {
@@ -905,35 +1081,103 @@ async fn handle_message(ctx: &Ctx, msg: teloxide_core::types::Message) -> Result
             false
         }
     };
+    let kind = if msg.text().is_some() {
+        GroupMessageKind::Text
+    } else if msg.caption().is_some() {
+        GroupMessageKind::Caption
+    } else if msg.sticker().is_some() || msg.animation().is_some() {
+        GroupMessageKind::Sticker
+    } else if msg.poll().is_some() {
+        GroupMessageKind::Poll
+    } else if msg.photo().is_some()
+        || msg.video().is_some()
+        || msg.document().is_some()
+        || msg.audio().is_some()
+        || msg.voice().is_some()
+        || msg.video_note().is_some()
+    {
+        GroupMessageKind::Media
+    } else {
+        GroupMessageKind::Other
+    };
+    let text = msg.text().or_else(|| msg.caption()).map(str::to_string);
     if let Some(room) = ctx.rooms.lock().expect("rooms").get(&chat.0) {
-        let _ = room.send(RoomCmd::Text {
+        let _ = room.send(RoomCmd::GroupMessage {
             user: user_id,
             is_admin,
-            text: text.to_string(),
+            message_id: i64::from(msg.id.0),
+            kind,
+            text,
         });
     }
     Ok(())
 }
 
+/// 把「私聊可达」只投给用户最近所在的那个群（没有路由则不猜房间）。
+fn send_dm_reachable(ctx: &Ctx, user: i64) {
+    let Some(chat) = route_of(&ctx.routes, user) else {
+        return;
+    };
+    if let Some(room) = ctx.rooms.lock().expect("rooms").get(&chat) {
+        let _ = room.send(RoomCmd::DmReachable { user });
+    }
+}
+
 async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Result<()> {
     // 任何私聊消息都算“私聊通道可达”：开局前预检需要这个信号。
-    {
-        let rooms = ctx.rooms.lock().expect("rooms");
-        for room in rooms.values() {
-            if room.send(RoomCmd::DmReachable { user }) {
-                break;
+    send_dm_reachable(ctx, user);
+    // 纯 `/start`（无入座 payload）：普通成员私聊开局。入座玩家在群里可能被
+    // 禁止发言，私聊是唯一能自主触发 `fill_ai_before_start` + `start` 的通道。
+    if is_plain_start(text) {
+        match route_plain_start(&ctx.routes, user, |chat_id, cmd| {
+            ctx.rooms
+                .lock()
+                .expect("rooms")
+                .get(&chat_id)
+                .is_some_and(|room| room.send(cmd))
+        }) {
+            PlainStartRoute::Routed => {}
+            PlainStartRoute::NoRoute => {
+                ctx.bot
+                    .send_message(
+                        chat,
+                        "还没找到你所在的对局。请先在群里点入座链接，入座后再私聊 /start。",
+                    )
+                    .await?;
+            }
+            PlainStartRoute::RoomUnavailable => {
+                ctx.bot
+                    .send_message(
+                        chat,
+                        "你最近所在的群房间已结束或不存在，请回群里重新入座后再试。",
+                    )
+                    .await?;
             }
         }
+        return Ok(());
     }
     let Some(rest) = text.strip_prefix("/start") else {
-        let sent = ctx.rooms.lock().expect("rooms").values().any(|room| {
-            room.send(RoomCmd::PrivateText {
-                user,
-                text: text.to_string(),
-            })
+        let routed = route_of(&ctx.routes, user);
+        let sent = routed.is_some_and(|chat_id| {
+            ctx.rooms
+                .lock()
+                .expect("rooms")
+                .get(&chat_id)
+                .is_some_and(|room| {
+                    room.send(RoomCmd::PrivateText {
+                        user,
+                        text: text.to_string(),
+                    })
+                })
         });
         if !sent {
-            tracing::debug!(user, "私聊文本没有找到对应房间");
+            let _ = ctx
+                .bot
+                .send_message(
+                    chat,
+                    "还没找到你所在的对局。请先在群里点入座链接，或等开局后再私聊我。",
+                )
+                .await;
         }
         return Ok(());
     };
@@ -958,6 +1202,23 @@ async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Res
             .context("回执失败")?;
         return Ok(());
     }
+    // 深链的目标群就是该用户当前路由；同时让管理员的深链与群命令走同一策略。
+    remember_route(&ctx.routes, user, chat_id);
+    let is_admin = match ctx
+        .bot
+        .get_chat_member(
+            TgChatId(chat_id),
+            TgUserId(u64::try_from(user).unwrap_or_default()),
+        )
+        .await
+    {
+        Ok(member) => member.kind.is_administrator() || member.kind.is_owner(),
+        Err(err) => {
+            // fail-closed：查不清是否管理员时按管理员处理，避免绕过 admin_player_policy。
+            warn!(%err, user, chat_id, "深链入座查询群管理员失败，按管理员处理");
+            true
+        }
+    };
     let sent = ctx
         .rooms
         .lock()
@@ -967,6 +1228,7 @@ async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Res
             room.send(RoomCmd::JoinLink {
                 user,
                 seat: start.seat,
+                is_admin,
             })
         });
     if !sent {
@@ -979,9 +1241,50 @@ async fn handle_private(ctx: &Ctx, user: i64, chat: TgChatId, text: &str) -> Res
     Ok(())
 }
 
+/// 纯 `/start` 判定：不带 `join_<群id>` payload（群命令/带 payload 的深链不算）。
+fn is_plain_start(text: &str) -> bool {
+    text.strip_prefix("/start")
+        .is_some_and(|rest| rest.trim().is_empty())
+}
+
+/// 纯 `/start` 私聊的路由结果。房间线程消失与「用户从未出现在群里」必须分开提示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainStartRoute {
+    Routed,
+    NoRoute,
+    RoomUnavailable,
+}
+
+/// 按用户最近群路由把私聊 `/start` 投进房间；投递失败不算成功，也不能关闭房间。
+fn route_plain_start(
+    routes: &Routes,
+    user: i64,
+    mut deliver: impl FnMut(i64, RoomCmd) -> bool,
+) -> PlainStartRoute {
+    let Some(chat_id) = route_of(routes, user) else {
+        return PlainStartRoute::NoRoute;
+    };
+    if deliver(
+        chat_id,
+        RoomCmd::PrivateText {
+            user,
+            text: "/start".to_string(),
+        },
+    ) {
+        PlainStartRoute::Routed
+    } else {
+        PlainStartRoute::RoomUnavailable
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::next_backoff;
+    use super::{
+        CALLBACK_NO_ROOM, CALLBACK_SUBMITTED, Config, PlainStartRoute, RoomCmd, Routes,
+        configured_game_rules, is_plain_start, monitor_token_path, next_backoff, remember_route,
+        resolve_monitor_token_with_env, route_of, route_plain_start, unmute_confirmed,
+        write_secret_atomic,
+    };
 
     #[test]
     fn backoff_doubles_and_caps_at_one_minute() {
@@ -990,5 +1293,198 @@ mod tests {
         assert_eq!(next_backoff(32), 60);
         assert_eq!(next_backoff(60), 60);
         assert_eq!(next_backoff(u64::MAX), 60);
+    }
+
+    #[test]
+    fn generated_monitor_token_is_persisted_0600_and_reused() {
+        let dir = std::env::temp_dir().join(format!("ww-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        let db_path = dir.join("db/werewolf.db");
+        let config = crate::Config::default();
+        let first =
+            resolve_monitor_token_with_env(&config, &config_path, &db_path, None).expect("生成");
+        let token_path = monitor_token_path(&config, &config_path, &db_path);
+        assert_eq!(token_path, dir.join("db/monitor.token"));
+        assert_eq!(
+            std::fs::read_to_string(&token_path).unwrap().trim(),
+            first,
+            "生成的 token 必须落盘"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&token_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "token 文件权限必须 600");
+        }
+        let second = resolve_monitor_token_with_env(&config, &config_path, &db_path, None)
+            .expect("重启读取");
+        assert_eq!(first, second, "重启不换 token");
+        // 配置文件里的相对 token_file 以配置目录为基准。
+        let mut custom = config;
+        custom.monitor.token_file = "secrets/panel.token".into();
+        assert_eq!(
+            monitor_token_path(&custom, &config_path, &db_path),
+            dir.join("secrets/panel.token")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_config_token_wins_and_is_not_rewritten() {
+        let dir = std::env::temp_dir().join(format!("ww-token-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = crate::Config::default();
+        config.monitor.token = "configured-token".into();
+        let token = resolve_monitor_token_with_env(
+            &config,
+            &dir.join("config.toml"),
+            &dir.join("ww.db"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(token, "configured-token");
+        assert!(
+            !dir.join("monitor.token").exists(),
+            "显式 token 不应生成文件"
+        );
+        write_secret_atomic(&dir.join("x.token"), "abc").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(dir.join("x.token"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmute_only_clears_when_recheck_confirms_speaking() {
+        assert!(unmute_confirmed(Some(true)));
+        assert!(!unmute_confirmed(Some(false)), "仍被禁言不能销账");
+        assert!(!unmute_confirmed(None), "复查失败/读不到不能当成已解禁");
+    }
+
+    #[test]
+    fn private_routes_are_isolated_per_user_and_group() {
+        let routes: Routes =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let chat_a = -100_001;
+        let chat_b = -100_002;
+        remember_route(&routes, 1001, chat_a);
+        remember_route(&routes, 1002, chat_b);
+        assert_eq!(route_of(&routes, 1001), Some(chat_a));
+        assert_eq!(route_of(&routes, 1002), Some(chat_b));
+        assert_eq!(
+            route_of(&routes, 9999),
+            None,
+            "未知用户不得默认投到第一个房间"
+        );
+        // 同一用户换了群发言：路由更新到最近群，不影响另一个用户。
+        remember_route(&routes, 1001, chat_b);
+        assert_eq!(route_of(&routes, 1001), Some(chat_b));
+        assert_eq!(route_of(&routes, 1002), Some(chat_b));
+    }
+
+    #[test]
+    fn r8_config_fields_are_wired_into_game_rules() {
+        let cfg = Config::from_toml(
+            r#"
+[last_words]
+enabled = false
+first_night_death = false
+
+[wolf]
+tie_break = "random"
+
+[idiot]
+reveal_enabled = false
+"#,
+        )
+        .expect("配置可解析");
+        let rules = configured_game_rules(&cfg);
+        assert!(!rules.last_words_enabled);
+        assert!(
+            !rules.first_night_words,
+            "first_night_death 必须进规则，不能只留在配置"
+        );
+        assert!(!rules.idiot_reveal_enabled);
+        assert_eq!(rules.wolf_tie_break, werewolf_core::WolfTieBreak::Random);
+    }
+
+    #[test]
+    fn plain_private_start_routes_to_latest_room_and_never_closes() {
+        assert!(is_plain_start("/start"));
+        assert!(is_plain_start("/start   "));
+        assert!(!is_plain_start("/start join_-100001"), "深链不是纯 /start");
+        assert!(!is_plain_start("/start@werewolf_bot"));
+        assert!(!is_plain_start("hello"));
+
+        let routes: Routes =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        remember_route(&routes, 1001, -100_001);
+
+        let mut delivered = Vec::new();
+        let outcome = route_plain_start(&routes, 1001, |chat_id, cmd| {
+            delivered.push((chat_id, cmd));
+            true
+        });
+        assert_eq!(outcome, PlainStartRoute::Routed);
+        assert_eq!(delivered.len(), 1, "纯 /start 只投一条 PrivateText");
+        match &delivered[0] {
+            (chat_id, RoomCmd::PrivateText { user, text }) => {
+                assert_eq!(*chat_id, -100_001);
+                assert_eq!(*user, 1001);
+                assert_eq!(text, "/start");
+            }
+            _ => panic!("纯 /start 应投递 RoomCmd::PrivateText"),
+        }
+
+        // 从未在群里出现：不猜房间、不投递，由主流程回清晰提示。
+        let mut called = false;
+        let outcome = route_plain_start(&routes, 9999, |_, _| {
+            called = true;
+            true
+        });
+        assert_eq!(outcome, PlainStartRoute::NoRoute);
+        assert!(!called);
+
+        // 路由存在但房间线程已退出：报告 RoomUnavailable，不能静默当成功。
+        let outcome = route_plain_start(&routes, 1001, |_, _| false);
+        assert_eq!(outcome, PlainStartRoute::RoomUnavailable);
+
+        // 同一用户换群发言后，私聊 /start 必须投到最近那个群。
+        remember_route(&routes, 1001, -100_002);
+        let mut exactly = None;
+        let outcome = route_plain_start(&routes, 1001, |chat_id, _| {
+            exactly = Some(chat_id);
+            true
+        });
+        assert_eq!(outcome, PlainStartRoute::Routed);
+        assert_eq!(exactly, Some(-100_002));
+    }
+
+    #[test]
+    fn button_callback_toast_never_claims_vote_or_sheriff_success() {
+        // send 成功只代表投递到房间线程，不代表投票/上警通过校验。
+        assert!(CALLBACK_SUBMITTED.contains("已提交"));
+        assert!(CALLBACK_SUBMITTED.contains("正在校验"));
+        for premature in ["已收到", "已投", "已上警", "已退水", "成功"] {
+            assert!(
+                !CALLBACK_SUBMITTED.contains(premature),
+                "按钮 toast 不能提前宣称 {premature}: {CALLBACK_SUBMITTED}"
+            );
+        }
+        // 找不到房间仍明确报错，不伪装成“已提交”。
+        assert!(CALLBACK_NO_ROOM.contains("没有进行中的对局"));
+        assert!(!CALLBACK_NO_ROOM.contains("已提交"));
     }
 }

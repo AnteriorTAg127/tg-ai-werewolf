@@ -71,18 +71,25 @@ fn twelve_player_vote_falls_back_to_buttons() {
     }
     assert_eq!(table.state().phase(), Phase::Voting);
     let (poll_id, plan) = table.open_poll().expect("按钮投票");
+    let session = table.state().vote_spec().expect("投票规则").session;
     assert_eq!(poll_id, 0, "无原生 Poll");
     assert_eq!(plan.len(), 12);
     let bot = table.port();
     assert_eq!(bot.buttons.len(), 1, "发了一组按钮");
     assert_eq!(bot.buttons[0].len(), 12);
     assert_eq!(bot.buttons[0][4].0, "5 号");
-    assert_eq!(bot.buttons[0][4].1, format!("wv:{CHAT}:5"));
+    assert_eq!(
+        bot.buttons[0][4].1,
+        format!("wv:{CHAT}:5:{session}:{}", table.round_no())
+    );
 
-    assert!(table.record_button_vote(user_of(3), 5));
-    assert!(!table.record_button_vote(user_of(3), 13), "13 号不在候选里");
+    assert!(table.record_button_vote(user_of(3), 5, Some(session)));
+    assert!(
+        !table.record_button_vote(user_of(3), 13, Some(session)),
+        "13 号不在候选里"
+    );
     // 改票覆盖旧票
-    assert!(table.record_button_vote(user_of(3), 6));
+    assert!(table.record_button_vote(user_of(3), 6, Some(session)));
     let events = table.close_poll().expect("开票");
     assert!(
         events.iter().any(|e| e.text.contains("6 号被放逐")),

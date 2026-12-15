@@ -43,6 +43,14 @@ struct App {
     token: String,
     expose_ai_prompts: bool,
     admin: Option<AdminSender>,
+    ai_key: bool,
+}
+
+/// 面板健康检查使用的运行状态（由 Bot 进程注入，面板自身不读环境变量）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelStatus {
+    /// AI 是否已装配出可用 key（仅布尔值，绝不暴露 key 本身）。
+    pub ai_key: bool,
 }
 
 /// 面板下发给房间的一条管理员操作。
@@ -92,6 +100,28 @@ pub async fn serve_on_with_admin(
     config: MonitorConfig,
     admin: Option<AdminSender>,
 ) -> std::io::Result<()> {
+    serve_on_with_admin_and_status(listener, store, config, admin, PanelStatus::default()).await
+}
+
+/// 带操作通道与运行状态的启动（Bot 进程用；`/healthz` 的 `ai_key` 来自这里）。
+pub async fn serve_with_admin_and_status(
+    store: Arc<Store>,
+    config: MonitorConfig,
+    admin: Option<AdminSender>,
+    status: PanelStatus,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind(&config.bind).await?;
+    serve_on_with_admin_and_status(listener, store, config, admin, status).await
+}
+
+/// 在已绑定的 listener 上启动（可带操作通道与运行状态）。
+pub async fn serve_on_with_admin_and_status(
+    listener: TcpListener,
+    store: Arc<Store>,
+    config: MonitorConfig,
+    admin: Option<AdminSender>,
+    status: PanelStatus,
+) -> std::io::Result<()> {
     assert!(!config.token.trim().is_empty(), "面板 token 不能为空");
     let state = Arc::new(App {
         store,
@@ -99,6 +129,7 @@ pub async fn serve_on_with_admin(
         token: config.token.clone(),
         expose_ai_prompts: config.expose_ai_prompts,
         admin,
+        ai_key: status.ai_key,
     });
     let app = Router::new()
         .route("/", get(index))
@@ -306,7 +337,7 @@ fn build_healthz(state: &App) -> serde_json::Value {
         "games": games,
         // 明细（含群 ID / 台账）请走鉴权后的 /api/*。
         // AI 是否具备运行条件：只暴露“有没有 key”，不暴露 key 本身。
-        "ai_key": std::env::var("LLM_API_KEY").map(|v| !v.trim().is_empty()).unwrap_or(false),
+        "ai_key": state.ai_key,
     })
 }
 
@@ -754,6 +785,7 @@ mod tests {
             token: "secret-token".to_string(),
             expose_ai_prompts: true,
             admin: None,
+            ai_key: false,
         }
     }
 
@@ -792,6 +824,7 @@ mod tests {
             token: "t".to_string(),
             expose_ai_prompts: false,
             admin: None,
+            ai_key: false,
         };
         let value = build_healthz(&state);
         assert_eq!(value["status"], "ok");
@@ -826,6 +859,7 @@ mod tests {
             token: "t".to_string(),
             expose_ai_prompts: false,
             admin: None,
+            ai_key: false,
         };
         let value = build_healthz(&state);
         // 只给条数：谁被禁言属于敏感信息，要走鉴权端点。

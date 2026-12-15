@@ -17,8 +17,14 @@ pub mod telegram;
 pub mod vote_poll;
 
 pub use commands::{AdminPlayerPolicy, Command, CommandOutcome};
-pub use deeplink::{StartCommand, join_link, parse_start};
-pub use port::{BotPort, ChatId, MemberVoice, MessageId, MuteLedger, NullLedger, PollId, UserId};
-pub use table::{HandleMessage, Table, TableRestore, VoteMode};
+pub use deeplink::{GameId, StartCommand, join_link, parse_start};
+pub use port::{
+    BotPort, ChatId, GroupMessageKind, MemberVoice, MessageId, MuteLedger, NoopPort, NullLedger,
+    PollId, RestoreMode, UnmuteScope, UserId, VoicePermissions, VoiceSnapshot,
+};
+pub use table::{
+    CALLBACK_PREFIX, HandleMessage, Table, TableEffect, TableRestore, TableShadow, VoteMode,
+    parse_vote_callback,
+};
 pub use telegram::TeloxidePort;
 pub use vote_poll::{PollPlan, PollVotes};

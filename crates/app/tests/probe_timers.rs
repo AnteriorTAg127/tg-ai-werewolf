@@ -52,7 +52,7 @@ fn timing_commands_in_lobby_are_harmless() {
 /// - `/resume` 之后 `deadline()` 到点可被观测为 `Some(true)`，但 `tick()` 依旧不动。
 #[test]
 fn pause_in_night_is_a_one_way_trap() {
-    let (mut room, _bot) = room_with("six", -4001, fast_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4001, fast_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night, "开局第一段应是夜晚");
 
@@ -125,7 +125,7 @@ fn pause_in_night_is_a_one_way_trap() {
 /// 投票阶段 `/pause`：暂停期间不能关票；恢复后必须立刻把票关掉并结算。
 #[test]
 fn pause_in_voting_freezes_the_poll_until_resume() {
-    let (mut room, _bot) = room_with("six", -4002, fast_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4002, fast_timings());
     let _ = room.handle(admin("/start"));
 
     let mut guard = 0;
@@ -204,7 +204,7 @@ fn pause_after_finish_does_not_create_stuck_pause() {
 /// 非管理员发计时命令：必须被拒并给出理由，且不能改动计时。
 #[test]
 fn non_admin_cannot_touch_the_timer() {
-    let (mut room, _bot) = room_with("six", -4004, fast_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4004, fast_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night);
 
@@ -246,7 +246,7 @@ fn non_admin_cannot_touch_the_timer() {
 /// 而不是 extend 的问题。
 #[test]
 fn pause_then_resume_alone_must_not_deadlock() {
-    let (mut room, _bot) = room_with("six", -4005, human_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4005, human_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night);
 
@@ -293,7 +293,7 @@ fn pause_then_resume_alone_must_not_deadlock() {
 /// 如果这条也卡在 Night，说明「到点推不动」与暂停无关，是夜间推进本身的问题。
 #[test]
 fn ticks_without_any_command_can_leave_night() {
-    let (mut room, _bot) = room_with("six", -4006, human_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4006, human_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night);
     let mut steps = 0;
@@ -318,7 +318,7 @@ fn ticks_without_any_command_can_leave_night() {
 /// 目的：区分「房间的暂停/恢复有 bug」和「夜间按夜段推进时，只有狼段会真正吃超时」。
 #[test]
 fn trace_night_stage_timeout_progression() {
-    let (mut room, _bot) = room_with("six", -4007, human_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4007, human_timings());
     let _ = room.handle(admin("/start"));
     let mut seen = Vec::new();
     for step in 0..40 {
@@ -360,7 +360,7 @@ fn trace_night_stage_timeout_progression() {
 #[test]
 fn extend_while_paused_must_survive_resume() {
     // 窗口 2 秒（线上是 60~120 秒，机制相同但 2 秒的残差也肉眼可见）。
-    let (mut room, _bot) = room_with("six", -4100, human_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -4100, human_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night);
 

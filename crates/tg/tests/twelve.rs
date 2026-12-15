@@ -43,6 +43,8 @@ fn user_of(seat: Seat) -> UserId {
 
 fn boot() -> Table<Bot> {
     let mut table = Table::new(by_id("twelve").expect("twelve"), 99, CHAT, Bot::default());
+    // 本测试全程用内联按钮计票；新规则下原生 Poll 可用时不再同时发按钮。
+    table.set_vote_mode(werewolf_tg::VoteMode::Buttons);
     table.set_sheriff(true, BadgeMode::Transfer, VOTE_UNIT * 3 / 2);
     for seat in 1..=12 {
         table.seat(seat, user_of(seat)).expect("入座");
@@ -85,8 +87,9 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     assert_eq!(table.state().sheriff_candidates().len(), 11);
     assert!(advance_until(&mut table, Phase::SheriffVoting));
     let (_, plan) = table.open_poll().expect("竞选投票");
+    let session = table.state().vote_spec().expect("竞选规则").session;
     assert_eq!(plan.len(), 11);
-    assert!(table.record_button_vote(user_of(12), 1));
+    assert!(table.record_button_vote(user_of(12), 1, Some(session)));
     table.close_poll().expect("结算竞选");
     let sheriff = table.state().sheriff().expect("应选出警长");
     assert_eq!(sheriff, 1, "唯一选民投 1 号");
@@ -95,9 +98,10 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     // 第一天：警长票 1.5，两票普票恰好压过（2.0 > 1.5）。
     assert!(advance_until(&mut table, Phase::Voting));
     assert!(table.open_poll().is_some());
-    assert!(table.record_button_vote(user_of(sheriff), 11));
-    assert!(table.record_button_vote(user_of(4), 10));
-    assert!(table.record_button_vote(user_of(5), 10));
+    let session = table.state().vote_spec().expect("放逐规则").session;
+    assert!(table.record_button_vote(user_of(sheriff), 11, Some(session)));
+    assert!(table.record_button_vote(user_of(4), 10, Some(session)));
+    assert!(table.record_button_vote(user_of(5), 10, Some(session)));
     table.close_poll().expect("第一轮放逐");
     assert!(
         !table.state().player(10).expect("10 号").alive,
@@ -111,9 +115,10 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     }
     assert!(advance_until(&mut table, Phase::Voting));
     assert!(table.open_poll().is_some());
+    let session = table.state().vote_spec().expect("放逐规则").session;
     for seat in 1..=12 {
         if seat != 10 && table.state().player(seat).expect("seat").alive && seat != sheriff {
-            let _ = table.record_button_vote(user_of(seat), sheriff);
+            let _ = table.record_button_vote(user_of(seat), sheriff, Some(session));
         }
     }
     table.close_poll().expect("放逐警长");
@@ -139,12 +144,15 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
                 if !table.poll_open() {
                     table.open_poll();
                 }
+                let Some(session) = table.state().vote_spec().map(|spec| spec.session) else {
+                    continue;
+                };
                 let alive: Vec<Seat> = table.state().alive_seats();
                 if let Some(&victim) = alive.first() {
                     for &seat in &alive {
                         if seat != victim {
                             // 不能投自己：被投者本人过票。
-                            let _ = table.record_button_vote(user_of(seat), victim);
+                            let _ = table.record_button_vote(user_of(seat), victim, Some(session));
                         }
                     }
                 }
@@ -181,7 +189,7 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     );
     assert!(table.state().result().is_some());
 
-    // 终局：「默认禁言」不变——所有真人最终都保持禁言。
+    // 终局：所有真人恢复群默认权限（P8）。
     let bot = table.port();
     let mut last: HashMap<UserId, bool> = HashMap::new();
     for (user, can) in bot.restricts.iter().copied() {
@@ -190,8 +198,8 @@ fn twelve_player_sheriff_buttons_weight_and_badge() {
     for seat in 1..=12 {
         assert_eq!(
             last.get(&user_of(seat)),
-            Some(&false),
-            "{} 号赛末应保持禁言",
+            Some(&true),
+            "{} 号赛末应被放开",
             seat
         );
     }

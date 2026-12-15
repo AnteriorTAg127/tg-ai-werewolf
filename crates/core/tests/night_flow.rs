@@ -37,6 +37,24 @@ fn seat_of(state: &GameState, role: Role) -> u8 {
         .seat
 }
 
+/// C10 起狼刀要等所有存活狼人出手/弃权后才汇总，测试里逐个登记同一目标。
+fn vote_all_wolves(state: &mut GameState, target: u8) {
+    let wolves: Vec<u8> = state
+        .players()
+        .iter()
+        .filter(|p| p.alive && p.role == Role::Wolf)
+        .map(|p| p.seat)
+        .collect();
+    for seat in wolves {
+        state
+            .apply(Action::WolfKill {
+                seat,
+                target: Some(target),
+            })
+            .expect("wolf");
+    }
+}
+
 #[test]
 fn night_stage_order_matches_astr() {
     // twelve_guard：完整链条 守卫 → 狼 → 预 → 女巫解药 → 女巫毒药 → 天亮
@@ -68,7 +86,9 @@ fn night_stage_order_matches_astr() {
             seat: wolf,
             target: Some(victim),
         })
-        .expect("wolf");
+        .expect("first wolf");
+    assert_eq!(stage(&state), NightStage::Wolf, "等其余狼人");
+    vote_all_wolves(&mut state, victim);
     assert_eq!(stage(&state), NightStage::Seer, "狼刀后进入预言家段");
 
     state
@@ -131,12 +151,7 @@ fn wrong_stage_actions_are_rejected() {
 
     // 狼人落刀 → 进入预言家段，此后不能再改刀
     let victim = seat_of(&state, Role::Villager);
-    state
-        .apply(Action::WolfKill {
-            seat: wolf,
-            target: Some(victim),
-        })
-        .expect("wolf");
+    vote_all_wolves(&mut state, victim);
     let err = state
         .apply(Action::WolfKill {
             seat: wolf,
@@ -167,12 +182,7 @@ fn skipping_missing_roles_keeps_order() {
     let seer = seat_of(&state, Role::Seer);
     let witch = seat_of(&state, Role::Witch);
     let victim = seat_of(&state, Role::Villager);
-    state
-        .apply(Action::WolfKill {
-            seat: wolf,
-            target: Some(victim),
-        })
-        .expect("wolf");
+    vote_all_wolves(&mut state, victim);
     state
         .apply(Action::SeerCheck {
             seat: seer,

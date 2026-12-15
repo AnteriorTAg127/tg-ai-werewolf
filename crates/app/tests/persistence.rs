@@ -74,7 +74,14 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
     }
     room.table_mut().start(11).expect("开局");
 
-    let wolf = seat_of_role(&room, Role::Wolf);
+    let wolves: Vec<Seat> = room
+        .table()
+        .state()
+        .players()
+        .iter()
+        .filter(|p| p.role == Role::Wolf)
+        .map(|p| p.seat)
+        .collect();
     let seer = seat_of_role(&room, Role::Seer);
     let victim = room
         .table()
@@ -84,21 +91,23 @@ fn resume_after_restart_keeps_state_and_does_not_replay() {
         .find(|p| p.role == Role::Witch)
         .expect("witch")
         .seat;
-    room.table_mut()
-        .act(
-            Some(wolf),
-            Action::WolfKill {
-                seat: wolf,
-                target: Some(victim),
-            },
-        )
-        .expect("狼刀");
+    for wolf in &wolves {
+        room.table_mut()
+            .act(
+                Some(*wolf),
+                Action::WolfKill {
+                    seat: *wolf,
+                    target: Some(victim),
+                },
+            )
+            .expect("狼刀");
+    }
     room.table_mut()
         .act(
             Some(seer),
             Action::SeerCheck {
                 seat: seer,
-                target: wolf,
+                target: wolves[0],
             },
         )
         .expect("查验");
@@ -309,7 +318,52 @@ fn second_round_gets_its_own_history_row() {
     );
     let second_id = room.snapshot().game_id;
     assert!(
+        store
+            .game_config(&second_id)
+            .expect("config read")
+            .is_some(),
+        "第二局必须写入冻结配置"
+    );
+    assert!(
+        store
+            .game_runtime(&second_id)
+            .expect("runtime read")
+            .is_some(),
+        "第二局必须写入运行期元数据"
+    );
+    assert!(
         !store.events(&second_id).expect("第二局事件").is_empty(),
         "第二局事件写入自己的 game_id"
+    );
+    // P4：重启恢复后局次不能回退到 1，否则更早一局的旧投票按钮可能与新局碰撞。
+    let round_before = room.table().round_no();
+    assert!(round_before >= 2, "第二局应有独立的 round_no");
+    drop(room);
+    let restore = werewolf_app::room::restore_from_store(&store, CHAT).expect("第二局可恢复");
+    assert_eq!(
+        restore.runtime.as_ref().map(|runtime| runtime.round_no),
+        Some(round_before),
+        "局次必须随运行期元数据落盘"
+    );
+    let mut restored = Room::restored(
+        Timings::uniform(1_000),
+        werewolf_app::AdminPlayerPolicy::Reject,
+        CHAT,
+        RecordingBot::default(),
+        restore,
+    );
+    assert_eq!(
+        restored.table().round_no(),
+        round_before,
+        "恢复后的局次不得重置为 1"
+    );
+    assert!(
+        !restored.table_mut().record_button_vote_round(
+            user_of(1),
+            2,
+            Some(1),
+            round_before.saturating_sub(1),
+        ),
+        "重启后上一局的旧投票按钮仍必须被拒绝"
     );
 }

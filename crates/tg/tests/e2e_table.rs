@@ -1,10 +1,12 @@
 //! M2 验收：mock Bot API 端到端跑完 9 人局，断言禁言调用序列与次数、消息路由、
 //! 未入座群友零打扰（`docs/PLAN.md` M2 / `docs/TESTVECTORS.md` §6）。
 
-use werewolf_core::{Action, Phase, Role, Seat, board::by_id};
+use std::collections::{BTreeMap, BTreeSet};
+use werewolf_core::{Action, NightStage, Phase, Role, Seat, board::by_id};
 use werewolf_tg::commands::CommandOutcome;
 use werewolf_tg::{
-    AdminPlayerPolicy, BotPort, ChatId, HandleMessage, MessageId, PollId, Table, UserId,
+    AdminPlayerPolicy, BotPort, ChatId, GroupMessageKind, HandleMessage, MessageId, PollId,
+    RestoreMode, Table, UnmuteScope, UserId, VoicePermissions, VoiceSnapshot, parse_vote_callback,
 };
 
 const CHAT: ChatId = -100_777;
@@ -14,6 +16,8 @@ enum Call {
     Text(ChatId, String),
     Private(UserId, String),
     Restrict(UserId, bool),
+    Capture(UserId),
+    RestoreSnapshot(UserId, VoiceSnapshot),
     Delete(ChatId, MessageId),
     Poll(String),
     StopPoll(PollId),
@@ -23,6 +27,10 @@ enum Call {
 struct RecordingBot {
     calls: Vec<Call>,
     fail_private: bool,
+    snapshot_for: BTreeMap<UserId, VoiceSnapshot>,
+    capture_fail: BTreeSet<UserId>,
+    poll_id: Option<PollId>,
+    poll_message_id: Option<MessageId>,
 }
 
 impl BotPort for RecordingBot {
@@ -39,6 +47,28 @@ impl BotPort for RecordingBot {
         self.calls.push(Call::Restrict(user, can_speak));
         true
     }
+    fn capture_voice(&mut self, _chat: ChatId, user: UserId) -> Option<VoiceSnapshot> {
+        self.calls.push(Call::Capture(user));
+        if self.capture_fail.contains(&user) {
+            return None;
+        }
+        Some(
+            self.snapshot_for
+                .get(&user)
+                .cloned()
+                .unwrap_or(VoiceSnapshot::GroupDefault),
+        )
+    }
+    fn restore_voice_snapshot(
+        &mut self,
+        _chat: ChatId,
+        user: UserId,
+        snapshot: &VoiceSnapshot,
+    ) -> bool {
+        self.calls
+            .push(Call::RestoreSnapshot(user, snapshot.clone()));
+        true
+    }
     fn delete_message(&mut self, chat: ChatId, message_id: MessageId) {
         self.calls.push(Call::Delete(chat, message_id));
     }
@@ -50,6 +80,17 @@ impl BotPort for RecordingBot {
     ) -> werewolf_tg::PollId {
         self.calls.push(Call::Poll(question.to_string()));
         1
+    }
+    fn create_poll_message(
+        &mut self,
+        _chat: ChatId,
+        question: &str,
+        _options: &[String],
+    ) -> (PollId, MessageId) {
+        self.calls.push(Call::Poll(question.to_string()));
+        let id = self.poll_id.unwrap_or(1);
+        let message = self.poll_message_id.unwrap_or(id);
+        (id, message)
     }
     fn stop_poll(&mut self, _chat: ChatId, poll_id: PollId) {
         self.calls.push(Call::StopPoll(poll_id));
@@ -84,6 +125,39 @@ fn alive_with_role(table: &Table<RecordingBot>, role: Role) -> Vec<Seat> {
         .collect()
 }
 
+fn finish_game(table: &mut Table<RecordingBot>) {
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        if table.state().phase() == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(table, Role::Wolf).first(),
+                alive_with_role(table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if let Some(hunter) = table.state().pending_hunter() {
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = table.act(None, Action::Advance);
+        }
+    }
+    assert_eq!(table.state().phase(), Phase::Finished);
+}
+
 fn restrict_of(bot: &RecordingBot, user: UserId) -> Vec<bool> {
     bot.calls
         .iter()
@@ -109,10 +183,12 @@ fn night_silences_every_seated_player_once() {
         .collect();
     assert_eq!(restricted.len(), 9, "开局入夜：9 名玩家各禁言一次");
     for seat in 1..=9 {
+        let calls = restrict_of(bot, user_of(seat));
+        assert_eq!(calls.last(), Some(&false), "入围后最后一次权限必须是被禁言");
         assert_eq!(
-            restrict_of(bot, user_of(seat)),
-            vec![false],
-            "每位玩家恰好被限制一次"
+            calls.iter().filter(|allowed| !**allowed).count(),
+            1,
+            "每位玩家只应被真正禁言一次（前序解禁不算）"
         );
     }
     // 群里能看到天黑播报，但看不到任何夜间私密信息。
@@ -138,11 +214,14 @@ fn speaking_unmutes_one_and_revokes_after_turn() {
         table.act(None, Action::Advance).expect("推进");
     }
     let first = table.speaker().expect("发言者");
-    assert_eq!(restrict_of(table.port(), user_of(first)), vec![false, true]);
+    assert!(
+        restrict_of(table.port(), user_of(first)).ends_with(&[false, true]),
+        "发言者最后一组权限应是禁言→放开"
+    );
 
     // 非发言者发言：删除 + 私聊提醒。
     let other = (1..=9).find(|s| *s != first).expect("其他人");
-    let verdict = table.on_group_message(user_of(other), 4242);
+    let verdict = table.on_group_message(user_of(other), 4242, GroupMessageKind::Text);
     assert_eq!(verdict, HandleMessage::Muted { warnings: 1 });
     assert!(table.port().calls.contains(&Call::Delete(CHAT, 4242)));
     assert!(
@@ -154,14 +233,14 @@ fn speaking_unmutes_one_and_revokes_after_turn() {
     // 发言人配额 3 条：第 4 条被删。
     for expected in [2u8, 1, 0] {
         assert_eq!(
-            table.on_group_message(user_of(first), 1),
+            table.on_group_message(user_of(first), 1, GroupMessageKind::Text),
             HandleMessage::Allowed {
                 remaining: Some(expected)
             }
         );
     }
     assert_eq!(
-        table.on_group_message(user_of(first), 9),
+        table.on_group_message(user_of(first), 9, GroupMessageKind::Text),
         HandleMessage::QuotaExhausted
     );
 
@@ -208,7 +287,7 @@ fn enforce_delete_off_keeps_messages_but_still_warns() {
     // 非发言者：不撤回，但照样私聊提醒（不说“已撤回”）。
     let calls_before = table.port().calls.len();
     assert_eq!(
-        table.on_group_message(user_of(other), 4242),
+        table.on_group_message(user_of(other), 4242, GroupMessageKind::Text),
         HandleMessage::Muted { warnings: 1 }
     );
     let new_calls = &table.port().calls[calls_before..];
@@ -223,11 +302,11 @@ fn enforce_delete_off_keeps_messages_but_still_warns() {
 
     // 发言配额：第 4 条不删，只私聊提示。
     for _ in 0..3 {
-        let _ = table.on_group_message(user_of(first), 1);
+        let _ = table.on_group_message(user_of(first), 1, GroupMessageKind::Text);
     }
     let calls_before = table.port().calls.len();
     assert_eq!(
-        table.on_group_message(user_of(first), 9),
+        table.on_group_message(user_of(first), 9, GroupMessageKind::Text),
         HandleMessage::QuotaExhausted
     );
     let new_calls = &table.port().calls[calls_before..];
@@ -246,7 +325,7 @@ fn unseated_members_are_never_touched() {
     let mut table = table();
     let stranger: UserId = 99_999;
     assert_eq!(
-        table.on_group_message(stranger, 1),
+        table.on_group_message(stranger, 1, GroupMessageKind::Text),
         HandleMessage::Allowed { remaining: None }
     );
     // 走一整局也不会出现针对陌生人的任何操作。
@@ -327,11 +406,123 @@ fn second_round_can_start_after_finish() {
     }
     assert_eq!(table.state().phase(), Phase::Finished, "先要打完一局");
     // 原班人马再来一局：座位保留、状态重置、可以再次开局。
+    let mut rules = table.rules().clone();
+    rules.last_words_enabled = false;
+    rules.first_night_words = false;
+    rules.idiot_reveal_enabled = false;
+    rules.pk_enabled = false;
+    table.set_game_rules(rules);
+    assert!(
+        table.join_as_player(998, None).is_err(),
+        "Finished 必须先 reset 回大厅，不能往上一局补座"
+    );
     table.start(11).expect("终局后应能再开一局");
     assert_ne!(table.state().phase(), Phase::Finished);
     assert!(table.state().result().is_none());
     assert_eq!(table.state().phase(), Phase::Night);
     assert_eq!(table.users().len(), 9, "座位应保留");
+    assert!(!table.rules().last_words_enabled, "换局必须保留规则快照");
+    assert!(!table.rules().first_night_words);
+    assert!(!table.rules().idiot_reveal_enabled);
+    assert!(!table.rules().pk_enabled);
+}
+
+#[test]
+fn finished_rejects_join_before_reset_even_with_a_free_seat() {
+    let mut table = table();
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        let phase = table.state().phase();
+        if phase == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if let Some(hunter) = table.state().pending_hunter() {
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = table.act(None, Action::Advance);
+        }
+    }
+    assert_eq!(table.state().phase(), Phase::Finished);
+    assert!(matches!(
+        table.run_command(user_of(9), false, "/leave"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(table.users().len(), 8);
+    let err = table
+        .join_as_player(998, Some(9))
+        .expect_err("终局后不能直接补座");
+    assert!(err.contains("先开下一局"), "应提示先 reset：{err}");
+    assert!(table.seat_of(998).is_none());
+}
+
+#[test]
+fn finished_fill_with_ai_prepares_next_lobby() {
+    let mut table = table();
+    let mut guard = 0;
+    while table.state().result().is_none() && guard < 100 {
+        guard += 1;
+        let phase = table.state().phase();
+        if phase == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&table, Role::Wolf).first(),
+                alive_with_role(&table, Role::Villager).first(),
+            ) {
+                let _ = table.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if let Some(hunter) = table.state().pending_hunter() {
+            let _ = table.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = table.act(None, Action::Advance);
+        }
+    }
+    assert_eq!(table.state().phase(), Phase::Finished);
+    assert!(matches!(
+        table.run_command(user_of(9), false, "/leave"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(table.users().len(), 8);
+    assert_eq!(table.fill_with_ai(1).expect("终局后补 AI"), 1);
+    assert_eq!(
+        table.state().phase(),
+        Phase::Lobby,
+        "补位前必须先 reset 回大厅"
+    );
+    assert!(table.ai_seats().contains(&9), "AI 应补进空出的 9 号");
+    assert_eq!(table.users().len(), 8);
+    table.start(12).expect("8 真人 + 1 AI 应能开下一局");
+    assert_eq!(table.state().phase(), Phase::Night);
+    assert_eq!(table.ai_seats().len(), 1, "AI 座位跨局保留");
 }
 
 #[test]
@@ -393,7 +584,7 @@ fn second_round_keeps_ai_seats() {
 }
 
 #[test]
-fn finished_keeps_everyone_muted() {
+fn finished_restores_everyone() {
     let mut table = table();
     let mut guard = 0;
     while table.state().result().is_none() && guard < 100 {
@@ -415,10 +606,10 @@ fn finished_keeps_everyone_muted() {
         let _ = table.act(None, Action::Advance);
     }
     assert!(table.state().result().is_some(), "整局必须打完");
-    // 「默认禁言」是产品前提：局终不会把玩家放开，需要管理员显式 /unlock-all。
+    // 终局必须恢复群默认权限（P8）：不能把全员永久留在禁言。
     for seat in 1..=9 {
         let calls = restrict_of(table.port(), user_of(seat));
-        assert_eq!(calls.last(), Some(&false), "{seat} 号局终必须保持禁言");
+        assert_eq!(calls.last(), Some(&true), "{seat} 号局终必须被放开");
     }
 }
 
@@ -474,10 +665,13 @@ fn poll_vote_exiles_top_target_and_stops_poll() {
 
     // 1/2/4 号投给 3 号（不能自投）；5 号撤票；越界选项被拒。
     for seat in [1, 2, 4] {
-        assert!(table.record_poll_answer(user_of(seat), &[target_index]));
+        assert!(table.record_poll_answer(poll_id, user_of(seat), &[target_index]));
     }
-    assert!(table.record_poll_answer(user_of(5), &[]));
-    assert!(!table.record_poll_answer(user_of(5), &[99]), "越界选项被拒");
+    assert!(table.record_poll_answer(poll_id, user_of(5), &[]));
+    assert!(
+        !table.record_poll_answer(poll_id, user_of(5), &[99]),
+        "越界选项被拒"
+    );
 
     table.close_poll().expect("结算");
     assert!(
@@ -509,7 +703,7 @@ fn poll_is_rejected_outside_voting_phase() {
     let mut table = table();
     assert!(table.state().phase() != Phase::Voting);
     assert!(table.open_poll().is_none(), "夜里不能开投票");
-    assert!(!table.record_poll_answer(1001, &[0]));
+    assert!(!table.record_poll_answer(1001, 1001, &[0]));
     assert!(table.close_poll().is_err());
 }
 
@@ -742,14 +936,14 @@ fn unlock_all_releases_everyone_and_is_admin_only() {
         "应解禁 6 人：{:?}",
         &table.port().calls[before..]
     );
-    // 幂等：再解禁一次不再有调用。
+    // /unlock-all 是强制兜底：即使记忆已放开也重新下发群默认权限（P9 修复）。
     let before = table.port().calls.len();
     let _ = table.run_command(1, true, "/unlock-all");
     let extra_restrict = table.port().calls[before..]
         .iter()
-        .filter(|c| matches!(c, Call::Restrict(_, _)))
+        .filter(|c| matches!(c, Call::Restrict(_, true)))
         .count();
-    assert_eq!(extra_restrict, 0, "无人在禁言时不应重复调用");
+    assert_eq!(extra_restrict, 6, "强制解禁仍应覆盖所有已知座位");
 }
 
 #[test]
@@ -807,10 +1001,17 @@ fn night_commands_check_role_and_report_reason() {
         "刀口应入库"
     );
 
-    // 预言家 /check 狼 → 记录
+    // 预言家 /check 狼 → 记录（先推进到预言家夜段）
     let seer = alive_with_role(&table, Role::Seer)[0];
-    let ok = table.run_command(user_of(seer), false, &format!("/check {wolf}"));
-    assert!(matches!(ok, CommandOutcome::Ok(_)), "{ok:?}");
+    let mut check = table.run_command(user_of(seer), false, &format!("/check {wolf}"));
+    for _ in 0..8 {
+        if matches!(check, CommandOutcome::Ok(_)) {
+            break;
+        }
+        table.act(None, Action::Advance).expect("推进夜段");
+        check = table.run_command(user_of(seer), false, &format!("/check {wolf}"));
+    }
+    assert!(matches!(check, CommandOutcome::Ok(_)), "{check:?}");
 }
 
 #[test]
@@ -847,6 +1048,39 @@ fn my_role_goes_private_and_end_advances_only_current_speaker() {
         }
         other => panic!("期望私聊，得到 {other:?}"),
     }
+}
+
+#[test]
+fn dead_witch_my_hides_current_night_knife() {
+    let mut table = table();
+    let witch = alive_with_role(&table, Role::Witch)[0];
+    for wolf in alive_with_role(&table, Role::Wolf) {
+        assert!(matches!(
+            table.run_command(user_of(wolf), false, &format!("/kill {witch}")),
+            CommandOutcome::Ok(_)
+        ));
+    }
+    let alive_text = match table.run_command(user_of(witch), false, "/my") {
+        CommandOutcome::Ok(text) => text,
+        other => panic!("活女巫 /my 应回复：{other:?}"),
+    };
+    assert!(
+        alive_text.contains("刀口"),
+        "活女巫应看到刀口：{alive_text}"
+    );
+
+    table
+        .act(None, Action::Leave { seat: witch })
+        .expect("女巫退群");
+    let dead_text = match table.run_command(user_of(witch), false, "/my") {
+        CommandOutcome::Ok(text) => text,
+        other => panic!("已出局女巫 /my 应回复身份：{other:?}"),
+    };
+    assert!(dead_text.contains("已出局"), "{dead_text}");
+    assert!(
+        !dead_text.contains("刀口"),
+        "已出局女巫 /my 不得显示当前夜刀口：{dead_text}"
+    );
 }
 
 #[test]
@@ -1113,6 +1347,158 @@ fn vote_mode_poll_forces_native_poll() {
             .any(|c| matches!(c, Call::Poll(_))),
         "vote.mode=poll 时必须发起原生投票：{:?}",
         table.port().calls
+    );
+}
+
+#[test]
+fn native_poll_stops_by_message_id_and_has_no_buttons() {
+    let mut table = table();
+    table.port_mut().poll_id = Some(77);
+    table.port_mut().poll_message_id = Some(88);
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let before = table.port().calls.len();
+    let (poll_id, _) = table.open_poll().expect("应发起原生投票");
+    assert_eq!(poll_id, 77);
+    let sent = &table.port().calls[before..];
+    assert!(
+        sent.iter().any(|c| matches!(c, Call::Poll(_))),
+        "应创建原生投票：{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| matches!(
+            c,
+            Call::Text(_, text) if text.contains("投票按钮")
+        )),
+        "原生投票成功时不能同时发内联按钮：{sent:?}"
+    );
+    table.abort_poll();
+    assert!(
+        table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::StopPoll(88))),
+        "stop_poll 必须使用承载投票消息的 message id：{:?}",
+        table.port().calls
+    );
+    assert!(
+        !table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::StopPoll(77))),
+        "stop_poll 不能误用 poll id：{:?}",
+        table.port().calls
+    );
+}
+
+#[test]
+fn native_poll_answer_gives_receipt_and_rejects_bad_choice() {
+    let mut table = table();
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let (poll_id, plan) = table.open_poll().expect("应发起原生投票");
+    let voter = plan.seats()[0];
+    let option_of_target = 1;
+    let before = table.port().calls.len();
+    assert!(table.record_poll_answer(poll_id, user_of(voter), &[option_of_target]));
+    assert!(
+        table.port().calls[before..].iter().any(|c| matches!(
+            c,
+            Call::Private(user, text)
+                if *user == user_of(voter) && text.contains("已记录你的票")
+        )),
+        "原生投票成功应私聊回执：{:?}",
+        &table.port().calls[before..]
+    );
+    let before = table.port().calls.len();
+    assert!(!table.record_poll_answer(poll_id, user_of(voter), &[99]));
+    assert!(
+        table.port().calls[before..].iter().any(|c| matches!(
+            c,
+            Call::Private(user, text)
+                if *user == user_of(voter) && text.contains("投票未记录")
+        )),
+        "无效选项应私聊失败原因：{:?}",
+        &table.port().calls[before..]
+    );
+}
+
+#[test]
+fn native_poll_hint_does_not_mention_buttons() {
+    let mut table = table();
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    table.open_poll().expect("应发起原生投票");
+    let voter = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.alive)
+        .expect("活人")
+        .seat;
+    let out = table.run_command(user_of(voter), false, "/my");
+    let CommandOutcome::Ok(text) = out else {
+        panic!("应返回提示，实际 {out:?}");
+    };
+    assert!(
+        text.contains("投票消息") && !text.contains("投票按钮"),
+        "原生投票时提示不应再引导按钮：{text}"
+    );
+}
+
+#[test]
+fn command_vote_shares_native_poll_ballot() {
+    let mut table = table();
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let (poll_id, plan) = table.open_poll().expect("应发起原生投票");
+    assert_ne!(poll_id, 0);
+    let voter = plan.seats()[0];
+    let target = plan.seats()[1];
+    let out = table.run_command(user_of(voter), false, &format!("/vote {target}"));
+    assert!(
+        matches!(out, CommandOutcome::Ok(_)),
+        "/vote 应成功：{out:?}"
+    );
+    assert_eq!(
+        table.current_votes(),
+        vec![(voter, target)],
+        "/vote 与原生 Poll 必须写同一个票箱"
+    );
+    assert!(table.poll_open(), "/vote 不能清掉已开的 Poll");
+}
+
+#[test]
+fn button_vote_without_open_poll_is_rejected_with_reason() {
+    let mut table = table();
+    table.set_vote_mode(werewolf_tg::VoteMode::Buttons);
+    while table.state().phase() != Phase::Voting {
+        table.act(None, Action::Advance).expect("推进到投票");
+    }
+    let session = table.state().vote_spec().expect("投票规则").session;
+    let voter = table
+        .state()
+        .players()
+        .iter()
+        .find(|p| p.alive)
+        .expect("活人")
+        .seat;
+    let before = table.port().calls.len();
+    assert!(!table.record_button_vote_round(user_of(voter), 2, Some(session), table.round_no()));
+    assert!(
+        table.port().calls[before..].iter().any(|c| matches!(
+            c,
+            Call::Private(user, text)
+                if *user == user_of(voter) && text.contains("没有进行中的投票")
+        )),
+        "未开 Poll 时按钮票应明确拒绝：{:?}",
+        &table.port().calls[before..]
     );
 }
 
@@ -1410,4 +1796,375 @@ fn reconcile_frees_only_current_speaker_when_speaking() {
             );
         }
     }
+}
+
+#[test]
+fn vote_hint_tells_players_group_is_muted_and_buttons_work() {
+    let mut t = table();
+    t.set_vote_mode(werewolf_tg::VoteMode::Buttons);
+    let mut guard = 0;
+    while t.state().phase() != Phase::Voting {
+        t.act(None, Action::Advance).expect("推进到投票");
+        guard += 1;
+        assert!(guard < 40, "投票阶段未到");
+    }
+    t.open_poll().expect("应开按钮投票");
+    let seat = alive_with_role(&t, Role::Villager)[0];
+    let text = match t.run_command(user_of(seat), false, "/my") {
+        CommandOutcome::Ok(text) => text,
+        other => panic!("/my 应返回提示：{other:?}"),
+    };
+    assert!(text.contains("投票按钮"), "应提示按钮入口：{text}");
+    assert!(text.contains("禁言"), "应说明群内已禁言：{text}");
+    assert!(!text.contains("群里点选项"), "不应再提示群里选项：{text}");
+}
+
+#[test]
+fn stale_vote_session_is_rejected_and_old_callback_has_no_session() {
+    let mut t = table();
+    let mut guard = 0;
+    while t.state().phase() != Phase::Voting {
+        t.act(None, Action::Advance).expect("推进到投票");
+        guard += 1;
+        assert!(guard < 40);
+    }
+    t.open_poll().expect("开票");
+    let session = t.state().vote_spec().expect("投票规则").session;
+    assert_eq!(
+        parse_vote_callback(&format!("wv:{CHAT}:2")),
+        None,
+        "旧式两段 callback 不应解析"
+    );
+    assert_eq!(
+        parse_vote_callback(&format!("wv:{CHAT}:2:{session}")),
+        None,
+        "缺少局次的旧三段 callback 不应解析"
+    );
+    let round = t.round_no();
+    assert_eq!(
+        parse_vote_callback(&format!("wv:{CHAT}:2:{session}:{round}")),
+        Some((CHAT, 2, session, round))
+    );
+    assert!(
+        !t.record_button_vote(user_of(1), 2, Some(session + 1)),
+        "上一轮按钮不能投进当前票箱"
+    );
+    assert!(t.poll_open(), "被拒绝的旧按钮不能清空当前票箱");
+}
+
+#[test]
+fn callback_from_previous_round_is_rejected_even_when_session_restarts() {
+    let mut t = table();
+    t.set_vote_mode(werewolf_tg::VoteMode::Buttons);
+    let mut guard = 0;
+    while t.state().phase() != Phase::Voting {
+        t.act(None, Action::Advance).expect("推进到投票");
+        guard += 1;
+        assert!(guard < 40);
+    }
+    t.open_poll().expect("第一局开票");
+    let old_session = t.state().vote_spec().expect("投票规则").session;
+    let old_round = t.round_no();
+    finish_game(&mut t);
+    t.start(11).expect("第二局");
+    let mut guard = 0;
+    while t.state().phase() != Phase::Voting {
+        t.act(None, Action::Advance).expect("推进到第二局投票");
+        guard += 1;
+        assert!(guard < 40);
+    }
+    t.open_poll().expect("第二局开票");
+    let new_session = t.state().vote_spec().expect("第二局投票规则").session;
+    assert_eq!(
+        old_session, new_session,
+        "核心 vote_session 换局后从 1 重计，单靠 session 无法区分"
+    );
+    assert!(t.round_no() > old_round);
+    assert!(
+        !t.record_button_vote_round(user_of(1), 2, Some(old_session), old_round),
+        "上一局按钮必须拒绝，即使 session 数字相同"
+    );
+    assert!(t.poll_open(), "旧按钮不得清空新票箱");
+    assert!(
+        t.record_button_vote_round(user_of(1), 2, Some(new_session), t.round_no()),
+        "当前局按钮应被接受"
+    );
+}
+
+#[test]
+fn pass_at_night_never_fakes_success_for_players_with_no_action() {
+    let mut t = table();
+    assert_eq!(t.state().night_stage(), NightStage::Wolf);
+    let villager = alive_with_role(&t, Role::Villager)
+        .into_iter()
+        .next()
+        .expect("villager");
+    let before = t.state().night_stage();
+    match t.run_command(user_of(villager), false, "/pass") {
+        CommandOutcome::Refused(reason) => {
+            assert!(reason.contains("没有需要你放弃的行动"), "{reason}");
+        }
+        other => panic!("无夜间行动的村民必须被拒绝，不能伪造成功：{other:?}"),
+    }
+    assert_eq!(
+        t.state().night_stage(),
+        before,
+        "被拒绝的 /pass 不能推进阶段"
+    );
+    // 狼人空刀仍是合法的夜间动作；三只狼都放弃后才结算，并进入女巫解药段。
+    let wolves = alive_with_role(&t, Role::Wolf);
+    assert_eq!(wolves.len(), 3);
+    for wolf in wolves {
+        match t.run_command(user_of(wolf), false, "/pass") {
+            CommandOutcome::Ok(reason) => assert!(reason.contains("空刀"), "{reason}"),
+            other => panic!("狼人空刀应成功：{other:?}"),
+        }
+    }
+    // 空刀后核心先进入预言家段；预言家也放弃后必须进入女巫解药段（不能被空刀跳过）。
+    let seer = alive_with_role(&t, Role::Seer)
+        .into_iter()
+        .next()
+        .expect("seer");
+    assert_eq!(t.state().night_stage(), NightStage::Seer);
+    assert!(matches!(
+        t.run_command(user_of(seer), false, "/pass"),
+        CommandOutcome::Ok(_)
+    ));
+    assert_eq!(t.state().phase(), Phase::Night);
+    assert_eq!(
+        t.state().night_stage(),
+        NightStage::WitchPoison,
+        "无刀口时核心正确跳过解药段（没有可救目标），但必须继续到女巫毒药段，不能卡在狼人段"
+    );
+}
+
+#[test]
+fn default_text_only_treats_caption_as_non_text_but_text_media_counts() {
+    let mut t = table();
+    let mut guard = 0;
+    while t.state().phase() != Phase::Speaking {
+        t.act(None, Action::Advance).expect("推进到发言");
+        guard += 1;
+        assert!(guard < 40, "发言阶段未到");
+    }
+    let speaker = t.speaker().expect("有发言人");
+    assert_eq!(
+        t.on_group_message(user_of(speaker), 500, GroupMessageKind::Caption),
+        HandleMessage::NonText { warnings: 1 },
+        "默认 TextOnly 下，带说明的媒体不算文字发言"
+    );
+    assert!(
+        t.port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Delete(CHAT, 500))),
+        "Caption 应被撤回"
+    );
+    // TextMedia 模式下 Caption 才计入文字配额。
+    t.set_unmute_scope(UnmuteScope::TextMedia);
+    assert_eq!(
+        t.on_group_message(user_of(speaker), 501, GroupMessageKind::Caption),
+        HandleMessage::Allowed { remaining: Some(2) },
+        "TextMedia 下 Caption 算一条文字"
+    );
+    assert_eq!(
+        t.on_group_message(user_of(speaker), 502, GroupMessageKind::Text),
+        HandleMessage::Allowed { remaining: Some(1) }
+    );
+}
+
+#[test]
+fn close_poll_is_atomic_when_a_boxed_vote_becomes_invalid() {
+    let mut t = table();
+    t.set_vote_mode(werewolf_tg::VoteMode::Buttons);
+    let mut guard = 0;
+    while t.state().phase() != Phase::Voting {
+        t.act(None, Action::Advance).expect("推进到投票");
+        guard += 1;
+        assert!(guard < 40);
+    }
+    t.open_poll().expect("开票");
+    let session = t.state().vote_spec().expect("投票规则").session;
+    assert!(t.record_button_vote(user_of(1), 2, Some(session)));
+    // 投票后 1 号退群：票箱里的这张票已变成非法票。
+    t.member_left(user_of(1));
+    let before = t.port().calls.len();
+    let err = t.close_poll().expect_err("非法票必须拒绝结算");
+    let _ = err;
+    assert!(
+        !t.port().calls[before..]
+            .iter()
+            .any(|c| matches!(c, Call::Text(_, text) if text.contains("投票结果"))),
+        "校验失败前绝不能先公示票型"
+    );
+    assert!(t.poll_open(), "结算失败必须保留票箱，不能半结算");
+}
+
+#[test]
+fn failed_start_after_finished_releases_stale_mutes() {
+    let mut t = table();
+    let mut guard = 0;
+    while t.state().result().is_none() && guard < 120 {
+        guard += 1;
+        if t.state().phase() == Phase::Night {
+            if let (Some(&wolf), Some(victim)) = (
+                alive_with_role(&t, Role::Wolf).first(),
+                alive_with_role(&t, Role::Villager).first(),
+            ) {
+                let _ = t.act(
+                    None,
+                    Action::WolfKill {
+                        seat: wolf,
+                        target: Some(*victim),
+                    },
+                );
+            }
+        }
+        if let Some(hunter) = t.state().pending_hunter() {
+            let _ = t.act(
+                None,
+                Action::HunterShoot {
+                    seat: hunter,
+                    target: None,
+                },
+            );
+        } else {
+            let _ = t.act(None, Action::Advance);
+        }
+    }
+    assert_eq!(t.state().phase(), Phase::Finished);
+    t.set_dm_preflight(true);
+    let before = t.port().calls.len();
+    let err = t.start(5).expect_err("未私聊预检失败");
+    assert!(err.zh().contains("还没私聊过"), "{}", err.zh());
+    let released = t.port().calls[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Restrict(_, true)))
+        .count();
+    assert_eq!(
+        released,
+        9,
+        "失败重开也必须先恢复群默认权限：{:?}",
+        &t.port().calls[before..]
+    );
+    assert_eq!(t.state().phase(), Phase::Lobby);
+    // 之后管理员 /unlock-all 仍应再次强制下发（记忆新引擎全是 true）。
+    let before = t.port().calls.len();
+    assert!(matches!(
+        t.run_command(1, true, "/unlock-all"),
+        CommandOutcome::Ok(_)
+    ));
+    let released = t.port().calls[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Restrict(_, true)))
+        .count();
+    assert_eq!(released, 9, "/unlock-all 必须真实释放所有座位");
+}
+
+#[test]
+fn admin_join_rejects_before_seating_and_allow_under_reject_policy_is_refused() {
+    let mut t = Table::new(
+        by_id("nine").expect("nine"),
+        99,
+        CHAT,
+        RecordingBot::default(),
+    );
+    t.set_admin_policy(AdminPlayerPolicy::Reject);
+    assert!(t.join_as_player_with_admin(777, Some(3), true).is_err());
+    assert_eq!(t.seat_of(777), None, "被拒绝的管理员不能留下座位");
+    assert!(t.join_as_player_with_admin(778, Some(3), false).is_ok());
+    t.set_admin_policy(AdminPlayerPolicy::Allow);
+    assert!(t.join_as_player_with_admin(777, Some(4), true).is_ok());
+}
+
+#[test]
+fn chat_default_mode_does_not_capture_individual_permissions() {
+    let table = table();
+    assert!(table.voice_snapshots().is_empty(), "默认群默认模式不抓快照");
+    assert!(
+        !table
+            .port()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Capture(_))),
+        "ChatDefault 不应读取成员权限"
+    );
+}
+
+#[test]
+fn snapshot_mode_captures_at_start_and_restores_individual_permissions() {
+    let restricted = VoiceSnapshot::Restricted(VoicePermissions {
+        can_send_messages: true,
+        can_send_photos: false,
+        ..VoicePermissions::default()
+    });
+    let mut bot = RecordingBot::default();
+    bot.snapshot_for.insert(user_of(1), restricted.clone());
+    bot.capture_fail.insert(user_of(2));
+    let mut table = Table::new(by_id("nine").expect("nine"), 99, CHAT, bot);
+    for seat in 1..=9 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.set_restore_mode(RestoreMode::Snapshot);
+    table.start(7).expect("开局");
+    assert_eq!(
+        table.voice_snapshots().get(&user_of(1)),
+        Some(&restricted),
+        "开局前必须捕获个体权限"
+    );
+    assert!(
+        table.snapshot_missing_users().contains(&user_of(2)),
+        "读取失败必须登记，不能当成无限制"
+    );
+    let before = table.port().calls.len();
+    let _ = table.unlock_all();
+    let calls = &table.port().calls[before..];
+    assert!(
+        calls.contains(&Call::RestoreSnapshot(user_of(1), restricted.clone())),
+        "Snapshot 必须回填个体权限: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Call::RestoreSnapshot(
+            user_of(3),
+            VoiceSnapshot::GroupDefault
+        )),
+        "无个体限制者按群默认恢复: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Call::Restrict(user_of(2), true)),
+        "读取失败者降级群默认，而非永久失联: {calls:?}"
+    );
+}
+
+#[test]
+fn snapshot_mode_recaptures_on_second_round() {
+    let mut bot = RecordingBot::default();
+    bot.capture_fail.insert(user_of(1));
+    let mut table = Table::new(by_id("nine").expect("nine"), 99, CHAT, bot);
+    for seat in 1..=9 {
+        table.seat(seat, user_of(seat)).expect("入座");
+    }
+    table.set_restore_mode(RestoreMode::Snapshot);
+    table.start(7).expect("第一局");
+    assert!(table.snapshot_missing_users().contains(&user_of(1)));
+    finish_game(&mut table);
+    // 第二局前权限已修好：必须重新捕获，而不是沿用第一局失败记录。
+    let restricted = VoiceSnapshot::Restricted(VoicePermissions {
+        can_send_messages: true,
+        ..VoicePermissions::default()
+    });
+    table
+        .port_mut()
+        .snapshot_for
+        .insert(user_of(1), restricted.clone());
+    table.port_mut().capture_fail.remove(&user_of(1));
+    let before = table.port().calls.len();
+    table.start(11).expect("第二局");
+    let captures_after = table.port().calls[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Capture(_)))
+        .count();
+    assert_eq!(captures_after, 9, "换局必须按当轮状态重新抓快照");
+    assert_eq!(table.voice_snapshots().get(&user_of(1)), Some(&restricted));
+    assert!(table.snapshot_missing_users().is_empty());
 }

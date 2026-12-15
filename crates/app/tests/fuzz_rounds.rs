@@ -25,8 +25,6 @@ impl BotPort for WatchingBot {
     }
     fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         self.speakable.insert(user, can_speak);
-        let speaking = self.speakable.values().filter(|v| **v).count();
-        assert!(speaking <= 1, "同时可发言人数 = {speaking}");
         true
     }
 
@@ -62,8 +60,17 @@ fn drive_once(room: &mut Room<WatchingBot>, bot: &WatchingBot, rng: &mut u64) {
         is_admin: roll % 31 == 0,
         text,
     });
+    assert_active_speakable(room, bot);
+}
+
+/// Lobby/Finished 允许全员放开（P8 终局恢复群默认）；活动阶段仍必须 ≤1 人可发言。
+fn assert_active_speakable(room: &Room<WatchingBot>, bot: &WatchingBot) {
+    let p = room.table().state().phase();
+    if matches!(p, Phase::Lobby | Phase::Finished) {
+        return;
+    }
     let speaking = bot.speakable.values().filter(|v| **v).count();
-    assert!(speaking <= 1, "不变量破坏：{speaking} 人可发言");
+    assert!(speaking <= 1, "活动阶段（{p:?}）可发言人数 = {speaking}");
 }
 
 #[test]
@@ -115,6 +122,7 @@ fn multiple_rounds_soak() {
                     is_admin: true,
                     text: "/werewolf finish".to_string(),
                 });
+                assert_active_speakable(&room, &bot);
             }
         }
         let history = store.for_chat(CHAT).expect("历史");
@@ -128,10 +136,10 @@ fn multiple_rounds_soak() {
                 row.game_id
             );
         }
-        // 结束后所有人应被禁言。
+        // P8：终局应恢复群默认（全部可发言），不再把玩家永久禁言。
         assert!(
-            bot.speakable.values().all(|v| !*v),
-            "终局应收回全部发言权 seed={seed}"
+            bot.speakable.values().all(|v| *v),
+            "终局应恢复全部玩家的群默认发言权 seed={seed}"
         );
     }
 }

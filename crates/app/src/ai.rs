@@ -4,10 +4,12 @@
 //! - 决策时机：夜间各自行动、轮到自己发言、投票阶段开 Poll 后一次性投票；
 //! - 每个决策都留 `Trace`（两轮 prompt + 原始响应），有库就落 `ai_traces` 表。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use werewolf_ai::{AiContext, ChatRequest, DecisionOutcome, Engine, Provider, Trace, decision};
-use werewolf_core::{Action, Faction, Phase, Role, Seat, Visibility};
+use werewolf_ai::{
+    AiContext, ChatRequest, DecisionOutcome, DecisionSource, Engine, Provider, Trace, decision,
+};
+use werewolf_core::{Action, Faction, NightStage, Phase, Role, Seat, Visibility};
 use werewolf_store::Store;
 use werewolf_tg::port::BotPort;
 use werewolf_tg::table::Table;
@@ -15,50 +17,164 @@ use werewolf_tg::table::Table;
 /// 一次驱动最多产生的决策数（防御死循环）。
 const MAX_DECISIONS_PER_DRIVE: usize = 12;
 
+/// 同一个决策被核心连续拒绝多少次后放弃本轮，避免每次 tick 都重新问模型。
+const MAX_REJECTED_ATTEMPTS: u8 = 2;
+
+/// 一个 AI 在当前局/阶段/夜段里的决策键。
+type DecisionKey = (u64, u32, Phase, NightStage, Seat);
+
+/// AI 的去重与失败标记快照，用于异步 worker 的乐观执行/回滚。
+///
+/// 只保存影响「同一决策是否还要再问一次」的标记；`generation`、`trace_seq`
+/// 与 provider 预算不在此列，回滚时不会被重置。
+#[derive(Clone, Debug, Default)]
+pub struct DecisionMarks {
+    /// 快照所属的决策代际。跨局回滚旧快照时直接忽略，避免覆盖新局标记。
+    generation: u64,
+    acted: BTreeSet<DecisionKey>,
+    spoke: BTreeSet<(u64, u32, Phase, Seat)>,
+    acted_on: BTreeSet<(u64, Phase, Seat)>,
+    voted: BTreeSet<(u64, u32, Phase, Seat)>,
+    rejected: BTreeMap<DecisionKey, u8>,
+}
+
 /// AI 玩家集合与它们的决策引擎。
 pub struct AiRunner {
     engine: Engine<Box<dyn Provider + Send>>,
     /// 已行动标记：`(天, 阶段, 座位)`，避免同一夜/同一轮重复行动。
-    acted: BTreeSet<(u32, Phase, werewolf_core::NightStage, Seat)>,
+    acted: BTreeSet<DecisionKey>,
     /// 已发言标记。
-    spoke: BTreeSet<(u32, Phase, Seat)>,
+    spoke: BTreeSet<(u64, u32, Phase, Seat)>,
     /// 「一次性阶段」的幂等标记（上警 / 移交警徽），与天数无关。
-    acted_on: BTreeSet<(Phase, Seat)>,
+    acted_on: BTreeSet<(u64, Phase, Seat)>,
     /// 已投票标记。
-    voted: BTreeSet<(u32, Phase, Seat)>,
+    voted: BTreeSet<(u64, u32, Phase, Seat)>,
+    /// 决策代际：每次开新局/恢复重建时递增，所有去重键都带它。
+    generation: u64,
+    /// 被核心拒绝的连续次数（按决策键）。达到上限后本轮放弃，避免无限重问。
+    rejected: BTreeMap<DecisionKey, u8>,
     trace_seq: u64,
     /// `trace_seq` 所属的局：换局必须从 1 重新数，否则第 2 局的轨迹会按主键覆盖第 1 局。
     trace_game: Option<String>,
+    /// 模型输出不合法时的纠正重试次数（来自 provider 运行时配置）。
+    correction_retries: u8,
 }
 
 impl AiRunner {
     /// 用给定 provider 建一个 AI 驱动。
     #[must_use]
     pub fn new(provider: Box<dyn Provider + Send>) -> Self {
+        let correction_retries = provider.runtime_config().retry.min(5);
         Self {
             engine: Engine::new(provider),
             acted: BTreeSet::new(),
             spoke: BTreeSet::new(),
             acted_on: BTreeSet::new(),
             voted: BTreeSet::new(),
+            generation: 0,
+            rejected: BTreeMap::new(),
             trace_seq: 0,
             trace_game: None,
+            correction_retries,
         }
+    }
+
+    /// 克隆当前去重/失败标记；在把 AI 决策提交给异步 worker 前调用。
+    #[must_use]
+    pub fn snapshot_marks(&self) -> DecisionMarks {
+        DecisionMarks {
+            generation: self.generation,
+            acted: self.acted.clone(),
+            spoke: self.spoke.clone(),
+            acted_on: self.acted_on.clone(),
+            voted: self.voted.clone(),
+            rejected: self.rejected.clone(),
+        }
+    }
+
+    /// 回滚到快照中的去重/失败标记。
+    ///
+    /// 只恢复 `acted` / `spoke` / `acted_on` / `voted` / `rejected`；不改
+    /// `generation`、`trace_seq`、`trace_game`、provider 预算或已落库的 trace。
+    /// 若快照属于旧局（`begin_game` 之后代际已变），本次回滚被忽略，防止把
+    /// 新局已经产生的标记清掉。Room 只在判定某个异步 AI 结果过期、丢弃它时调用。
+    pub fn restore_marks(&mut self, marks: DecisionMarks) {
+        if marks.generation != self.generation {
+            tracing::warn!(
+                snapshot_generation = marks.generation,
+                current_generation = self.generation,
+                "忽略跨局 AI 决策标记回滚"
+            );
+            return;
+        }
+        self.acted = marks.acted;
+        self.spoke = marks.spoke;
+        self.acted_on = marks.acted_on;
+        self.voted = marks.voted;
+        self.rejected = marks.rejected;
+    }
+
+    /// 开新局/恢复重建：清掉上一局的去重与失败计数，并递增代际。
+    ///
+    /// `AiRunner` 只会被 `spawn_room` 创建一次；不清理的话第二局 day 又回到 1，
+    /// `(day, phase, seat)` 形式的旧标记会把第二局所有 AI 动作都当成“已做过”。
+    pub fn begin_game(&mut self, _game_id: &str) {
+        self.acted.clear();
+        self.spoke.clear();
+        self.acted_on.clear();
+        self.voted.clear();
+        self.rejected.clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.trace_seq = 0;
+        // 下一次写轨迹时从 store 的 MAX(seq) 续，保留历史记录且不复用主键。
+        self.trace_game = None;
+        // `ConfiguredProvider` 把单局 token 预算挂在 provider 上；换局必须清零，
+        // 否则第二局会继承上一局已经花掉的额度。
+        self.engine.provider_mut().reset_game_budget();
+    }
+
+    /// 从 store 恢复本局已有的最大轨迹序号。
+    ///
+    /// 恢复后 `next_trace_seq` 会从 `MAX(seq)+1` 继续；`append_trace` 是
+    /// `INSERT OR IGNORE`，但续号可避免新轨迹被旧主键静默丢弃。
+    pub fn restore_trace_seq(&mut self, store: Option<&Store>, game_id: &str) {
+        let max = store
+            .and_then(|s| s.max_trace_seq(game_id).ok())
+            .unwrap_or(0);
+        self.trace_seq = max;
+        self.trace_game = Some(game_id.to_string());
+        tracing::info!(game_id, max, "AI 轨迹序号从已有记录续写");
     }
 
     /// 下一条轨迹的序号。
     ///
-    /// `ai_traces` 主键是 `(game_id, seq)`：跨局复用同一个 seq 会**静默覆盖**上一局的
-    /// 决策轨迹（`append_trace` 用的是 `INSERT OR REPLACE`）。所以换局时归零。
-    fn next_trace_seq(&mut self, game_id: &str) -> u64 {
+    /// `ai_traces` 主键是 `(game_id, seq)`：跨局/恢复时不能从 1 重新数，否则
+    /// `append_trace` 的 `INSERT OR IGNORE` 会静默丢弃新轨迹，或者旧代码的
+    /// `INSERT OR REPLACE` 会覆盖本局历史。这里一律从 store 的 `MAX(seq)` 续号。
+    fn next_trace_seq(&mut self, game_id: &str, store: Option<&Store>) -> u64 {
         match &self.trace_game {
-            Some(current) if current == game_id => self.trace_seq += 1,
+            Some(current) if current == game_id => {}
             _ => {
-                self.trace_seq = 1;
+                let max = store
+                    .and_then(|s| s.max_trace_seq(game_id).ok())
+                    .unwrap_or(0);
+                self.trace_seq = max;
                 self.trace_game = Some(game_id.to_string());
             }
         }
+        self.trace_seq = self.trace_seq.saturating_add(1);
         self.trace_seq
+    }
+
+    fn decision_key(&self, day: u32, phase: Phase, stage: NightStage, seat: Seat) -> DecisionKey {
+        (self.generation, day, phase, stage, seat)
+    }
+
+    /// 记录一次被拒。达到上限后返回 true（调用方应标记本轮放弃并写失败轨迹）。
+    fn reject(&mut self, key: DecisionKey) -> bool {
+        let count = self.rejected.entry(key).or_insert(0);
+        *count = count.saturating_add(1);
+        *count >= MAX_REJECTED_ATTEMPTS
     }
 
     /// provider 名称（日志/状态用）。
@@ -167,7 +283,7 @@ impl AiRunner {
             return None;
         }
         if let Some(store) = store {
-            let seq = self.next_trace_seq(game_id);
+            let seq = self.next_trace_seq(game_id, Some(store));
             let payload = serde_json::json!({
                 "seat": null,
                 "source": source,
@@ -220,7 +336,7 @@ impl AiRunner {
         table: &mut Table<P>,
         store: Option<&Store>,
         game_id: &str,
-        speech_log: &[String],
+        speech_log: &mut Vec<String>,
     ) -> usize {
         let mut count = 0;
         for _ in 0..MAX_DECISIONS_PER_DRIVE {
@@ -249,66 +365,108 @@ impl AiRunner {
         table: &mut Table<P>,
         store: Option<&Store>,
         game_id: &str,
-        speech_log: &[String],
+        speech_log: &mut Vec<String>,
     ) -> bool {
         let state = table.state();
         let day = state.day();
         let phase = state.phase();
-        let alive = state.alive_seats();
         let stage = state.night_stage();
-        let ai_seats: Vec<Seat> = table
-            .ai_seats()
-            .iter()
-            .copied()
-            .filter(|s| alive.contains(s))
-            .collect();
-        let Some(seat) = ai_seats
+        let alive = state.alive_seats();
+        // 不是“找座位最小的那个 AI”，而是找核心当前真正等待的 AI 座位：
+        // 这样最小的 AI 是村民时不会挡住后面的狼/预言家/女巫/守卫。
+        let pending: Vec<Seat> = state
+            .pending_actors()
             .into_iter()
-            .find(|s| !self.acted.contains(&(day, phase, stage, *s)))
-        else {
-            return false;
-        };
-        let Some(player) = table.state().player(seat) else {
-            return false;
-        };
-        let role = player.role;
-        // 夜内已改为严格顺序（守卫→狼→预言家→女巫解药→女巫毒药）：
-        // 只有轮到自己那一段才行动，避免在别的段里被核心拒绝后“永久已行动”。
-        let mine = match role {
-            werewolf_core::Role::Guard => matches!(stage, werewolf_core::NightStage::Guard),
-            werewolf_core::Role::Wolf => matches!(stage, werewolf_core::NightStage::Wolf),
-            werewolf_core::Role::Seer => matches!(stage, werewolf_core::NightStage::Seer),
-            werewolf_core::Role::Witch => matches!(
-                stage,
-                werewolf_core::NightStage::WitchSave | werewolf_core::NightStage::WitchPoison
-            ),
-            _ => false,
-        };
-        if !mine {
-            return false;
-        }
-        let ctx = build_context(table, seat, speech_log, &alive);
-        let (outcome, trace) = self.engine.decide(&ctx);
-        let action = self.pick_action(table, seat, role, stage, &outcome);
-        self.record_trace(store, game_id, seat, &trace, &outcome);
-        // 幂等标记必须在动作**成功之后**才落：核心可能因为阶段竞态拒绝
-        // （例如本段刚好被计时器推走），那时插标就等于「这个座位当夜永远不出手」，
-        // 整局会卡在等他行动上。失败就留在待办里，下一次 drive 再试。
-        match action {
-            Some(action) => {
-                tracing::info!(seat, ?role, "AI 夜间行动");
-                if let Err(err) = table.act(Some(seat), action) {
-                    tracing::warn!(seat, ?role, error = err.zh(), "AI 夜间行动被拒，留待重试");
-                    return false;
+            .filter(|s| table.is_ai(*s))
+            .collect();
+        for seat in pending {
+            let key = self.decision_key(day, phase, stage, seat);
+            if self.acted.contains(&key) {
+                continue;
+            }
+            let Some(player) = table.state().player(seat) else {
+                continue;
+            };
+            let role = player.role;
+            let legal = table.state().legal_actions(seat);
+            if legal.is_empty() {
+                continue;
+            }
+            let ctx = build_context(table, seat, speech_log.as_slice(), &alive);
+            let (mut outcome, mut trace) = self.engine.decide(&ctx);
+            let mut fields = decision_fields(final_raw(&trace));
+            let mut proposed = proposed_night_action(seat, role, stage, &outcome, &fields, &legal);
+            let mut valid = proposed.as_ref().is_some_and(|a| legal.contains(a));
+            if !valid && outcome.source != DecisionSource::Fallback {
+                self.record_rejected_trace(
+                    store,
+                    game_id,
+                    seat,
+                    &trace,
+                    &outcome,
+                    "夜间动作/目标不在 core 的 legal_actions 内",
+                );
+                for _ in 0..self.correction_retries {
+                    let mut retry_ctx = ctx.clone();
+                    retry_ctx.private_notes.push(format!(
+                        "上一次输出的动作或目标不在当前合法动作内。请只从合法动作里选择，\
+                             可选动作：{legal:?}。仍用 JSON 字段 vote/target/action 表达。"
+                    ));
+                    let (second, second_trace) = self.engine.decide(&retry_ctx);
+                    fields = decision_fields(final_raw(&second_trace));
+                    proposed = proposed_night_action(seat, role, stage, &second, &fields, &legal);
+                    outcome = second;
+                    trace = second_trace;
+                    valid = proposed.as_ref().is_some_and(|a| legal.contains(a));
+                    if valid {
+                        break;
+                    }
+                    self.record_rejected_trace(
+                        store,
+                        game_id,
+                        seat,
+                        &trace,
+                        &outcome,
+                        "夜间动作重试后仍不在 legal_actions 内，改用合法兜底",
+                    );
                 }
-                self.acted.insert((day, phase, stage, seat));
             }
-            None => {
-                tracing::debug!(seat, ?role, "AI 夜间不行动");
-                self.acted.insert((day, phase, stage, seat));
+            let action = proposed
+                .filter(|a| legal.contains(a))
+                .or_else(|| deterministic_fallback(seat, &legal));
+            let Some(action) = action else {
+                if self.reject(key) {
+                    self.acted.insert(key);
+                    return true;
+                }
+                continue;
+            };
+            self.record_trace(store, game_id, seat, &trace, &outcome);
+            tracing::info!(seat, ?role, ?action, "AI 夜间行动");
+            match table.act(Some(seat), action) {
+                Ok(_) => {
+                    self.rejected.remove(&key);
+                    self.acted.insert(key);
+                    return true;
+                }
+                Err(err) => {
+                    tracing::warn!(seat, ?role, error = err.zh(), "AI 夜间行动被拒，留待重试");
+                    self.record_rejected_trace(
+                        store,
+                        game_id,
+                        seat,
+                        &trace,
+                        &outcome,
+                        &format!("夜间动作被核心拒绝：{}", err.zh()),
+                    );
+                    if self.reject(key) {
+                        self.acted.insert(key);
+                        return true;
+                    }
+                }
             }
         }
-        true
+        false
     }
 
     fn speech<P: BotPort>(
@@ -316,7 +474,7 @@ impl AiRunner {
         table: &mut Table<P>,
         store: Option<&Store>,
         game_id: &str,
-        speech_log: &[String],
+        speech_log: &mut Vec<String>,
     ) -> bool {
         let state = table.state();
         let day = state.day();
@@ -324,11 +482,11 @@ impl AiRunner {
         let Some(speaker) = state.speaker() else {
             return false;
         };
-        if !table.is_ai(speaker) || self.spoke.contains(&(day, phase, speaker)) {
+        if !table.is_ai(speaker) || self.spoke.contains(&(self.generation, day, phase, speaker)) {
             return false;
         }
         let alive = state.alive_seats();
-        let ctx = build_context(table, speaker, speech_log, &alive);
+        let ctx = build_context(table, speaker, speech_log.as_slice(), &alive);
         let (outcome, trace) = self.engine.decide(&ctx);
         let text = outcome
             .decision
@@ -337,8 +495,11 @@ impl AiRunner {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("{} 号发言：本轮先过。", speaker));
         self.record_trace(store, game_id, speaker, &trace, &outcome);
-        self.spoke.insert((day, phase, speaker));
+        self.spoke.insert((self.generation, day, phase, speaker));
         table.say_as(speaker, &text);
+        // AI 发言与人类有效发言进入同一份有序 transcript：后发言的 AI 能在
+        // `build_context` 里读到，不再只依赖 Telegram 群里的消息可见性。
+        speech_log.push(format!("{speaker} 号：{text}"));
         // 说完立即把发言权交给下一位（AI 不需等满时长）。
         if let Err(err) = table.advance() {
             tracing::warn!(speaker, error = err.zh(), "AI 发言后推进失败");
@@ -351,7 +512,7 @@ impl AiRunner {
         table: &mut Table<P>,
         store: Option<&Store>,
         game_id: &str,
-        speech_log: &[String],
+        speech_log: &mut Vec<String>,
     ) -> bool {
         if !table.poll_open() {
             return false;
@@ -362,175 +523,224 @@ impl AiRunner {
         let state = table.state();
         let day = state.day();
         let phase = state.phase();
+        let stage = state.night_stage();
         let alive = state.alive_seats();
-        let voters: Vec<Seat> = table
-            .ai_seats()
-            .iter()
-            .copied()
-            .filter(|s| alive.contains(s))
-            .filter(|s| !self.voted.contains(&(day, phase, *s)))
+        // 以 core 的 vote_spec 为准：候选、合格选民、是否允许弃权都来自当前 Poll
+        // 对应的 VoteSpec，不再从 alive 自己派生。
+        let pending: Vec<Seat> = state
+            .pending_actors()
+            .into_iter()
+            .filter(|s| table.is_ai(*s))
             .collect();
-        let Some(seat) = voters.into_iter().next() else {
-            return false;
-        };
-        let ctx = build_context(table, seat, speech_log, &alive);
-        let (outcome, trace) = self.engine.decide(&ctx);
-        let target = outcome
-            .decision
-            .vote
-            .or(outcome.decision.target)
-            .or_else(|| {
-                outcome
-                    .decision
-                    .action
-                    .as_ref()
-                    .and_then(|a| a.parse().ok())
-            })
-            .filter(|t| candidates.contains(t) && *t != seat);
-        self.record_trace(store, game_id, seat, &trace, &outcome);
-        if let Some(target) = target {
-            if let Some(index) = candidates.iter().position(|c| *c == target) {
-                let accepted = table.record_poll_answer_seat(seat, &[index]);
-                if accepted {
-                    self.voted.insert((day, phase, seat));
-                    tracing::info!(seat, target, "AI 投票");
+        for seat in pending {
+            let key = (self.generation, day, phase, seat);
+            if self.voted.contains(&key) {
+                continue;
+            }
+            let Some(spec) = table.state().vote_spec_for(seat) else {
+                continue;
+            };
+            if spec.phase != phase {
+                continue;
+            }
+            let allowed: Vec<Seat> = spec
+                .targets
+                .iter()
+                .copied()
+                .filter(|t| *t != seat)
+                .collect();
+            let ctx = build_context(table, seat, speech_log.as_slice(), &alive);
+            let (mut outcome, mut trace) = self.engine.decide(&ctx);
+            let mut fields = decision_fields(final_raw(&trace));
+            let mut choice = proposed_vote(&outcome, &fields);
+            let mut valid = match choice {
+                Some(VoteChoice::Abstain) => spec.allow_abstain,
+                Some(VoteChoice::Target(t)) => {
+                    allowed.contains(&t) && candidates.contains(&t) && t != seat
+                }
+                None => false,
+            };
+            if !valid && outcome.source != DecisionSource::Fallback {
+                self.record_rejected_trace(
+                    store,
+                    game_id,
+                    seat,
+                    &trace,
+                    &outcome,
+                    "投票目标/弃权不在当前 VoteSpec 合法范围内",
+                );
+                for _ in 0..self.correction_retries {
+                    let mut retry_ctx = ctx.clone();
+                    retry_ctx.private_notes.push(format!(
+                        "上一次 vote 不在当前合法选票内。请只投当前投票候选 {allowed:?}，\
+                             或按规则明确写 vote:null 弃票（本投票 allow_abstain={}）。",
+                        spec.allow_abstain
+                    ));
+                    let (second, second_trace) = self.engine.decide(&retry_ctx);
+                    fields = decision_fields(final_raw(&second_trace));
+                    choice = proposed_vote(&second, &fields);
+                    outcome = second;
+                    trace = second_trace;
+                    valid = match choice {
+                        Some(VoteChoice::Abstain) => spec.allow_abstain,
+                        Some(VoteChoice::Target(t)) => {
+                            allowed.contains(&t) && candidates.contains(&t) && t != seat
+                        }
+                        None => false,
+                    };
+                    if valid {
+                        break;
+                    }
+                    self.record_rejected_trace(
+                        store,
+                        game_id,
+                        seat,
+                        &trace,
+                        &outcome,
+                        "投票重试后仍非法，改用确定性合法票/弃权",
+                    );
+                }
+            }
+            let choice = match choice {
+                Some(choice) if valid => Some(choice),
+                _ => deterministic_vote(&allowed, spec.allow_abstain),
+            };
+            let Some(choice) = choice else {
+                if self.reject((self.generation, day, phase, stage, seat)) {
+                    self.voted.insert(key);
                     return true;
                 }
-                // 投票被拒（阶段已变/票箱已关）：不插标，等下一次驱动重试。
-                tracing::warn!(seat, target, "AI 投票被拒，留待重试");
-                return false;
+                continue;
+            };
+            self.record_trace(store, game_id, seat, &trace, &outcome);
+            let accepted = match choice {
+                VoteChoice::Target(target) => candidates
+                    .iter()
+                    .position(|c| *c == target)
+                    .is_some_and(|index| table.record_poll_answer_seat(seat, &[index], None)),
+                VoteChoice::Abstain => table.record_poll_answer_seat(seat, &[], None),
+            };
+            if accepted {
+                self.rejected
+                    .remove(&(self.generation, day, phase, stage, seat));
+                self.voted.insert(key);
+                match choice {
+                    VoteChoice::Target(target) => tracing::info!(seat, target, "AI 投票"),
+                    VoteChoice::Abstain => tracing::info!(seat, "AI 明确弃票"),
+                }
+                return true;
+            }
+            // 投票被拒（阶段已变/票箱已关）：不插标，等下一次驱动重试。
+            tracing::warn!(seat, ?choice, "AI 投票被拒，留待重试");
+            self.record_rejected_trace(
+                store,
+                game_id,
+                seat,
+                &trace,
+                &outcome,
+                "Poll 票箱拒绝 AI 投票（可能阶段已变或票箱已关）",
+            );
+            if self.reject((self.generation, day, phase, stage, seat)) {
+                self.voted.insert(key);
+                return true;
             }
         }
-        // 不投 = 弃票，也视为已决定。
-        self.voted.insert((day, phase, seat));
-        tracing::info!(seat, "AI 弃票");
-        true
+        false
     }
 
     /// 上警阶段：AI 按角色权重决定是否上警（确定性哈希，可复现）。
     fn sheriff_run<P: BotPort>(&mut self, table: &mut Table<P>) -> bool {
-        let alive = table.state().alive_seats();
-        let running = table.state().sheriff_candidates().to_vec();
-        let Some(seat) = table.ai_seats().iter().copied().find(|s| {
-            alive.contains(s)
-                && !running.contains(s)
-                && !self.acted_on.contains(&(Phase::SheriffRun, *s))
-                && wants_badge(table, *s)
-        }) else {
-            return false;
-        };
-        tracing::info!(seat, "AI 上警");
-        if let Err(err) = table.act(Some(seat), Action::SheriffRun { seat, run: true }) {
-            tracing::warn!(seat, error = err.zh(), "AI 上警被拒");
-            return false;
+        let state = table.state();
+        let day = state.day();
+        let phase = state.phase();
+        let stage = state.night_stage();
+        let pending: Vec<Seat> = state
+            .pending_actors()
+            .into_iter()
+            .filter(|s| table.is_ai(*s) && wants_badge(table, *s))
+            .collect();
+        for seat in pending {
+            if self.acted_on.contains(&(self.generation, phase, seat)) {
+                continue;
+            }
+            let legal = table.state().legal_actions(seat);
+            let Some(action) = legal
+                .iter()
+                .find(|a| matches!(a, Action::SheriffRun { seat: s, run: true } if *s == seat))
+            else {
+                continue;
+            };
+            tracing::info!(seat, "AI 上警");
+            match table.act(Some(seat), action.clone()) {
+                Ok(_) => {
+                    self.acted_on.insert((self.generation, phase, seat));
+                    return true;
+                }
+                Err(err) => {
+                    tracing::warn!(seat, error = err.zh(), "AI 上警被拒");
+                    if self.reject((self.generation, day, phase, stage, seat)) {
+                        self.acted_on.insert((self.generation, phase, seat));
+                        return true;
+                    }
+                }
+            }
         }
-        self.acted_on.insert((Phase::SheriffRun, seat));
-        true
+        false
     }
 
     /// 死亡警长为 AI 时：把警徽交给第一个存活的其他玩家（没有就撕毁）。
     fn badge<P: BotPort>(&mut self, table: &mut Table<P>) -> bool {
-        let Some(from) = table.state().pending_badge() else {
+        let state = table.state();
+        let Some(from) = state.pending_badge() else {
             return false;
         };
+        if state.sheriff_badge_auto() {
+            return false;
+        }
+        let day = state.day();
+        let stage = state.night_stage();
+        let phase = state.phase();
         if !table.is_ai(from) {
             return false;
         }
         // 配置开了「自动移交」就交给核心处理，AI 不要再抢一次（否则每次
         // `progress_hooks` 都会白烧一次调用）。
-        if table.state().sheriff_badge_auto() {
+        if self
+            .acted_on
+            .contains(&(self.generation, Phase::Badge, from))
+        {
             return false;
         }
-        if self.acted_on.contains(&(Phase::Badge, from)) {
+        let legal = table.state().legal_actions(from);
+        let action = legal
+            .iter()
+            .find(|a| {
+                matches!(a, Action::BadgeTransfer { from: f, to: Some(to) } if *f == from && *to != from)
+            })
+            .or_else(|| {
+                legal.iter().find(|a| {
+                    matches!(a, Action::BadgeTransfer { from: f, to: None } if *f == from)
+                })
+            });
+        let Some(action) = action else {
             return false;
-        }
-        let alive = table.state().alive_seats();
-        let to = alive.iter().copied().find(|t| *t != from);
-        tracing::info!(from, ?to, "AI 移交警徽");
-        if let Err(err) = table.act(Some(from), Action::BadgeTransfer { from, to }) {
-            tracing::warn!(from, error = err.zh(), "AI 移交警徽被拒");
-            return false;
-        }
-        self.acted_on.insert((Phase::Badge, from));
-        true
-    }
-
-    fn pick_action<P: BotPort>(
-        &self,
-        table: &Table<P>,
-        seat: Seat,
-        role: Role,
-        stage: werewolf_core::NightStage,
-        outcome: &DecisionOutcome,
-    ) -> Option<Action> {
-        let alive = table.state().alive_seats();
-        let target = outcome
-            .decision
-            .target
-            .or(outcome.decision.vote)
-            .filter(|t| alive.contains(t));
-        match role {
-            Role::Wolf => Some(Action::WolfKill {
-                seat,
-                target: target.or_else(|| {
-                    alive
-                        .iter()
-                        .copied()
-                        .find(|t| !is_teammate(table, seat, *t))
-                }),
-            }),
-            Role::Seer => {
-                let t = target.filter(|t| *t != seat).or_else(|| {
-                    alive.iter().copied().find(|t| {
-                        *t != seat
-                            && !table
-                                .state()
-                                .night()
-                                .seer_checks
-                                .iter()
-                                .any(|(_, x, _)| x == t)
-                    })
-                })?;
-                Some(Action::SeerCheck { seat, target: t })
+        };
+        tracing::info!(from, ?action, "AI 移交警徽");
+        match table.act(Some(from), action.clone()) {
+            Ok(_) => {
+                self.rejected
+                    .remove(&(self.generation, day, phase, stage, from));
+                self.acted_on.insert((self.generation, Phase::Badge, from));
+                true
             }
-            Role::Witch => {
-                // 夜段是顺序推进的：`WitchSave` 段只接受解药，`WitchPoison` 段只接受毒药。
-                // 旧实现只看模型给的 action，一旦模型（或回退）说 "skip"，这段就被跳过，
-                // 女巫整夜沉默、解药永远用不出去。
-                let wants = match stage {
-                    werewolf_core::NightStage::WitchSave => "heal",
-                    werewolf_core::NightStage::WitchPoison => "poison",
-                    _ => "skip",
-                };
-                let action = outcome.decision.action.as_deref().unwrap_or(wants);
-                if stage == werewolf_core::NightStage::WitchSave
-                    && action != "heal"
-                    && !table.state().heal_used()
-                    && table.state().night().knife.is_some()
-                {
-                    // 本段唯一合法动作就是救人：模型没给 target 也要救。
-                    return Some(Action::WitchHeal { seat });
+            Err(err) => {
+                tracing::warn!(from, error = err.zh(), "AI 移交警徽被拒");
+                if self.reject((self.generation, day, phase, stage, from)) {
+                    self.acted_on.insert((self.generation, Phase::Badge, from));
+                    return true;
                 }
-                if action == "heal" && !table.state().heal_used() {
-                    Some(Action::WitchHeal { seat })
-                } else if action == "poison" && !table.state().poison_used() {
-                    target.map(|t| Action::WitchPoison { seat, target: t })
-                } else {
-                    None
-                }
+                false
             }
-            Role::Guard => {
-                let t = target
-                    .filter(|t| Some(*t) != table.state().last_guard())
-                    .or_else(|| {
-                        alive
-                            .iter()
-                            .copied()
-                            .find(|t| Some(*t) != table.state().last_guard())
-                    })?;
-                Some(Action::GuardProtect { seat, target: t })
-            }
-            Role::Villager | Role::Hunter | Role::Idiot => None,
         }
     }
 
@@ -542,7 +752,7 @@ impl AiRunner {
         trace: &Trace,
         outcome: &DecisionOutcome,
     ) {
-        let seq = self.next_trace_seq(game_id);
+        let seq = self.next_trace_seq(game_id, store);
         let Some(store) = store else {
             return;
         };
@@ -565,6 +775,138 @@ impl AiRunner {
             tracing::warn!(%err, "AI 轨迹落库失败");
         }
     }
+
+    /// 记录“模型给了动作/票，但 core 判定非法”的独立轨迹，避免只留下成功记录
+    /// 或把非法票伪装成合法弃票。
+    fn record_rejected_trace(
+        &mut self,
+        store: Option<&Store>,
+        game_id: &str,
+        seat: Seat,
+        trace: &Trace,
+        outcome: &DecisionOutcome,
+        reason: &str,
+    ) {
+        let seq = self.next_trace_seq(game_id, store);
+        let Some(store) = store else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "seat": seat,
+            "source": "validation_rejected",
+            "reason": reason,
+            "request": {"system": trace.request.system, "user": trace.request.user},
+            "raw_response": trace.raw_response,
+            "retry_request": trace.retry_request.as_ref().map(|r| serde_json::json!({"system": r.system, "user": r.user})),
+            "retry_response": trace.retry_response,
+            "decision": {
+                "speech": outcome.decision.speech,
+                "vote": outcome.decision.vote,
+                "target": outcome.decision.target,
+                "action": outcome.decision.action,
+                "confidence": outcome.decision.confidence,
+            },
+        });
+        if let Err(err) = store.append_trace(game_id, seq, &payload.to_string()) {
+            tracing::warn!(%err, "AI 拒绝轨迹落库失败");
+        }
+    }
+}
+
+/// JSON 字段的三态：缺失 / 显式 null / 有值（另加非法类型）。
+///
+/// `Option<Seat>` 会把“没写 vote”和“写了 vote:null”压成同一个 `None`；投票时前者
+/// 还可以回退到 target/action，后者必须明确视为弃票，不能被回退覆盖。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SeatField {
+    #[default]
+    Missing,
+    Null,
+    Seat(Seat),
+    Invalid,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum ActionField {
+    #[default]
+    Missing,
+    Text(String),
+    Invalid,
+}
+
+#[derive(Clone, Debug, Default)]
+struct DecisionFields {
+    vote: SeatField,
+    target: SeatField,
+    action: ActionField,
+}
+
+/// 从原始响应里取出第一个 JSON 对象（容忍代码围栏、前后解释文字）。
+fn first_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let bytes = raw.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn seat_field(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> SeatField {
+    match object.get(key) {
+        None => SeatField::Missing,
+        Some(serde_json::Value::Null) => SeatField::Null,
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .map_or(SeatField::Invalid, SeatField::Seat),
+        Some(_) => SeatField::Invalid,
+    }
+}
+
+fn action_field(object: &serde_json::Map<String, serde_json::Value>) -> ActionField {
+    match object.get("action") {
+        None | Some(serde_json::Value::Null) => ActionField::Missing,
+        Some(serde_json::Value::String(s)) => ActionField::Text(s.trim().to_ascii_lowercase()),
+        Some(_) => ActionField::Invalid,
+    }
+}
+
+/// 解析最终一次原始响应的字段存在性。无 JSON 时全部视为缺失（回退决策可用）。
+fn decision_fields(raw: &str) -> DecisionFields {
+    let Some(slice) = first_json_object(raw) else {
+        return DecisionFields::default();
+    };
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(slice) else {
+        return DecisionFields::default();
+    };
+    DecisionFields {
+        vote: seat_field(&object, "vote"),
+        target: seat_field(&object, "target"),
+        action: action_field(&object),
+    }
 }
 
 /// 用「座位 + 天数」做一个稳定的伪随机下标：同一局面每次算出的结果一致，
@@ -575,6 +917,212 @@ fn pick_index(len: usize, salt: usize) -> usize {
     }
     let mixed = (salt.wrapping_mul(97) ^ (salt >> 3)).wrapping_mul(2_654_435_761);
     mixed % len
+}
+
+/// 取最终一次原始响应：`Retry` 时 `raw_response` 只是失败的草案，真正被
+/// `decision()` 解析的是 `retry_response`。
+fn final_raw(trace: &Trace) -> &str {
+    trace
+        .retry_response
+        .as_deref()
+        .unwrap_or(&trace.raw_response)
+}
+
+fn skip_text(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "skip"
+            | "pass"
+            | "none"
+            | "null"
+            | "abstain"
+            | "abandon"
+            | "noop"
+            | "no_op"
+            | "run_away"
+            | "withdraw"
+            | "不行动"
+            | "跳过"
+            | "放弃"
+            | "弃权"
+            | "空刀"
+            | "退水"
+    )
+}
+
+fn skip_action(seat: Seat, legal: &[Action]) -> Option<Action> {
+    [
+        Action::WolfKill { seat, target: None },
+        Action::Vote { seat, target: None },
+        Action::HunterShoot { seat, target: None },
+        Action::Pass { seat },
+        Action::Advance,
+    ]
+    .into_iter()
+    .find(|action| legal.contains(action))
+}
+
+/// 模型重试后仍非法/缺失时的确定性兜底：优先“合法跳过/弃权/空刀”，
+/// 其次才是 legal 中第一个合法动作（通常是某个合法目标）。
+fn deterministic_fallback(seat: Seat, legal: &[Action]) -> Option<Action> {
+    skip_action(seat, legal).or_else(|| legal.first().cloned())
+}
+
+/// 把 model 的夜间字段映射成 Action，不负责最终合法性（调用方用 legal_actions 校验）。
+///
+/// 关键点：夜间选目标只看 `target`；`action` 只是 heal/poison/guard 的语义，
+/// 不再让 `target.or(decision.target).or(decision.action)` 把无目标模型输出
+/// 误升级成一次行动。
+fn proposed_night_action(
+    seat: Seat,
+    role: Role,
+    stage: NightStage,
+    outcome: &DecisionOutcome,
+    fields: &DecisionFields,
+    legal: &[Action],
+) -> Option<Action> {
+    if outcome.source == DecisionSource::Fallback {
+        // 回退分支没有可靠 JSON 字段；语义由 heuristic 给出的 Decision 提供。
+        let action = outcome.decision.action.as_deref();
+        let target = outcome.decision.target;
+        return match role {
+            Role::Wolf => {
+                if action.is_some_and(skip_text) || target.is_none() {
+                    skip_action(seat, legal)
+                } else {
+                    target.map(|target| Action::WolfKill {
+                        seat,
+                        target: Some(target),
+                    })
+                }
+            }
+            Role::Seer => target
+                .map(|target| Action::SeerCheck { seat, target })
+                .or_else(|| skip_action(seat, legal)),
+            Role::Witch => {
+                // 无刀口/非 WitchSave 阶段核心不会给 WitchHeal；此时即使模型回退
+                // 决策里带了 heal，也必须落到合法的“跳过”而不是伪造一次救人。
+                if action.is_some_and(|s| matches!(s, "heal" | "save")) {
+                    let heal = Action::WitchHeal { seat };
+                    if legal.contains(&heal) {
+                        Some(heal)
+                    } else {
+                        skip_action(seat, legal)
+                    }
+                } else if action.is_some_and(|s| matches!(s, "poison" | "poison_kill")) {
+                    target.map(|target| Action::WitchPoison { seat, target })
+                } else {
+                    skip_action(seat, legal)
+                }
+            }
+            Role::Guard => target
+                .map(|target| Action::GuardProtect { seat, target })
+                .or_else(|| skip_action(seat, legal)),
+            _ => None,
+        };
+    }
+
+    match role {
+        Role::Wolf => {
+            if is_skip(&fields.action) || fields.target == SeatField::Null {
+                return skip_action(seat, legal);
+            }
+            match fields.target {
+                SeatField::Seat(target) => Some(Action::WolfKill {
+                    seat,
+                    target: Some(target),
+                }),
+                _ => None,
+            }
+        }
+        Role::Seer => {
+            if is_skip(&fields.action) {
+                return skip_action(seat, legal);
+            }
+            match fields.target {
+                SeatField::Seat(target) => Some(Action::SeerCheck { seat, target }),
+                SeatField::Null => skip_action(seat, legal),
+                _ => None,
+            }
+        }
+        Role::Guard => {
+            if is_skip(&fields.action) {
+                return skip_action(seat, legal);
+            }
+            match fields.target {
+                SeatField::Seat(target) => Some(Action::GuardProtect { seat, target }),
+                SeatField::Null => skip_action(seat, legal),
+                _ => None,
+            }
+        }
+        Role::Witch => {
+            let action = match &fields.action {
+                ActionField::Text(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if action.is_some_and(|s| matches!(s, "heal" | "save")) {
+                let heal = Action::WitchHeal { seat };
+                // 女巫解药只在 WitchSave 且核心给出合法动作时存在；药已用/无刀口/
+                // WitchPoison 阶段模型仍说 heal 时，返回 None 让调用方走纠正与兜底。
+                return legal.contains(&heal).then_some(heal);
+            }
+            if action.is_some_and(|s| matches!(s, "poison" | "poison_kill")) {
+                return match fields.target {
+                    SeatField::Seat(target) => Some(Action::WitchPoison { seat, target }),
+                    _ => None,
+                };
+            }
+            if is_skip(&fields.action) || fields.target == SeatField::Null {
+                return skip_action(seat, legal);
+            }
+            match (stage, fields.target) {
+                (NightStage::WitchPoison, SeatField::Seat(target)) => {
+                    Some(Action::WitchPoison { seat, target })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_skip(action: &ActionField) -> bool {
+    matches!(action, ActionField::Text(s) if skip_text(s))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoteChoice {
+    Abstain,
+    Target(Seat),
+}
+
+/// 显式 `vote:null` 是弃票；字段缺失不是。LLM 的 `target/action` 绝不回退覆盖
+/// 投票字段，避免“模型说弃票，程序按 target 投成某人”。
+fn proposed_vote(outcome: &DecisionOutcome, fields: &DecisionFields) -> Option<VoteChoice> {
+    if outcome.source == DecisionSource::Fallback {
+        return Some(
+            outcome
+                .decision
+                .vote
+                .map(VoteChoice::Target)
+                .unwrap_or(VoteChoice::Abstain),
+        );
+    }
+    match fields.vote {
+        SeatField::Null => Some(VoteChoice::Abstain),
+        SeatField::Seat(target) => Some(VoteChoice::Target(target)),
+        SeatField::Missing | SeatField::Invalid => None,
+    }
+}
+
+/// 非法票重试后仍失败时的确定性兜底：先选第一个合法候选（不把“非法目标”
+/// 悄悄变成弃票），没有候选且允许弃权才弃权。
+fn deterministic_vote(allowed: &[Seat], allow_abstain: bool) -> Option<VoteChoice> {
+    allowed
+        .first()
+        .copied()
+        .map(VoteChoice::Target)
+        .or_else(|| allow_abstain.then_some(VoteChoice::Abstain))
 }
 
 fn is_teammate<P: BotPort>(table: &Table<P>, seat: Seat, other: Seat) -> bool {
@@ -672,23 +1220,21 @@ pub fn build_context<P: BotPort>(
         .iter()
         .filter(|ev| matches!(ev.visibility, Visibility::Public))
         .map(|ev| ev.text.clone())
+        .filter(|text| !is_night_flow_noise(text))
         .collect();
     public_log.extend(speech_log.iter().cloned());
-    let legal_targets = if state.phase() == Phase::SheriffVoting {
-        state
-            .sheriff_candidates()
-            .iter()
-            .copied()
-            .filter(|t| *t != seat)
-            .collect()
-    } else {
-        match player.role {
-            Role::Wolf => alive.iter().copied().filter(|t| *t != seat).collect(),
-            Role::Seer | Role::Guard => alive.iter().copied().filter(|t| *t != seat).collect(),
-            Role::Witch => alive.to_vec(),
-            _ => alive.to_vec(),
+    // 合法性不再由 app 自己按角色猜：夜间/投票/警长全部取 core 的 legal_targets。
+    // 投票阶段进一步以当前 Poll 的候选为准（Poll 会话决定候选集与是否 PK）。
+    let mut legal_targets: Vec<Seat> = state.legal_targets(seat);
+    if matches!(
+        state.phase(),
+        Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+    ) {
+        if let Some(candidates) = table.poll_candidates() {
+            legal_targets = candidates;
         }
-    };
+    }
+    legal_targets.retain(|t| *t != seat);
     AiContext {
         seat,
         role: player.role,
@@ -723,4 +1269,156 @@ fn wants_badge<P: BotPort>(table: &Table<P>, seat: Seat) -> bool {
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^= x >> 33;
     (x % 100) < threshold
+}
+
+/// 夜间流程播报里会泄漏「本夜谁动了技能」的文案。
+///
+/// 这些事件是 `Visibility::Public`（群里确实会看到「天黑请闭眼」），
+/// 但把「守卫行动」「女巫·解药」喂进 AI 的 `public_log`，等于向所有 AI
+/// 公布本夜的技能配置（G-2）。
+#[must_use]
+pub fn is_night_flow_noise(text: &str) -> bool {
+    const NOISE: [&str; 8] = [
+        "守卫行动",
+        "守卫·",
+        "女巫·解药",
+        "女巫·毒药",
+        "女巫解药",
+        "女巫毒药",
+        "狼人请睁眼",
+        "预言家请睁眼",
+    ];
+    NOISE.iter().any(|needle| text.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use werewolf_ai::{Decision, MockProvider};
+
+    fn outcome(source: DecisionSource, action: Option<&str>) -> DecisionOutcome {
+        DecisionOutcome {
+            decision: Decision {
+                speech: None,
+                vote: None,
+                target: None,
+                action: action.map(str::to_string),
+                confidence: None,
+            },
+            source,
+        }
+    }
+
+    #[test]
+    fn witch_heal_is_only_proposed_when_core_offers_it() {
+        let seat = 2;
+        let fields = DecisionFields {
+            vote: SeatField::Missing,
+            target: SeatField::Null,
+            action: ActionField::Text("heal".to_string()),
+        };
+        let save_legal = [
+            Action::WitchHeal { seat },
+            Action::Pass { seat },
+            Action::Advance,
+        ];
+        let poison_legal = [
+            Action::WitchPoison { seat, target: 3 },
+            Action::Pass { seat },
+            Action::Advance,
+        ];
+        let model = outcome(DecisionSource::Llm, Some("heal"));
+
+        assert_eq!(
+            proposed_night_action(
+                seat,
+                Role::Witch,
+                NightStage::WitchSave,
+                &model,
+                &fields,
+                &save_legal
+            ),
+            Some(Action::WitchHeal { seat })
+        );
+        assert_eq!(
+            proposed_night_action(
+                seat,
+                Role::Witch,
+                NightStage::WitchPoison,
+                &model,
+                &fields,
+                &poison_legal
+            ),
+            None,
+            "WitchPoison 阶段不能伪造 WitchHeal"
+        );
+
+        let fallback = outcome(DecisionSource::Fallback, Some("heal"));
+        assert_eq!(
+            proposed_night_action(
+                seat,
+                Role::Witch,
+                NightStage::WitchPoison,
+                &fallback,
+                &fields,
+                &poison_legal
+            ),
+            Some(Action::Pass { seat }),
+            "回退分支无解药合法动作时必须安全跳过"
+        );
+    }
+
+    #[test]
+    fn decision_marks_rollback_is_limited_to_dedup_state() {
+        fn assert_send<T: Send>() {}
+        assert_send::<AiRunner>();
+        assert_send::<DecisionMarks>();
+
+        let mut runner = AiRunner::new(Box::new(MockProvider::new(
+            std::iter::empty::<&'static str>(),
+        )));
+        let key = (0, 1, Phase::Night, NightStage::Wolf, 1);
+        let spoke = (0, 1, Phase::Speaking, 2);
+        let acted_on = (0, Phase::SheriffRun, 3);
+        let voted = (0, 1, Phase::Voting, 4);
+        runner.acted.insert(key);
+        runner.spoke.insert(spoke);
+        runner.acted_on.insert(acted_on);
+        runner.voted.insert(voted);
+        runner.rejected.insert(key, 1);
+        let generation = runner.generation;
+        let trace_seq = runner.trace_seq;
+
+        let snapshot = runner.snapshot_marks();
+        runner.acted.clear();
+        runner.spoke.clear();
+        runner.acted_on.clear();
+        runner.voted.clear();
+        runner.rejected.clear();
+        runner
+            .acted
+            .insert((0, 2, Phase::Night, NightStage::Wolf, 2));
+
+        runner.restore_marks(snapshot);
+
+        assert!(runner.acted.contains(&key));
+        assert!(runner.spoke.contains(&spoke));
+        assert!(runner.acted_on.contains(&acted_on));
+        assert!(runner.voted.contains(&voted));
+        assert_eq!(runner.rejected.get(&key), Some(&1));
+        assert_eq!(runner.acted.len(), 1);
+        assert_eq!(runner.generation, generation);
+        assert_eq!(runner.trace_seq, trace_seq);
+
+        // 旧局快照不得清掉新局的标记。
+        let old_game = runner.snapshot_marks();
+        runner.begin_game("next-game");
+        let new_key = runner.decision_key(1, Phase::Night, NightStage::Wolf, 1);
+        runner.acted.insert(new_key);
+        runner.restore_marks(old_game);
+        assert!(
+            runner.acted.contains(&new_key),
+            "跨局旧快照回滚不应清掉新局标记"
+        );
+    }
 }

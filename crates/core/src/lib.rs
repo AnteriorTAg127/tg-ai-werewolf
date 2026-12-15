@@ -34,8 +34,9 @@ pub use settle::{
     resolve_night,
 };
 pub use state::{
-    Action, BadgeMode, BadgeResume, GameError, GameResult, GameState, MAX_SEATS, NightBuffer,
-    NightStage, PkTie, Player, SheriffOrder, SideRules,
+    Action, BadgeMode, BadgeResume, DeadlineKind, GameError, GameResult, GameRules, GameState,
+    MAX_SEATS, NightBuffer, NightStage, PkTie, Player, ReplayError, SheriffOrder, SideRules,
+    VoteKind, VoteSpec,
 };
 pub use view::{GameEvent, Perspective, Visibility};
 pub use voice::{ChatPort, MessageVerdict, RecordingPort, VoiceEngine};

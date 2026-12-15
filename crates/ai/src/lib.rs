@@ -23,4 +23,7 @@ pub use decision::Decision;
 pub use engine::{DecisionOutcome, DecisionSource, Engine, Trace};
 pub use openai::OpenAiProvider;
 pub use prompt::{AiContext, PromptLayers};
-pub use provider::{ChatRequest, ChatResponse, MockProvider, Provider, Usage};
+pub use provider::{
+    ChatRequest, ChatResponse, ConfiguredProvider, LlmRuntimeConfig, MockProvider, Provider,
+    ProviderGate, Usage,
+};

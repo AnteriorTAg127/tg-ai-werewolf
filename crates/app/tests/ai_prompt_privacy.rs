@@ -7,34 +7,27 @@
 mod probe_common;
 
 use probe_common::*;
-use werewolf_core::{Phase, Visibility};
+use werewolf_core::Visibility;
 
-/// 打到夜间，让守卫/狼/预言家/女巫都行动一次，事件流里必然含私密事件。
-fn night_action_phase(room: &mut werewolf_app::Room<RecordingBot>) -> bool {
-    let mut guard = 0;
-    while !phase(room).is_terminal() && guard < 200 {
-        guard += 1;
-        if phase(room) == Phase::Night {
-            return true;
-        }
-        if room.table().poll_open() {
-            sleep_ms(1_050);
-        } else if let Some(deadline) = room.deadline() {
-            let wait = deadline.saturating_duration_since(std::time::Instant::now());
-            if !wait.is_zero() {
-                sleep_ms(u64::try_from(wait.as_millis()).unwrap_or(0) + 40);
-            }
-        }
-        room.tick_if_due();
-    }
-    false
+/// 等到 AI 完成夜间动作产生私密事件；A2 之后 /start 的 settle 可能已经
+/// 把阶段推进到白天/投票，所以按事件而不是按当前阶段判断。
+fn has_private_events(room: &werewolf_app::Room<RecordingBot>) -> bool {
+    room.table()
+        .state()
+        .events()
+        .iter()
+        .any(|ev| !matches!(ev.visibility, Visibility::Public))
 }
 
 #[test]
 fn ai_prompt_only_contains_public_events() {
     let (mut room, _bot) = room_with("six", -9100, human_timings(), None, true, 6, false);
     let _ = ok_text(room.handle(admin("/start")));
-    assert!(night_action_phase(&mut room), "应能进入夜晚");
+    assert!(room.table().state().day() >= 1, "应已开局");
+    assert!(
+        has_private_events(&room),
+        "AI 夜间动作应产生私密事件，否则用例没有意义"
+    );
 
     let some_seat = room
         .table()

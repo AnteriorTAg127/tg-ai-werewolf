@@ -12,10 +12,17 @@ fn seats(n: Seat) -> Vec<Seat> {
 }
 
 #[test]
-fn lobby_never_touches_restrictions() {
+fn lobby_restores_speech_for_everyone() {
     let (mut e, mut port) = engine(&seats(9));
+    // 先确保平台记忆处于全员禁言，才能观察大厅的放行（初始记忆为 true 时幂等不重复下发）。
+    e.enter(Phase::Night, None, &mut port);
+    let before = port.calls().len();
     e.enter(Phase::Lobby, None, &mut port);
-    assert!(port.calls().is_empty(), "大厅阶段不得调用任何限制接口");
+    assert_eq!(
+        &port.calls()[before..],
+        &seats(9).into_iter().map(|s| (s, true)).collect::<Vec<_>>(),
+        "大厅阶段应放开所有人的文字权限（P8）"
+    );
     assert_eq!(e.current(), None);
 }
 
@@ -83,25 +90,40 @@ fn last_words_and_pk_follow_the_same_rule() {
 }
 
 #[test]
-fn finished_keeps_everyone_muted() {
+fn finished_releases_everyone() {
     let (mut e, mut port) = engine(&seats(5));
     e.enter(Phase::Night, None, &mut port);
     e.enter(Phase::Speaking, Some(1), &mut port);
     let before = port.calls().len();
     e.enter(Phase::Finished, None, &mut port);
     let calls = port.calls();
-    // 「默认禁言」是产品前提：局终只把还在放行的发言者收回禁言。
-    assert_eq!(calls.len() - before, 1, "局终只收回仍被放行的人");
-    assert!(calls[before..].iter().all(|(_, allowed)| !*allowed));
+    // P10：局终解除限制，所有仍被禁的座位都被放行。
+    assert_eq!(calls.len() - before, 4, "局终解除其余 4 人的禁言");
+    assert!(calls[before..].iter().all(|(_, allowed)| *allowed));
     assert_eq!(e.current(), None);
 }
 
 #[test]
-fn finished_from_lobby_stays_quiet() {
-    // 报名直接解散：所有人本来就该是禁言态。
+fn finished_from_lobby_releases_everyone() {
+    // 报名直接解散：也要把大厅已放入的文字权限保持为放行，不重新禁言。
     let (mut e, mut port) = engine(&seats(3));
+    e.enter(Phase::Night, None, &mut port);
+    e.enter(Phase::Lobby, None, &mut port);
+    let before = port.calls().len();
     e.enter(Phase::Finished, None, &mut port);
-    assert!(port.calls().iter().all(|(_, allowed)| !*allowed));
+    assert_eq!(port.calls().len(), before, "幂等：已是放行态不重复下发");
+    assert!(port.calls()[before..].iter().all(|(_, allowed)| *allowed));
+}
+
+#[test]
+fn restore_all_forces_true_even_when_remembered_allowed() {
+    let (mut e, mut port) = engine(&seats(3));
+    // 记忆里全是 true（初始大厅态），restore_all 仍必须逐人强制下发。
+    assert_eq!(e.restore_all(&mut port), 3);
+    assert_eq!(
+        port.calls(),
+        &seats(3).into_iter().map(|s| (s, true)).collect::<Vec<_>>()
+    );
 }
 
 #[test]

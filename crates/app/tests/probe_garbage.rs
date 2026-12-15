@@ -250,7 +250,7 @@ fn every_command_reply_is_non_empty() {
 /// 管理员以为自己发了一条错的命令（期望「参数不对」），实际却**延长了默认时长**。
 #[test]
 fn extend_with_invalid_argument_must_not_silently_apply_default() {
-    let (mut room, _bot) = room_with("six", -7005, huge_timings(), None, true, 6, false);
+    let (mut room, _bot) = human_room("six", -7005, huge_timings());
     let _ = room.handle(admin("/start"));
     assert_eq!(phase(&room), Phase::Night);
 

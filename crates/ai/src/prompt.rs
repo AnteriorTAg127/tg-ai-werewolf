@@ -115,16 +115,58 @@ impl PromptLayers {
     /// 由上下文组装全部分层。
     #[must_use]
     pub fn build(ctx: &AiContext, keep_history: usize) -> Self {
+        Self::build_with_persona(ctx, keep_history, false)
+    }
+
+    /// 由上下文组装全部分层；`persona_per_seat=true` 时给每个座位附加稳定的独立人设。
+    #[must_use]
+    pub fn build_with_persona(
+        ctx: &AiContext,
+        keep_history: usize,
+        persona_per_seat: bool,
+    ) -> Self {
+        let persona = if persona_per_seat {
+            let personas = [
+                "措辞克制、先结论后理由",
+                "说话直率、习惯点名质疑",
+                "谨慎慢热、反复权衡风险",
+                "语气轻松、偶尔用反问",
+                "逻辑严密、爱列一二三点",
+                "语速快、观点锋利",
+                "温和协商、重视团队",
+                "冷静寡言、只在关键处开口",
+                "喜欢用比喻说明判断",
+                "严格按证据说话、不轻易站队",
+                "擅长归纳票型、关注前后矛盾",
+                "表达简洁、几乎不解释",
+                "善于安抚场面、避免冲突",
+                "带一点压迫感、追问到底",
+                "习惯先自证再指认",
+                "观察细致、爱记细节",
+                "用词正式、像在陈述证词",
+                "语气果断、愿承担带队",
+                "为人设保留模糊空间",
+                "喜欢先抛假设再验证",
+            ];
+            let index = usize::from(ctx.seat).saturating_sub(1) % personas.len();
+            Some(personas[index])
+        } else {
+            None
+        };
+        let persona_note = persona
+            .map(|p| format!("\n你本座位的人设：{p}；人设只影响表达风格，不得违背规则或泄露信息。"))
+            .unwrap_or_default();
         PromptLayers {
             system_persona: format!(
                 "你在 Telegram 群里玩文字狼人杀。你是 {} 号位，身份「{}」，属于{}。\
                  你只能基于自己知道的信息推理，不许假装知道别人的私密信息，不许跳出角色。\
                  只输出一个 JSON 对象：{{\"speech\":字符串或null,\"vote\":座位号或null,\
                  \"target\":座位号或null,\"action\":字符串或null,\"confidence\":0~1}}。\
-                 不要解释、不要 Markdown 代码围栏。",
+                 不要解释、不要 Markdown 代码围栏。{}",
                 ctx.seat,
                 ctx.role.zh(),
-                ctx.side
+                ctx.side,
+                persona_note
             ),
             board_line: format!(
                 "板子：{} 人局；现在是第 {} 天 · {}。",
@@ -254,5 +296,25 @@ mod tests {
         let text = format!("{}\n{}", layers.system_text(), layers.user_text());
         assert!(text.contains("[1, 3, 7]"));
         assert!(text.contains("JSON"));
+    }
+
+    #[test]
+    fn persona_per_seat_is_stable_and_distinct() {
+        let mut one = ctx(Role::Villager);
+        one.seat = 1;
+        let mut two = ctx(Role::Villager);
+        two.seat = 2;
+        let a = PromptLayers::build_with_persona(&one, 10, true);
+        let b = PromptLayers::build_with_persona(&two, 10, true);
+        assert!(a.system_persona.contains("你本座位的人设"));
+        assert_ne!(
+            a.system_persona.lines().last(),
+            b.system_persona.lines().last(),
+            "不同座位应有不同人设"
+        );
+        let a_again = PromptLayers::build_with_persona(&one, 10, true);
+        assert_eq!(a.system_persona, a_again.system_persona, "同座位稳定");
+        let off = PromptLayers::build_with_persona(&one, 10, false);
+        assert!(!off.system_persona.contains("你本座位的人设"));
     }
 }

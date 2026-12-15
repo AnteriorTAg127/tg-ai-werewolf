@@ -189,11 +189,15 @@ fn restored_room_unlocks_before_reapplying_phase_rules() {
         actions.push(werewolf_core::Action::Join { seat });
     }
     actions.push(werewolf_core::Action::Start { seed: 7 });
+    let port = Port::default();
+    let probe = Port {
+        calls: Arc::clone(&port.calls),
+    };
     let mut room = Room::restored(
         Timings::default(),
         AdminPlayerPolicy::Reject,
         chat,
-        Port::default(),
+        port,
         RestoreData {
             board,
             max_days: 12,
@@ -206,11 +210,15 @@ fn restored_room_unlocks_before_reapplying_phase_rules() {
             vote_mode: werewolf_tg::VoteMode::default(),
             game_id: "restored-x".to_string(),
             ai_seats: vec![],
+            config: None,
+            runtime: None,
+            voice_snapshots: Default::default(),
+            snapshot_missing_users: Default::default(),
         },
     );
-    let before = room.table().port().calls().len();
+    // 恢复构造末尾已立即做一次“先全解禁、再按阶段收权”（P9 首拍不等 run_loop）。
+    let changes = probe.calls();
     room.tick_if_due();
-    let changes = room.table().port().calls()[before..].to_vec();
     let restricts: Vec<(i64, bool)> = changes
         .iter()
         .filter_map(|c| match c {
@@ -218,7 +226,7 @@ fn restored_room_unlocks_before_reapplying_phase_rules() {
             _ => None,
         })
         .collect();
-    assert!(!restricts.is_empty(), "恢复首拍应有权限动作：{changes:?}");
+    assert!(!restricts.is_empty(), "恢复构造应有权限动作：{changes:?}");
     // 第一个动作必须是解禁：先把上一轮的残留限制清零。
     assert!(
         restricts[0].1,

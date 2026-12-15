@@ -11,28 +11,96 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use werewolf_core::{
     Action, BadgeMode, Board, ChatPort, GameError, GameEvent, GameState, MessageVerdict, Phase,
-    Role, Seat, Visibility, VoiceEngine,
+    Role, Seat, Visibility, VoiceEngine, VoteKind,
 };
 
 use crate::commands::{self, AdminPlayerPolicy, Command, CommandOutcome};
-use crate::port::{BotPort, ChatId, MessageId, PollId, UserId};
+use crate::port::{
+    BotPort, ChatId, GroupMessageKind, MessageId, NoopPort, PollId, RestoreMode, UnmuteScope,
+    UserId, VoiceSnapshot,
+};
 use crate::vote_poll::{PollPlan, PollVotes};
 
 /// Telegram 原生 Poll 的选项上限（超过则改用内联按钮计票）。
 pub const POLL_OPTION_LIMIT: usize = 10;
 
-/// 内联按钮投票的 callback_data 前缀：`wv:<chat_id>:<seat>`。
+/// 内联按钮投票的 callback_data 前缀：`wv:<chat_id>:<seat>:<session>:<round>`。
 pub const CALLBACK_PREFIX: &str = "wv:";
 
+/// 解析按钮回调（P4：必须带开票时的投票 session 与局次 `round_no`）。
+///
+/// 返回 `(chat, target_seat, vote_session, round_no)`；旧格式或脏数据返回 `None`。
+#[must_use]
+pub fn parse_vote_callback(data: &str) -> Option<(ChatId, Seat, u64, u64)> {
+    let mut parts = data.strip_prefix(CALLBACK_PREFIX)?.split(':');
+    let chat = parts.next()?.parse::<ChatId>().ok()?;
+    let seat = parts.next()?.parse::<Seat>().ok()?;
+    let session = parts.next()?.parse::<u64>().ok()?;
+    let round = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((chat, seat, session, round))
+}
+
 /// 正在进行的 Poll 会话（一个投票同一时刻只允许一份）。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PollSession {
+    /// 原生 Poll 的真实 id（`0` 表示按钮票，没有原生 Poll）。
     id: PollId,
+    /// 承载 Poll 的群消息 id；停止 Poll 必须用这个，而不是 `id`。
+    message_id: MessageId,
     plan: PollPlan,
     votes: PollVotes,
     /// 开票时所在阶段；阶段变了说明这是上一轮的残留票。
     phase: werewolf_core::Phase,
+    /// 开票时的投票轮次；回调查询必须与它一致（P4：旧按钮不能投进新票箱）。
+    session: u64,
+    /// 开票时的局次（P4：重启/下一局后旧 PollAnswer 不能落进新票箱）。
+    round_no: u64,
 }
+
+/// 影子桌面上记录的一次可回放效果。
+///
+/// 只有会改变桌面状态或产生公开输出的入口会被记录：AI 发言、一次性动作和投票。
+/// 记录只发生在调用方显式 [`Table::begin_effects`] 之后；不在记录状态时不产生
+/// 任何额外日志或行为变化。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TableEffect {
+    /// 以某个座位身份发言（不包含随后是否推进阶段）。
+    Speech {
+        /// 发言座位。
+        seat: Seat,
+        /// 原始发言文本（不含 `💬 N 号：` 前缀）。
+        text: String,
+    },
+    /// 一次成功应用的核心动作（包括 `Advance`）。
+    Act {
+        /// 触发者；系统推进为 `None`。
+        actor: Option<Seat>,
+        /// 要应用的动作。
+        action: Action,
+    },
+    /// 一次被票箱接受的投票（含改票/撤票）。
+    Vote {
+        /// 投票座位。
+        seat: Seat,
+        /// Poll 选项下标；空表示撤票/弃票。
+        choices: Vec<usize>,
+        /// 原生 Poll 的真实 id；按钮票没有原生 Poll，为 `None`。
+        poll_id: Option<PollId>,
+        /// 开票时的投票会话号。
+        session: u64,
+        /// 开票时的局次。
+        round_no: u64,
+    },
+}
+
+/// 可在隔离端口上运行的影子桌面类型。
+///
+/// 由 [`Table::shadow`] 构造；它持有同一局面的独立副本，适合交给异步 worker
+/// 计算 AI 决策，再把 [`TableEffect`] 回放到真实桌面。
+pub type TableShadow = Table<NoopPort>;
 
 /// 一次群消息的处理结论（供 teloxide 层决定是否回删/回复）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +117,11 @@ pub enum HandleMessage {
     },
     /// 已删除（配额用尽）。
     QuotaExhausted,
+    /// 非文字消息（媒体/贴纸/投票/其它），未计入文字配额。
+    NonText {
+        /// 对同一玩家的第几次提醒（R15 审计用）。
+        warnings: u8,
+    },
 }
 
 /// 投票介质（`vote.mode`）。
@@ -97,6 +170,20 @@ pub struct Table<P: BotPort> {
     max_messages: u8,
     /// 第几局（每次成功开局 +1）；Room 用它判断「是不是新的一局」。
     round_no: u64,
+    /// 发言窗口授予的权限范围（`perm.unmute_scope`）。
+    unmute_scope: UnmuteScope,
+    /// 局终/大厅恢复权限的方式（`perm.restore_mode`）。
+    restore_mode: RestoreMode,
+    /// `restore_mode=snapshot` 时每名真人开局前的个体权限快照。
+    voice_snapshots: BTreeMap<UserId, VoiceSnapshot>,
+    /// 开局时读取权限失败、没有拿到快照的用户（降级为群默认，需告警/持久化）。
+    snapshot_missing: BTreeSet<UserId>,
+    /// 恢复默认权限失败的待办：user → 是否应解禁（true=恢复默认）。
+    pending_voice: BTreeMap<UserId, bool>,
+    /// 本桌认识过的全部用户（含已退群/已退座），`/unlock-all` 与终局恢复用。
+    known_users: BTreeSet<UserId>,
+    /// 是否正在记录可回放效果（`None` = 不记录）。
+    effect_log: Option<Vec<TableEffect>>,
 }
 
 fn seed_from_clock() -> u64 {
@@ -113,6 +200,8 @@ struct SeatBridge<'a, P: BotPort> {
     users: &'a BTreeMap<Seat, UserId>,
     /// 豁免禁言的用户（`admin_player_policy = allow` 的管理员玩家）。
     exempt: &'a BTreeSet<UserId>,
+    /// 发言窗口权限范围。
+    scope: UnmuteScope,
 }
 
 impl<P: BotPort> ChatPort for SeatBridge<'_, P> {
@@ -125,7 +214,20 @@ impl<P: BotPort> ChatPort for SeatBridge<'_, P> {
         if self.exempt.contains(user) {
             return true;
         }
-        self.port.restrict_text(self.chat, *user, can_speak)
+        self.port
+            .restrict_voice(self.chat, *user, can_speak, self.scope)
+    }
+}
+
+/// 只更新 `VoiceEngine` 记忆、不真正调用平台的桥：用于 `reconcile_voice` 已逐个下发后
+/// 同步记忆，避免重复调用 Telegram。`failed` 中的座位返回 `false`，记忆保持不变。
+struct MemoryBridge<'a> {
+    failed: &'a BTreeSet<Seat>,
+}
+
+impl ChatPort for MemoryBridge<'_> {
+    fn set_text_voice(&mut self, seat: Seat, _can_speak: bool) -> bool {
+        !self.failed.contains(&seat)
     }
 }
 
@@ -136,6 +238,8 @@ pub struct TableRestore {
     pub board: Board,
     /// 天数上限。
     pub max_days: u32,
+    /// 完整规则快照（R1/D8：恢复必须严格回放同一套规则）。
+    pub rules: werewolf_core::GameRules,
     /// 夜间结算规则。
     pub night_rules: werewolf_core::NightRules,
     /// PK 再平票处理。
@@ -152,6 +256,24 @@ pub struct TableRestore {
     pub vote_mode: VoteMode,
     /// AI 占用的座位（恢复时必须还原，否则 `reset_round` 会把它们丢掉）。
     pub ai_seats: BTreeSet<Seat>,
+    /// 管理员豁免名单（恢复时必须还原，避免管理员被禁言）。
+    pub exempt: BTreeSet<UserId>,
+    /// 已确认可私聊的用户（恢复后开局预检不能丢）。
+    pub dm_ok: BTreeSet<UserId>,
+    /// 是否启用开局前私聊预检。
+    pub dm_preflight: bool,
+    /// 管理员入座策略（恢复后必须沿用）。
+    pub admin_policy: AdminPlayerPolicy,
+    /// 发言窗口权限范围（`perm.unmute_scope`；恢复后必须沿用）。
+    pub unmute_scope: UnmuteScope,
+    /// 局终/大厅恢复权限方式（`perm.restore_mode`；恢复后必须沿用）。
+    pub restore_mode: RestoreMode,
+    /// 开局前个体权限快照。
+    pub voice_snapshots: BTreeMap<UserId, VoiceSnapshot>,
+    /// 开局时读取权限失败的用户。
+    pub snapshot_missing: BTreeSet<UserId>,
+    /// 已开始的局次（P4：重启后仍须拒绝上一局的旧投票按钮）。
+    pub round_no: u64,
 }
 
 /// 夜段中文标签（状态板用，不含身份）。
@@ -191,6 +313,152 @@ impl<P: BotPort> Table<P> {
             dm_preflight: false,
             max_messages: werewolf_core::voice::DEFAULT_MAX_MESSAGES,
             round_no: 0,
+            unmute_scope: UnmuteScope::TextOnly,
+            restore_mode: RestoreMode::ChatDefault,
+            voice_snapshots: BTreeMap::new(),
+            snapshot_missing: BTreeSet::new(),
+            pending_voice: BTreeMap::new(),
+            known_users: BTreeSet::new(),
+            effect_log: None,
+        }
+    }
+
+    /// 构造一份隔离的影子桌面，供异步 AI worker 运行决策。
+    ///
+    /// 影子与当前桌面共享同一份 `GameState` 快照、局次、投票会话、座位/用户映射和
+    /// 规则配置，但端口是 [`NoopPort`]，不会向 Telegram 发送任何消息。AI 在影子上的
+    /// 发言/动作/投票通过 [`Table::begin_effects`] 记录后，可用 [`Table::apply_effect`]
+    /// 逐条回放到真实桌面。
+    #[must_use]
+    pub fn shadow(&self) -> TableShadow {
+        // VoiceEngine 保存的是平台权限的本地记忆；影子不需要下发，只需要一个与
+        // 当前入座者对应的新引擎，避免复制任何尚未完成的平台调用。
+        let mut voice = VoiceEngine::new(self.users.keys().copied().collect());
+        voice.apply_max_messages(self.max_messages);
+        Table {
+            chat: self.chat,
+            state: self.state.clone(),
+            voice,
+            ai_seats: self.ai_seats.clone(),
+            users: self.users.clone(),
+            port: NoopPort,
+            warnings: self.warnings.clone(),
+            poll: self.poll.clone(),
+            vote_mode: self.vote_mode,
+            admin_policy: self.admin_policy,
+            board: self.board,
+            demo_allowed: self.demo_allowed,
+            exempt: self.exempt.clone(),
+            enforce_delete: self.enforce_delete,
+            allow_abstain: self.allow_abstain,
+            dm_ok: self.dm_ok.clone(),
+            sheriff_hinted: self.sheriff_hinted,
+            dm_preflight: self.dm_preflight,
+            max_messages: self.max_messages,
+            round_no: self.round_no,
+            unmute_scope: self.unmute_scope,
+            restore_mode: self.restore_mode,
+            voice_snapshots: self.voice_snapshots.clone(),
+            snapshot_missing: self.snapshot_missing.clone(),
+            pending_voice: self.pending_voice.clone(),
+            known_users: self.known_users.clone(),
+            effect_log: None,
+        }
+    }
+
+    /// 清空并开始记录随后产生的 [`TableEffect`]。
+    ///
+    /// 记录期间只影响本地日志，不改变任何同步调用的返回值和 Telegram 行为。
+    pub fn begin_effects(&mut self) {
+        self.effect_log = Some(Vec::new());
+    }
+
+    /// 停止记录并取走已记录的效果；未开始记录时返回空列表。
+    pub fn take_effects(&mut self) -> Vec<TableEffect> {
+        self.effect_log.take().unwrap_or_default()
+    }
+
+    /// 把一条效果回放到当前桌面。
+    ///
+    /// 回放期间临时暂停效果记录，避免真实桌面把回放动作再次记入日志。
+    /// `Speech` 只发言不推进阶段；`Act` 走 [`Table::act`]；`Vote` 在核对局次/会话/
+    /// Poll id 后写入当前票箱。回放不满足当前桌面状态时返回错误。
+    ///
+    /// # Errors
+    /// 动作非法、投票过期或当前没有匹配的票箱时返回 [`GameError`]。
+    pub fn apply_effect(&mut self, effect: &TableEffect) -> Result<(), GameError> {
+        let saved_log = self.effect_log.take();
+        let result = match effect {
+            TableEffect::Speech { seat, text } => {
+                self.say_as(*seat, text);
+                Ok(())
+            }
+            TableEffect::Act { actor, action } => self.act(*actor, action.clone()).map(|_| ()),
+            TableEffect::Vote {
+                seat,
+                choices,
+                poll_id,
+                session,
+                round_no,
+            } => {
+                if self.round_no != *round_no {
+                    return self.restore_and_fail(
+                        saved_log,
+                        GameError::Refused(format!(
+                            "投票效果属于第 {round_no} 局，当前是第 {} 局",
+                            self.round_no
+                        )),
+                    );
+                }
+                let current_session = self.state.vote_spec().map_or(0, |spec| spec.session);
+                if current_session != *session {
+                    return self.restore_and_fail(
+                        saved_log,
+                        GameError::StalePoll {
+                            expected: *session,
+                            actual: current_session,
+                        },
+                    );
+                }
+                let current_poll_id = self
+                    .poll
+                    .as_ref()
+                    .and_then(|poll| (poll.id != 0).then_some(poll.id));
+                if current_poll_id != *poll_id {
+                    return self.restore_and_fail(
+                        saved_log,
+                        GameError::Refused(
+                            "投票效果与当前票箱不一致（票箱可能已关闭或被替换）".to_string(),
+                        ),
+                    );
+                }
+                if self.record_poll_answer_seat(*seat, choices, *poll_id) {
+                    Ok(())
+                } else {
+                    Err(GameError::Refused(
+                        "投票未被当前票箱接受（可能已过期或该座位没有投票资格）".to_string(),
+                    ))
+                }
+            }
+        };
+        self.effect_log = saved_log;
+        result
+    }
+
+    /// 恢复效果日志并在失败路径返回同一个错误。
+    fn restore_and_fail<T>(
+        &mut self,
+        saved_log: Option<Vec<TableEffect>>,
+        error: GameError,
+    ) -> Result<T, GameError> {
+        self.effect_log = saved_log;
+        Err(error)
+    }
+
+    /// 在记录开启时追加一条效果。
+    fn record_effect(&mut self, effect: TableEffect) {
+        if let Some(log) = self.effect_log.as_mut() {
+            log.push(effect);
         }
     }
 
@@ -200,14 +468,22 @@ impl<P: BotPort> Table<P> {
     /// 该解禁的解。`poll` 不恢复——正在进行的投票由计时器重新开。
     #[must_use]
     pub fn restore(restore: TableRestore, actions: &[werewolf_core::Action], port: P) -> Self {
-        let mut state = GameState::replay_with(
-            restore.board,
-            restore.max_days,
-            restore.night_rules,
-            restore.pk_tie,
-            actions,
-        );
-        state.set_side_rules(restore.side_rules);
+        Self::try_restore(restore, actions, port)
+            .unwrap_or_else(|reason| panic!("恢复对局失败：{reason}"))
+    }
+
+    /// 可失败的恢复入口：严格回放失败时返回中文原因，由 Room 记录并拒绝恢复。
+    ///
+    /// # Errors
+    /// 历史动作不合法、规则与历史不一致时返回错误说明。
+    pub fn try_restore(
+        restore: TableRestore,
+        actions: &[werewolf_core::Action],
+        port: P,
+    ) -> Result<Self, String> {
+        let state =
+            GameState::replay_strict(restore.board, restore.max_days, &restore.rules, actions)
+                .map_err(|err| err.to_string())?;
         let vote_mode = restore.vote_mode;
         // AI 座位没有 Telegram 用户，不进 VoiceEngine；但必须登记进 `ai_seats`，
         // 否则「人齐了」的判定与 `reset_round` 的座位收集都会漏掉它们。
@@ -217,7 +493,9 @@ impl<P: BotPort> Table<P> {
         let ai_seats = restore.ai_seats;
         let chat = restore.chat;
         let max_messages = restore.max_messages;
-        let mut table = Table {
+        let known_users: BTreeSet<UserId> = users.values().copied().collect();
+        let allow_abstain = state.rules().allow_abstain;
+        let table = Table {
             chat,
             state,
             voice,
@@ -227,20 +505,28 @@ impl<P: BotPort> Table<P> {
             warnings: BTreeMap::new(),
             poll: None,
             vote_mode,
-            admin_policy: AdminPlayerPolicy::default(),
+            admin_policy: restore.admin_policy,
             board: None,
             demo_allowed: false,
-            exempt: BTreeSet::new(),
+            exempt: restore.exempt,
             enforce_delete: true,
-            allow_abstain: true,
-            dm_ok: BTreeSet::new(),
+            allow_abstain,
+            dm_ok: restore.dm_ok,
             sheriff_hinted: false,
-            dm_preflight: false,
+            dm_preflight: restore.dm_preflight,
             max_messages,
-            round_no: 1,
+            round_no: restore.round_no.max(1),
+            unmute_scope: restore.unmute_scope,
+            restore_mode: restore.restore_mode,
+            voice_snapshots: restore.voice_snapshots,
+            snapshot_missing: restore.snapshot_missing,
+            pending_voice: BTreeMap::new(),
+            known_users,
+            effect_log: None,
         };
-        table.flush_after_action(None);
-        table
+        // 不在这里 flush：恢复后权限可能是上一轮残留的禁言，Room 会先
+        // `release_all_on_restore()` 再 `reconcile_voice()`；在这里 enter 会把它盖回去。
+        Ok(table)
     }
 
     /// 座位 → 用户映射（快照用）。
@@ -259,6 +545,18 @@ impl<P: BotPort> Table<P> {
     #[must_use]
     pub fn admin_policy(&self) -> AdminPlayerPolicy {
         self.admin_policy
+    }
+
+    /// 当前冻结的规则快照。
+    #[must_use]
+    pub fn rules(&self) -> &werewolf_core::GameRules {
+        self.state.rules()
+    }
+
+    /// 注入完整规则快照（开局前或恢复时）；同步 `allow_abstain` 缓存。
+    pub fn set_game_rules(&mut self, rules: werewolf_core::GameRules) {
+        self.allow_abstain = rules.allow_abstain;
+        self.state.set_rules(rules);
     }
 
     /// 局面（只读）。
@@ -288,6 +586,7 @@ impl<P: BotPort> Table<P> {
         }
         let events = self.state.apply(Action::Join { seat })?;
         self.users.insert(seat, user);
+        self.known_users.insert(user);
         self.voice.join(seat);
         self.flush_after_action(Some(&events));
         Ok(())
@@ -303,7 +602,6 @@ impl<P: BotPort> Table<P> {
         }
         let events = self.state.apply(Action::Join { seat })?;
         self.ai_seats.insert(seat);
-        self.voice.join(seat);
         self.flush_after_action(Some(&events));
         Ok(())
     }
@@ -313,6 +611,12 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 大厅已开局等返回 [`GameError`]。
     pub fn fill_with_ai(&mut self, max: usize) -> Result<usize, GameError> {
+        // R9：终局后的补位是下一局的准备动作；核心只允许在 Lobby 入座，
+        // 所以先走唯一的换局入口，再补 AI。Room 的 fill_ai_before_start
+        // 在 `/start` 前调用本函数，不能等到 command_start 里的 start() 才 reset。
+        if self.state.phase() == Phase::Finished {
+            self.reset_round();
+        }
         let mut filled = 0;
         for seat in 1..=self.state.board().seats() {
             if filled >= max {
@@ -331,6 +635,52 @@ impl<P: BotPort> Table<P> {
     #[must_use]
     pub fn round_no(&self) -> u64 {
         self.round_no
+    }
+
+    /// 管理员豁免名单（恢复/持久化用）。
+    #[must_use]
+    pub fn exempt_users(&self) -> &BTreeSet<UserId> {
+        &self.exempt
+    }
+
+    /// 已确认可私聊的用户（恢复/持久化用）。
+    #[must_use]
+    pub fn dm_ok_users(&self) -> &BTreeSet<UserId> {
+        &self.dm_ok
+    }
+
+    /// 是否启用开局前私聊预检（恢复/持久化用）。
+    #[must_use]
+    pub fn dm_preflight(&self) -> bool {
+        self.dm_preflight
+    }
+
+    /// 设置发言窗口权限范围（`perm.unmute_scope`）。
+    pub fn set_unmute_scope(&mut self, scope: UnmuteScope) {
+        self.unmute_scope = scope;
+    }
+
+    /// 设置局终/大厅恢复权限方式（`perm.restore_mode`）。
+    pub fn set_restore_mode(&mut self, mode: RestoreMode) {
+        self.restore_mode = mode;
+    }
+
+    /// 开局前个体权限快照（R7：`perm.restore_mode = snapshot`；持久化用）。
+    #[must_use]
+    pub fn voice_snapshots(&self) -> &BTreeMap<UserId, VoiceSnapshot> {
+        &self.voice_snapshots
+    }
+
+    /// 开局时读取权限失败、按群默认降级的用户（R7）。
+    #[must_use]
+    pub fn snapshot_missing_users(&self) -> &BTreeSet<UserId> {
+        &self.snapshot_missing
+    }
+
+    /// 尚待重试的权限恢复/放开数量（测试与面板用）。
+    #[must_use]
+    pub fn pending_voice_count(&self) -> usize {
+        self.pending_voice.len()
     }
 
     /// 是否允许演示局。
@@ -352,6 +702,10 @@ impl<P: BotPort> Table<P> {
 
     /// 以某个座位的身份在群里发言（AI 玩家用；人类发言走群消息）。
     pub fn say_as(&mut self, seat: Seat, text: &str) {
+        self.record_effect(TableEffect::Speech {
+            seat,
+            text: text.to_string(),
+        });
         self.say(&format!("💬 {seat} 号：{text}"));
     }
 
@@ -383,6 +737,9 @@ impl<P: BotPort> Table<P> {
             )));
         }
         let events = self.state.apply(Action::Start { seed })?;
+        // R7：开局成功后、第一次 flush 收权前，记录每名真人开局前的个体权限。
+        // 预检失败或核心拒绝开局时不会走到这里，旧快照不会被冲掉。
+        self.capture_voice_snapshots();
         self.round_no += 1;
         self.flush_after_action(Some(&events));
         // ② 开局瞬间私聊下发身份卡（推迟到下一拍就是 bug：玩家第一眼就要知道身份）。
@@ -487,6 +844,7 @@ impl<P: BotPort> Table<P> {
         actor: Option<Seat>,
         action: Action,
     ) -> Result<Vec<GameEvent>, GameError> {
+        let recorded_action = self.effect_log.is_some().then(|| action.clone());
         let events = match self.state.apply(action) {
             Ok(events) => events,
             Err(err) => {
@@ -500,6 +858,9 @@ impl<P: BotPort> Table<P> {
                 return Err(err);
             }
         };
+        if let Some(action) = recorded_action {
+            self.record_effect(TableEffect::Act { actor, action });
+        }
         self.flush_after_action(Some(&events));
         Ok(events)
     }
@@ -516,6 +877,7 @@ impl<P: BotPort> Table<P> {
             chat,
             users,
             exempt,
+            scope: self.unmute_scope,
         };
         self.voice.leave(seat, &mut bridge);
     }
@@ -571,6 +933,12 @@ impl<P: BotPort> Table<P> {
         self.vote_mode = mode;
     }
 
+    /// 只读查询当前投票介质（供 app 生成与实际入口一致的提示）。
+    #[must_use]
+    pub fn vote_mode(&self) -> VoteMode {
+        self.vote_mode
+    }
+
     /// 天数上限（`game.max_days`）；0 按 1 处理。
     pub fn set_max_days(&mut self, days: u32) {
         self.state.set_max_days(days);
@@ -584,70 +952,38 @@ impl<P: BotPort> Table<P> {
 
     /// 一局结束后回到大厅：保留座位/AI/配置，重开一份干净状态，便于“原班人马再来一局”。
     fn reset_round(&mut self) {
-        let board = self.state.board().clone();
-        // 换局必须把「配置态」原样搬过去：`replay_with` 只还原板子/天数/夜间规则/PK 细则，
-        // `sheriff_enabled`、`badge_mode`、`sheriff_weight`、`sheriff_order`、`badge_auto`、
-        // `pk_enabled` 都会回落成默认值——第 2 局起就会静默变成「没有警长竞选」。
-        let (sheriff_on, badge_mode, weight) = (
-            self.state.sheriff_enabled(),
-            self.state.badge_mode(),
-            self.state.sheriff_weight(),
-        );
-        let (sheriff_order, badge_auto, pk_on) = (
-            self.state.sheriff_order(),
-            self.state.sheriff_badge_auto(),
-            self.state.pk_enabled(),
-        );
-        // 座位保留：把已入座的玩家重新「登记」进新状态（Join 动作），
-        // 否则核心状态机会认为大厅是空的（EmptyLobby）。
-        let mut seats: std::collections::BTreeSet<Seat> = self.users.keys().copied().collect();
-        seats.extend(self.ai_seats.iter().copied());
-        let joins: Vec<werewolf_core::Action> = seats
-            .into_iter()
-            .map(|seat| werewolf_core::Action::Join { seat })
-            .collect();
-        let mut state = werewolf_core::GameState::replay_with(
-            board,
-            self.state.max_days(),
-            self.state.night_rules(),
-            self.state.pk_tie(),
-            &joins,
-        );
-        state.set_side_rules(self.state.side_rules());
-        state.set_sheriff(sheriff_on, badge_mode, weight);
-        state.set_sheriff_order(sheriff_order);
-        state.set_sheriff_badge_auto(badge_auto);
-        state.set_pk_enabled(pk_on);
-        // 兜底：`users` 里有、状态机里却没有的座位补一条 Join，
-        // 否则这些人的离座/踢出会被核心当成 UnknownSeat，永远下不来。
-        for seat in self.users.keys().copied() {
-            if state.player(seat).is_none() {
-                let _ = state.apply(werewolf_core::Action::Join { seat });
-            }
+        // R9：换局只走核心的唯一入口；它保留 Board/Rules/max_days 和未退群座位，
+        // 清空上一局身份、历史、警长/投票/夜间状态，并回到 Lobby。
+        if self.state.reset_for_next_round().is_err() {
+            return;
         }
-        self.state = state;
-        let mut seats: Vec<Seat> = self.users.keys().copied().collect();
-        seats.extend(self.ai_seats.iter().copied());
-        seats.sort_unstable();
-        seats.dedup();
+        let kept: BTreeSet<Seat> = self
+            .state
+            .players()
+            .iter()
+            .filter(|player| !player.left)
+            .map(|player| player.seat)
+            .collect();
+        self.users.retain(|seat, _| kept.contains(seat));
+        self.ai_seats.retain(|seat| kept.contains(seat));
+        self.exempt
+            .retain(|user| self.users.values().any(|seated| seated == user));
+        // AI 座位没有 Telegram 用户，不进 VoiceEngine；只登记真人。
+        let seats: Vec<Seat> = self.users.keys().copied().collect();
         self.voice = VoiceEngine::new(seats).with_max_messages(self.max_messages);
         self.poll = None;
         self.board = None;
         self.warnings.clear();
         self.sheriff_hinted = false;
+        self.pending_voice.clear();
         // 上一局终局把所有真人禁言了；新大厅里必须全部放开，否则
         // `VoiceEngine` 记着「已解禁」而 Telegram 侧仍是禁言，玩家永远说不话。
-        // 只动记忆（`restore_all` 只给「记账为禁言中」的座位下发解禁），不会出现
-        // 「大厅两人同时可发言」——真正的解禁动作仍由随后的 `flush_after_action` 下发。
-        let chat = self.chat;
-        let users = &self.users;
-        let mut bridge = SeatBridge {
-            port: &mut self.port,
-            chat,
-            users,
-            exempt: &self.exempt,
-        };
-        self.voice.restore_all(&mut bridge);
+        // 新引擎的 `restore_all` 不认识「已禁言」的记忆（全是 true），是空操作；
+        // 必须主动下发恢复群默认权限。
+        let _ = self.restore_group_defaults();
+        // 旧局的快照只用于上面这一次恢复；下一局开局成功后会按新状态重新捕获。
+        self.voice_snapshots.clear();
+        self.snapshot_missing.clear();
     }
 
     /// 设置管理员入座策略（`admin_player_policy`）。
@@ -683,9 +1019,14 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 已开局、重复入座、座位越界或被占、大厅满、引擎拒绝时返回人话原因。
     pub fn join_as_player(&mut self, user: UserId, seat: Option<Seat>) -> Result<Seat, String> {
-        // 大厅、以及**终局之后的空档**都允许入座：否则打完一局后想换人的只能干等。
-        if !matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
-            return Err("本局已经开始，等下一局再来。".to_string());
+        // R9：核心只在 Lobby 接受 Join；Finished 必须先由管理员重开新局（`start`
+        // 会先调用 `reset_for_next_round`），不能往上一局残骸里补座。
+        if self.state.phase() != Phase::Lobby {
+            return Err(if self.state.phase() == Phase::Finished {
+                "本局已结束，请管理员先开下一局，再入座。".to_string()
+            } else {
+                "本局已经开始，等下一局再来。".to_string()
+            });
         }
         if let Some(existing) = self.seat_of(user) {
             return Err(format!("你已经在 {existing} 号座位上。"));
@@ -701,9 +1042,54 @@ impl<P: BotPort> Table<P> {
                 .ok_or_else(|| format!("大厅已满（{seats} 人）。"))?,
         };
         self.seat(seat, user).map_err(|err| err.zh().to_string())?;
-        // 「加入即默认禁言」：入座立刻收走文字权限（管理员豁免由 command_join 处理）。
-        if !self.exempt.contains(&user) {
-            self.port.restrict_text(self.chat, user, false);
+        // 大厅是自由发言场景：入座不再禁言。P10：入座即禁言与 Lobby 可发言
+        // 相互矛盾，统一以「大厅可发言、开局后才按阶段收权」为准。
+        Ok(seat)
+    }
+
+    /// 命令与深链共用的管理员入座入口：先按策略判定/完成后才登记豁免。
+    ///
+    /// 深链与群命令必须走到同一条路径，否则管理员可用深链绕过
+    /// `admin_player_policy = reject`（P11）。豁免只在**成功入座**后写入，
+    /// 入座失败不会留下幽灵豁免；入座成功后立刻回填群默认权限，避免沿用旧禁言。
+    ///
+    /// # Errors
+    /// 管理员策略拒绝、入座失败或已入座。
+    pub fn join_as_player_with_admin(
+        &mut self,
+        user: UserId,
+        seat: Option<Seat>,
+        is_admin: bool,
+    ) -> Result<Seat, String> {
+        if is_admin && self.admin_policy == AdminPlayerPolicy::Reject {
+            return Err("管理员默认不参与游戏（admin_player_policy = reject）。".to_string());
+        }
+        let seat = self.join_as_player(user, seat)?;
+        if is_admin {
+            self.exempt.insert(user);
+            self.known_users.insert(user);
+            // 管理员不能被 Bot 禁言；成功入座后把可能残留的限制放开。
+            if self.port.restore_voice(self.chat, user) {
+                self.pending_voice.remove(&user);
+            } else {
+                self.pending_voice.insert(user, true);
+            }
+        }
+        let joined = format!(
+            "已入座 {seat} 号。\n\
+             开局：私聊我发 /start（空位会自动由 AI 补齐，不用等满人）。\n\
+             群里会被禁言，轮到你发言时才解禁；身份看 /my，规则看 /rules。"
+        );
+        if self.port.send_private(user, &joined) {
+            self.note_dm(user);
+        } else {
+            self.port.send_text(
+                self.chat,
+                &format!(
+                    "⚠️ {seat} 号座位已入座，但该玩家还没私聊机器人：\
+                     请先私聊 Bot 发送 /start，否则开局收不到身份卡。"
+                ),
+            );
         }
         Ok(seat)
     }
@@ -883,14 +1269,35 @@ impl<P: BotPort> Table<P> {
         };
         match self.state.phase() {
             Phase::Night => {
-                let role = self.state.player(seat).map(|p| p.role);
-                if role == Some(Role::Wolf) {
+                let legal = self.state.legal_actions(seat);
+                // A10：不能用“直接回 OK”伪造成功；/pass 必须映射到核心真正接受的动作。
+                // 狼人的空刀保留专用动作（进入女巫解药段），其余夜间角色走通用 Pass。
+                if legal.iter().any(|action| {
+                    matches!(
+                        action,
+                        Action::WolfKill {
+                            seat: s,
+                            target: None
+                        } if *s == seat
+                    )
+                }) {
                     match self.act(None, Action::WolfKill { seat, target: None }) {
                         Ok(_) => CommandOutcome::Ok("已记录：狼队空刀。".to_string()),
                         Err(err) => CommandOutcome::Refused(err.zh()),
                     }
+                } else if legal
+                    .iter()
+                    .any(|action| matches!(action, Action::Pass { seat: s } if *s == seat))
+                {
+                    match self.act(None, Action::Pass { seat }) {
+                        Ok(_) => CommandOutcome::Ok("已记录：本轮不行动。".to_string()),
+                        Err(err) => CommandOutcome::Refused(err.zh()),
+                    }
                 } else {
-                    CommandOutcome::Ok("已记录：本轮不行动。".to_string())
+                    CommandOutcome::Refused(
+                        "当前夜段没有需要你放弃的行动（可能还没轮到你，或本局无需行动）。"
+                            .to_string(),
+                    )
                 }
             }
             Phase::LastWords | Phase::Dawn if self.state.pending_hunter() == Some(seat) => {
@@ -1069,35 +1476,41 @@ impl<P: BotPort> Table<P> {
         });
         // 当前阶段能做什么：只提示本人，绝不泄漏他人信息。
         let phase = self.state.phase();
-        let hint = match phase {
-            Phase::Night => match player.role {
-                Role::Wolf => Some("🌙 现在是夜晚：私聊 /kill 座位 选刀（可改）。".to_string()),
-                Role::Seer => Some("🌙 现在是夜晚：私聊 /check 座位 查验。".to_string()),
-                Role::Witch => {
-                    let knife = self
-                        .state
-                        .night()
-                        .knife
-                        .map_or_else(|| "狼人尚未落刀".to_string(), |t| format!("刀口：{t} 号"));
-                    Some(format!(
-                        "🌙 现在是夜晚：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶）；{knife}。"
-                    ))
-                }
-                Role::Guard => {
-                    Some("🌙 现在是夜晚：私聊 /guard 座位 守护（不能连守）。".to_string())
+        let hint = if !player.alive {
+            // 已出局玩家不再收到夜间行动/刀口等任何“当前可操作”提示（T1）。
+            None
+        } else {
+            match phase {
+                Phase::Night => match player.role {
+                    Role::Wolf => Some("🌙 现在是夜晚：私聊 /kill 座位 选刀（可改）。".to_string()),
+                    Role::Seer => Some("🌙 现在是夜晚：私聊 /check 座位 查验。".to_string()),
+                    Role::Witch => {
+                        let knife = self.state.night().knife.map_or_else(
+                            || "狼人尚未落刀".to_string(),
+                            |t| format!("刀口：{t} 号"),
+                        );
+                        Some(format!(
+                            "🌙 现在是夜晚：私聊 /save 救人 或 /poison 座位 毒人（同夜只能用一瓶）；{knife}。"
+                        ))
+                    }
+                    Role::Guard => {
+                        Some("🌙 现在是夜晚：私聊 /guard 座位 守护（不能连守）。".to_string())
+                    }
+                    _ => None,
+                },
+                Phase::Voting | Phase::PkVoting => Some(format!(
+                    "🗳 投票进行中：{}（群内本阶段禁言）。",
+                    self.vote_entry_hint()
+                )),
+                Phase::SheriffVoting => Some(format!(
+                    "🗳 上警投票进行中：{}（群内本阶段禁言）。",
+                    self.vote_entry_hint()
+                )),
+                Phase::SheriffRun => {
+                    Some("🎖 上警竞选：发 /sheriff 上警，再发一次 /sheriff 退水。".to_string())
                 }
                 _ => None,
-            },
-            Phase::Voting | Phase::PkVoting => {
-                Some("🗳 投票进行中：私聊 /vote 座位，或在群里点选项。".to_string())
             }
-            Phase::SheriffVoting => {
-                Some("🗳 上警投票进行中：私聊 /vote 座位，或在群里点选项。".to_string())
-            }
-            Phase::SheriffRun => {
-                Some("🎖 上警竞选：/sheriff 上警，/werewolf withdraw 退水。".to_string())
-            }
-            _ => None,
         };
         if let Some(hint) = hint {
             text.push('\n');
@@ -1109,17 +1522,17 @@ impl<P: BotPort> Table<P> {
         CommandOutcome::Ok(text)
     }
 
+    /// 当前投票实际可用的入口，供私聊提示使用；不能提示不存在的按钮。
+    fn vote_entry_hint(&self) -> &'static str {
+        match self.poll.as_ref() {
+            Some(poll) if poll.id != 0 => "私聊 /vote 座位，或直接在群里的投票消息中作答",
+            Some(_) => "私聊 /vote 座位，或点群里的投票按钮",
+            None => "私聊 /vote 座位",
+        }
+    }
+
     fn command_join(&mut self, user: UserId, is_admin: bool, seat: Option<Seat>) -> CommandOutcome {
-        if is_admin && self.admin_policy == AdminPlayerPolicy::Reject {
-            return CommandOutcome::Refused(
-                "管理员默认不参与游戏（admin_player_policy = reject）。".to_string(),
-            );
-        }
-        // 先登记豁免再入座：入座即禁言，管理员不能被 Bot 限制，必须跳过这次调用。
-        if is_admin {
-            self.exempt.insert(user);
-        }
-        match self.join_as_player(user, seat) {
+        match self.join_as_player_with_admin(user, seat, is_admin) {
             Ok(seat) => {
                 if is_admin {
                     self.port.send_private(
@@ -1127,26 +1540,6 @@ impl<P: BotPort> Table<P> {
                         "ℹ️ 你是群管理员/群主：Telegram 不允许 Bot 禁言管理员，\
                          本局你不会被禁言（发言窗口只作提示）。想体验完整禁言请用小号，\
                          或把 perm.admin_player_policy 设为 reject。",
-                    );
-                }
-                if self.port.send_private(
-                    user,
-                    &format!(
-                        "已入座 {seat} 号。\n\
-                             开局：私聊我发 /start（空位会自动由 AI 补齐，不用等满人）。\n\
-                             群里会被禁言，轮到你发言时才解禁；身份看 /my，规则看 /rules。"
-                    ),
-                ) {
-                    // 入座回执能发出去 = 私聊可达，直接记为预检通过（无需额外骚扰消息）。
-                    self.note_dm(user);
-                } else {
-                    // 用户还没私聊过 Bot：私聊发不进去，身份卡也会丢——在群里点名提示。
-                    self.port.send_text(
-                        self.chat,
-                        &format!(
-                            "⚠️ {seat} 号座位已入座，但该玩家还没私聊机器人：\
-                             请先私聊 Bot 发送 /start，否则开局收不到身份卡。"
-                        ),
                     );
                 }
                 CommandOutcome::Ok(format!("已入座 {seat} 号。"))
@@ -1170,6 +1563,7 @@ impl<P: BotPort> Table<P> {
             Ok(events) => {
                 self.release_voice(seat);
                 self.users.remove(&seat);
+                self.exempt.remove(&user);
                 self.flush_after_action(Some(&events));
                 CommandOutcome::Ok(format!("已离开 {seat} 号。"))
             }
@@ -1244,6 +1638,7 @@ impl<P: BotPort> Table<P> {
             Ok(events) => {
                 self.release_voice(seat);
                 self.users.remove(&seat);
+                self.exempt.remove(&user);
                 self.flush_after_action(Some(&events));
                 self.port
                     .send_private(user, &format!("你已被移出 {seat} 号座位。"));
@@ -1286,16 +1681,120 @@ impl<P: BotPort> Table<P> {
     ///
     /// 用于 Bot 崩溃/被踢/强杀后残留禁言的兜底；正常阶段推进不受影响。
     pub fn unlock_all(&mut self) -> usize {
-        let chat = self.chat;
-        let users = &self.users;
-        let voice = &mut self.voice;
-        let mut bridge = SeatBridge {
-            port: &mut self.port,
-            chat,
-            users,
-            exempt: &self.exempt,
+        self.restore_group_defaults()
+    }
+
+    fn capture_voice_snapshots(&mut self) {
+        if self.restore_mode != RestoreMode::Snapshot {
+            return;
+        }
+        self.voice_snapshots.clear();
+        self.snapshot_missing.clear();
+        let targets: Vec<UserId> = self
+            .users
+            .values()
+            .copied()
+            .filter(|user| !self.exempt.contains(user))
+            .collect();
+        for user in targets {
+            match self.port.capture_voice(self.chat, user) {
+                Some(snapshot) => {
+                    self.voice_snapshots.insert(user, snapshot);
+                }
+                None => {
+                    tracing::warn!(
+                        chat = self.chat,
+                        user,
+                        "开局前读取成员权限失败，快照缺失，按群默认权限降级"
+                    );
+                    self.snapshot_missing.insert(user);
+                }
+            }
+        }
+    }
+
+    /// 恢复一名用户的权限（R7）：豁免跳过；snapshot 模式按快照回填，缺失/失败降级群默认。
+    fn restore_user_voice(&mut self, user: UserId) -> bool {
+        if self.exempt.contains(&user) {
+            self.pending_voice.remove(&user);
+            return true;
+        }
+        let ok = match self.restore_mode {
+            RestoreMode::Snapshot => match self.voice_snapshots.get(&user).cloned() {
+                Some(snapshot) => self.port.restore_voice_snapshot(self.chat, user, &snapshot),
+                None => {
+                    tracing::warn!(
+                        chat = self.chat,
+                        user,
+                        "缺少开局前权限快照，按群默认权限降级"
+                    );
+                    self.snapshot_missing.insert(user);
+                    self.port.restore_voice(self.chat, user)
+                }
+            },
+            RestoreMode::ChatDefault => self.port.restore_voice(self.chat, user),
         };
-        voice.restore_all(&mut bridge)
+        if ok {
+            self.pending_voice.remove(&user);
+        } else {
+            self.pending_voice.insert(user, true);
+        }
+        ok
+    }
+
+    /// 真实权限兜底：给所有已知用户恢复开局前权限（或群默认），并重建 VoiceEngine 记忆。
+    ///
+    /// - `Finished`/大厅/`/unlock-all`/恢复首拍都走这里（P8/P9/P10）；
+    /// - 失败的用户记入 `pending_voice`，由 [`Table::retry_pending_voice`] 在后续 flush 重试；
+    /// - 管理员豁免用户跳过（Bot 无法限制群主/管理员）；
+    /// - `restore_mode=snapshot` 按开局前快照回填；没有快照的用户降级群默认并告警。
+    fn restore_group_defaults(&mut self) -> usize {
+        let users: BTreeSet<UserId> = self
+            .known_users
+            .iter()
+            .copied()
+            .chain(self.users.values().copied())
+            .chain(self.pending_voice.keys().copied())
+            .collect();
+        let mut restored = 0usize;
+        for user in users {
+            if self.restore_user_voice(user) {
+                restored += 1;
+            }
+        }
+        // 记忆整体归零：这些用户现在都是“可发言”，真正的阶段收权由后续
+        // `flush_after_action` / `reconcile_voice` 下发，不会在恢复首拍误禁。
+        self.voice = VoiceEngine::new(self.users.keys().copied().collect())
+            .with_max_messages(self.max_messages);
+        restored
+    }
+
+    /// 重试之前失败的权限恢复/放开（P8：失败留待办，下次 flush 重试）。
+    pub fn retry_pending_voice(&mut self) -> usize {
+        let pending = std::mem::take(&mut self.pending_voice);
+        let mut done = 0usize;
+        for (user, can_speak) in pending {
+            if self.exempt.contains(&user) {
+                continue;
+            }
+            let ok = if can_speak {
+                self.restore_user_voice(user)
+            } else {
+                self.port
+                    .restrict_voice(self.chat, user, false, self.unmute_scope)
+            };
+            if ok {
+                done += 1;
+            } else if !can_speak {
+                self.pending_voice.insert(user, can_speak);
+            }
+        }
+        done
+    }
+
+    /// 终局恢复：对所有已知玩家解除对局限制（P8）。
+    pub fn apply_finished_permissions(&mut self) -> usize {
+        self.restore_group_defaults()
     }
 
     /// 恢复态的**首拍**对齐：只解禁，不再重新禁言。
@@ -1307,28 +1806,8 @@ impl<P: BotPort> Table<P> {
     /// （阶段推进 / 下一条消息）重新收权——多放几秒的发言权，比永久禁言安全得多。
     #[must_use]
     pub fn release_all_on_restore(&mut self) -> usize {
-        let chat = self.chat;
-        let users = &self.users;
-        let voice = &mut self.voice;
-        // 记忆里没记过的座位 `restore_all` 不会碰，所以先按真实用户全量下发一次解禁，
-        // 再把 VoiceEngine 的记忆整体归零（`enter` 之后会按阶段收权）。
-        let mut released = 0usize;
-        for (seat, user) in users.iter() {
-            if self.exempt.contains(user) {
-                continue;
-            }
-            self.port.restrict_text(chat, *user, true);
-            released += 1;
-            let _ = seat;
-        }
-        let mut bridge = SeatBridge {
-            port: &mut self.port,
-            chat,
-            users,
-            exempt: &self.exempt,
-        };
-        voice.restore_all(&mut bridge);
-        released
+        // 记忆里没记过的座位 `restore_all` 不会碰，所以按真实用户全量下发恢复默认。
+        self.restore_group_defaults()
     }
 
     /// 按**真实状态**对齐禁言：toward-lock 一律禁言全部未豁免玩家（不论我们以为他们是什么状态），
@@ -1345,6 +1824,29 @@ impl<P: BotPort> Table<P> {
         let mut freed = 0usize;
         let phase = self.state.phase();
         let speaker = self.state.speaker();
+        if matches!(phase, Phase::Lobby | Phase::Finished) {
+            // 大厅/终局是“自由发言”场景：不是按阶段禁言，而是恢复群默认权限。
+            let mut restored = 0usize;
+            let targets: BTreeSet<UserId> = self
+                .known_users
+                .iter()
+                .copied()
+                .chain(users.values().copied())
+                .collect();
+            for user in targets {
+                if exempt.contains(&user) {
+                    self.pending_voice.remove(&user);
+                    continue;
+                }
+                if self.restore_user_voice(user) {
+                    restored += 1;
+                }
+            }
+            self.voice = VoiceEngine::new(users.keys().copied().collect())
+                .with_max_messages(self.max_messages);
+            return (0, restored);
+        }
+        let mut failed: BTreeSet<Seat> = BTreeSet::new();
         // 第一轮：把「不是当前发言人」的全部禁言（含记忆里以为已禁言的）；
         // 当前发言人按阶段规则解禁。这样任何残留限制都会被强制归一。
         for (seat, user) in &users {
@@ -1352,13 +1854,13 @@ impl<P: BotPort> Table<P> {
                 continue;
             }
             let can_speak = match phase {
-                Phase::Lobby => true,
                 Phase::LastWords
                 | Phase::Speaking
                 | Phase::PkSpeaking
                 | Phase::SheriffSpeech
                 | Phase::Badge => speaker == Some(*seat),
-                Phase::Finished
+                Phase::Lobby
+                | Phase::Finished
                 | Phase::Night
                 | Phase::Dawn
                 | Phase::Voting
@@ -1366,7 +1868,15 @@ impl<P: BotPort> Table<P> {
                 | Phase::SheriffRun
                 | Phase::SheriffVoting => false,
             };
-            self.port.restrict_text(chat, *user, can_speak);
+            let ok = self
+                .port
+                .restrict_voice(chat, *user, can_speak, self.unmute_scope);
+            if !ok {
+                failed.insert(*seat);
+                self.pending_voice.insert(*user, can_speak);
+            } else {
+                self.pending_voice.remove(user);
+            }
             if can_speak {
                 freed += 1;
             } else {
@@ -1374,12 +1884,7 @@ impl<P: BotPort> Table<P> {
             }
         }
         // VoiceEngine 的记忆跟着更新，避免下一轮重复下发。
-        let mut bridge = SeatBridge {
-            port: &mut self.port,
-            chat,
-            users: &self.users,
-            exempt: &self.exempt,
-        };
+        let mut bridge = MemoryBridge { failed: &failed };
         self.voice.enter(phase, speaker, &mut bridge);
         (muted, freed)
     }
@@ -1417,11 +1922,17 @@ impl<P: BotPort> Table<P> {
         } else {
             lines.push("⚠️ 管理员未入座：跳过禁言探测（不打扰群友）".to_string());
         }
-        let poll = self
-            .port
-            .create_poll(self.chat, "🩺 自检投票（立即关闭）", &["OK".to_string()]);
-        self.port.stop_poll(self.chat, poll);
-        lines.push(format!("✅ 投票创建 + 关闭：已发起（id {poll}）"));
+        let (poll, message) = self.port.create_poll_message(
+            self.chat,
+            "🩺 自检投票（立即关闭）",
+            &["OK".to_string()],
+        );
+        if poll != 0 {
+            self.port.stop_poll(self.chat, message);
+        }
+        lines.push(format!(
+            "✅ 投票创建 + 关闭：已发起（poll id {poll}，message id {message}）"
+        ));
         let _ = self.port.send_private(user, &lines.join("\n"));
         CommandOutcome::Ok("自检结果已私聊发送。".to_string())
     }
@@ -1432,6 +1943,44 @@ impl<P: BotPort> Table<P> {
         };
         if target.is_none() && !self.allow_abstain {
             return CommandOutcome::Refused("本局不允许弃票，请 /vote 座位。".to_string());
+        }
+        // 按钮/Poll 票箱开着时，私聊 `/vote` 也必须进同一个票箱：
+        // 否则关票时旧按钮票会覆盖刚下的命令票（P4/P5 的数据流一致性）。
+        if let Some(session) = self.poll.as_ref() {
+            let expected = session.session;
+            let Some(spec) = self.state.vote_spec_for(seat) else {
+                return CommandOutcome::Refused(
+                    "你当前没有投票资格（可能已出局、已退群、是上警候选人或是 PK 当事人）。"
+                        .to_string(),
+                );
+            };
+            if spec.session != expected {
+                return CommandOutcome::Refused("当前投票已过期，请等待新的投票。".to_string());
+            }
+            if let Some(t) = target {
+                if !spec.targets.contains(&t) {
+                    return CommandOutcome::Refused(format!("{t} 号不在本次投票候选里。"));
+                }
+            }
+            let Some(poll) = self.poll.as_mut() else {
+                return CommandOutcome::Refused("现在没有进行中的投票。".to_string());
+            };
+            let choices: Vec<usize> = match target {
+                Some(t) => match poll.plan.seats().iter().position(|s| *s == t) {
+                    Some(index) => vec![index],
+                    None => {
+                        return CommandOutcome::Refused(format!("{t} 号不在本次投票候选里。"));
+                    }
+                },
+                None => Vec::new(),
+            };
+            if poll.votes.record(seat, &choices, &poll.plan).is_none() {
+                return CommandOutcome::Refused("这张票无效。".to_string());
+            }
+            return CommandOutcome::Ok(match target {
+                Some(t) => format!("已投 {t} 号。"),
+                None => "已弃票。".to_string(),
+            });
         }
         match self.act(Some(seat), Action::Vote { seat, target }) {
             Ok(_) => CommandOutcome::Ok(match target {
@@ -1537,19 +2086,75 @@ impl<P: BotPort> Table<P> {
 
     /// 在当前阶段发起 Poll 投票；非投票阶段返回 `None`。
     pub fn open_poll(&mut self) -> Option<(PollId, PollPlan)> {
-        let plan = match self.state.phase() {
-            Phase::Voting => PollPlan::exile(&self.state.alive_seats(), self.state.day()),
-            Phase::SheriffVoting => PollPlan::sheriff(self.state.sheriff_candidates()),
-            Phase::PkVoting => PollPlan::pk(self.state.pk_candidates()),
-            _ => return None,
+        let spec = self.state.vote_spec()?;
+        let plan = match spec.kind {
+            VoteKind::Exile => PollPlan::exile(&spec.targets, spec.day),
+            VoteKind::Sheriff => PollPlan::sheriff(&spec.targets),
+            VoteKind::Pk => PollPlan::pk(&spec.targets),
         };
         if plan.is_empty() {
             return None;
         }
-        // 原生 Poll 最多 10 个选项；11+ 或强制按钮时改用内联按钮，计票走同一条 vote 路径。
+        // 一次投票只呈现一种入口：原生 Poll 或内联按钮。原生 Poll 最多 10 个选项；
+        // 11+、强制按钮或平台不支持 sendPoll 时才退回按钮。
         let use_poll = self.vote_mode != VoteMode::Buttons && plan.len() <= POLL_OPTION_LIMIT;
-        // 投票阶段的玩家大多处于禁言：**按钮永远发**（点按钮不需要发言权限），
-        // 原生 Poll 只是锦上添花；小接口/代理不支持 sendPoll 时也不会卡死。
+        let session = spec.session;
+        let round = self.round_no;
+        let mut poll_id = 0;
+        let mut message_id = 0;
+        let mut button_reason = None;
+        if use_poll {
+            let (id, message) =
+                self.port
+                    .create_poll_message(self.chat, plan.question(), &plan.labels());
+            if id != 0 && message != 0 {
+                poll_id = id;
+                message_id = message;
+            } else {
+                button_reason = Some(if self.vote_mode == VoteMode::Poll {
+                    "原生 Poll 创建失败（平台不接受投票）"
+                } else {
+                    "原生 Poll 不可用（平台不支持 sendPoll）"
+                });
+            }
+        } else if self.vote_mode == VoteMode::Buttons {
+            button_reason = Some("vote.mode=buttons");
+        } else {
+            button_reason = Some("候选超过 10（平台上限）");
+        }
+        if let Some(reason) = button_reason {
+            self.send_vote_buttons(&plan, session, round, reason);
+        }
+        tracing::info!(
+            chat = self.chat,
+            phase = ?self.state.phase(),
+            mode = ?self.vote_mode,
+            options = plan.len(),
+            use_poll,
+            native_poll = poll_id != 0,
+            "开启投票"
+        );
+        // 上一场 Poll 没关就覆盖会让群里那个投票永远可点、回票被静默丢弃。
+        // 停止原生投票必须用承载它的消息 id，不能用 poll id。
+        if let Some(old) = self.poll.take() {
+            if old.message_id != 0 {
+                self.port.stop_poll(self.chat, old.message_id);
+            }
+        }
+        self.poll = Some(PollSession {
+            id: poll_id,
+            message_id,
+            plan: plan.clone(),
+            votes: PollVotes::new(),
+            phase: spec.phase,
+            session: spec.session,
+            round_no: round,
+        });
+        Some((poll_id, plan))
+    }
+
+    /// 发送带按钮的投票提示；`reason` 说明为什么没有用原生 Poll，保证文案与实际一致。
+    fn send_vote_buttons(&mut self, plan: &PollPlan, session: u64, round: u64, reason: &str) {
         {
             let buttons: Vec<(String, String)> = plan
                 .seats()
@@ -1557,7 +2162,7 @@ impl<P: BotPort> Table<P> {
                 .map(|seat| {
                     (
                         format!("{seat} 号"),
-                        format!("{CALLBACK_PREFIX}{}:{seat}", self.chat),
+                        format!("{CALLBACK_PREFIX}{}:{seat}:{session}:{round}", self.chat),
                     )
                 })
                 .collect();
@@ -1567,58 +2172,36 @@ impl<P: BotPort> Table<P> {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let text = if self.vote_mode == VoteMode::Buttons {
-                format!(
-                    "🗳 {}（按 vote.mode=buttons 配置，点按钮投票或群里发 /vote 座位）\n可选：{seats_line}",
-                    plan.question()
-                )
-            } else if plan.len() > POLL_OPTION_LIMIT {
-                format!(
-                    "🗳 {}（候选超过 10，改用按钮投票或 /vote 座位；可重复点击改票）\n可选：{seats_line}",
-                    plan.question()
-                )
-            } else {
-                format!(
-                    "🗳 {}（点按钮或群里发 /vote 座位均可；可重复点击改票；消息被刷走就直接发 /vote 座位）\n可选：{seats_line}",
-                    plan.question()
-                )
-            };
+            let text = format!(
+                "🗳 {}（{reason}；请点下方按钮投票；群内本阶段禁言，按钮不可用时请私聊 Bot 发 /vote 座位；可重复点击改票）\n可选：{seats_line}",
+                plan.question()
+            );
             self.port.send_buttons(self.chat, &text, &buttons);
         }
-        tracing::info!(
-            chat = self.chat,
-            phase = ?self.state.phase(),
-            mode = ?self.vote_mode,
-            options = plan.len(),
-            use_poll,
-            "开启投票"
-        );
-        let id = if use_poll {
-            self.port
-                .create_poll(self.chat, plan.question(), &plan.labels())
-        } else {
-            // 按钮已在上面统一发出（见 use_poll 分支上方的 send_buttons）。
-            0
-        };
-        // 上一场 Poll 没关就覆盖会让群里那个按钮永远可点、回票被静默丢弃。
-        if let Some(old) = self.poll.take() {
-            if old.id != 0 {
-                self.port.stop_poll(self.chat, old.id);
-            }
-        }
-        self.poll = Some(PollSession {
-            id,
-            plan: plan.clone(),
-            votes: PollVotes::new(),
-            phase: self.state.phase(),
-        });
-        Some((id, plan))
     }
 
     /// 处理一次内联按钮点击：`target` 必须是当前选项表里的座位。
     ///
     /// 非法点击会私聊提示原因（不静默），合法点击覆盖该座位上一票。
-    pub fn record_button_vote(&mut self, user: UserId, target: Seat) -> bool {
+    ///
+    /// 直接调用（不带 callback 里的局次）按当前局次处理；Telegram 回调路径必须用
+    /// [`Table::record_button_vote_round`]，才能拒绝上一局残留的 `session=1` 按钮。
+    pub fn record_button_vote(&mut self, user: UserId, target: Seat, session: Option<u64>) -> bool {
+        let round = self.round_no;
+        self.record_button_vote_round(user, target, session, round)
+    }
+
+    /// 处理内联按钮点击，并校验 callback 携带的局次（P4）。
+    ///
+    /// 终局 `reset_for_next_round()` 会把核心 `vote_session` 重置为 0，因此第二局首票
+    /// 的 `session` 仍可能是 1；必须靠 `round_no` 区分上一局的旧按钮。
+    pub fn record_button_vote_round(
+        &mut self,
+        user: UserId,
+        target: Seat,
+        session: Option<u64>,
+        round: u64,
+    ) -> bool {
         let Some(seat) = self
             .users
             .iter()
@@ -1628,23 +2211,63 @@ impl<P: BotPort> Table<P> {
             let _ = self.port.send_private(user, "你还没入座，不能投票。");
             return false;
         };
-        let Some(session) = self.poll.as_mut() else {
+        let Some(expected) = session else {
+            let _ = self
+                .port
+                .send_private(user, "这张投票按钮已过期，请用当前投票的新按钮。");
+            return false;
+        };
+        if round != self.round_no {
+            let _ = self
+                .port
+                .send_private(user, "这张投票按钮已过期，请用当前投票的新按钮。");
+            return false;
+        }
+        let Some(spec) = self.state.vote_spec_for(seat) else {
+            let _ = self.port.send_private(
+                user,
+                "你当前没有投票资格（可能已出局、已退群、是上警候选人或是 PK 当事人）。",
+            );
+            return false;
+        };
+        if spec.session != expected {
+            let _ = self
+                .port
+                .send_private(user, "这张投票按钮已过期，请用当前投票的新按钮。");
+            return false;
+        }
+        let Some(poll) = self.poll.as_mut() else {
             let _ = self.port.send_private(user, "现在没有进行中的投票。");
             return false;
         };
-        if !session.plan.seats().contains(&target) {
+        if poll.id != 0 {
+            let _ = self.port.send_private(
+                user,
+                "本轮使用原生投票，请直接在群里的投票消息中作答；按钮已失效。",
+            );
+            return false;
+        }
+        if poll.session != expected {
+            let _ = self
+                .port
+                .send_private(user, "这张投票按钮已过期，请用当前投票的新按钮。");
+            return false;
+        }
+        if poll.round_no != round || poll.phase != spec.phase {
+            let _ = self
+                .port
+                .send_private(user, "这张投票按钮已过期，请用当前投票的新按钮。");
+            return false;
+        }
+        if !spec.targets.contains(&target) || !poll.plan.seats().contains(&target) {
             self.port
                 .send_private(user, &format!("{target} 号不在本次投票候选里。"));
             return false;
         }
-        let Some(index) = session.plan.seats().iter().position(|s| *s == target) else {
+        let Some(index) = poll.plan.seats().iter().position(|s| *s == target) else {
             return false;
         };
-        if session
-            .votes
-            .record(seat, &[index], &session.plan)
-            .is_some()
-        {
+        if poll.votes.record(seat, &[index], &poll.plan).is_some() {
             let _ = self.port.send_private(
                 user,
                 &format!("已记录你的票：{target} 号（可再次点击改票）。"),
@@ -1658,16 +2281,38 @@ impl<P: BotPort> Table<P> {
     }
 
     /// 处理一条 `PollAnswer`；返回是否被接受（非法选项/无进行中的投票 → `false`）。
-    pub fn record_poll_answer(&mut self, user: UserId, choices: &[usize]) -> bool {
+    pub fn record_poll_answer(&mut self, poll_id: PollId, user: UserId, choices: &[usize]) -> bool {
         let Some(seat) = self
             .users
             .iter()
             .find(|(_, u)| **u == user)
             .map(|(s, _)| *s)
         else {
+            let _ = self.port.send_private(user, "你还没入座，不能投票。");
             return false;
         };
-        self.record_poll_answer_seat(seat, choices)
+        // 先确定本次选项对应的目标，用于私聊回执（Telegram 没有每票的 toast）。
+        let target = self.poll.as_ref().and_then(|poll| {
+            if choices.len() == 1 {
+                poll.plan.seat_at(choices[0])
+            } else {
+                None
+            }
+        });
+        let accepted = self.record_poll_answer_seat(seat, choices, Some(poll_id));
+        let text = if accepted {
+            if choices.is_empty() {
+                "已记录：你投了弃票（可在投票中改票）。".to_string()
+            } else if let Some(target) = target {
+                format!("已记录你的票：{target} 号（可在投票中改票）。")
+            } else {
+                "已记录你的投票。".to_string()
+            }
+        } else {
+            "投票未记录：本轮投票已结束、这张票已过期，或你没有投票资格/选项无效。".to_string()
+        };
+        let _ = self.port.send_private(user, &text);
+        accepted
     }
 
     /// 当前投票的候选座位（没有进行中的投票 → `None`）。
@@ -1677,16 +2322,53 @@ impl<P: BotPort> Table<P> {
     }
 
     /// 按**座位**记票（AI 座位没有 Telegram 用户，走这条）。
-    pub fn record_poll_answer_seat(&mut self, seat: Seat, choices: &[usize]) -> bool {
-        let phase = self.state.phase();
-        let Some(session) = self.poll.as_mut() else {
+    pub fn record_poll_answer_seat(
+        &mut self,
+        seat: Seat,
+        choices: &[usize],
+        poll_id: Option<PollId>,
+    ) -> bool {
+        let Some(spec) = self.state.vote_spec_for(seat) else {
             return false;
         };
-        // 上一阶段残留的按钮点回来：票属于旧场，直接丢弃。
-        if session.phase != phase {
+        if choices.is_empty() && !spec.allow_abstain {
             return false;
         }
-        session.votes.record(seat, choices, &session.plan).is_some()
+        let Some(poll_id_state) = self.poll.as_ref().map(|poll| (poll.id, poll.session)) else {
+            return false;
+        };
+        if self
+            .poll
+            .as_ref()
+            .is_some_and(|poll| poll.round_no != self.round_no)
+        {
+            return false;
+        }
+        if poll_id_state.1 != spec.session {
+            return false;
+        }
+        let Some(poll) = self.poll.as_mut() else {
+            return false;
+        };
+        if poll.phase != spec.phase {
+            return false;
+        }
+        if let Some(poll_id) = poll_id {
+            if poll.id == 0 || poll.id != poll_id {
+                return false;
+            }
+        }
+        let accepted = poll.votes.record(seat, choices, &poll.plan).is_some();
+        if accepted {
+            self.record_effect(TableEffect::Vote {
+                seat,
+                choices: choices.to_vec(),
+                poll_id: (poll_id_state.0 != 0).then_some(poll_id_state.0),
+                session: poll_id_state.1,
+                round_no: self.round_no,
+            });
+        }
+        accepted
     }
 
     /// 当前是否有进行中的投票。
@@ -1700,8 +2382,8 @@ impl<P: BotPort> Table<P> {
     /// 丢弃残留投票（不发结算、不推进阶段）：阶段已切换时用。
     pub fn abort_poll(&mut self) {
         if let Some(session) = self.poll.take() {
-            if session.id != 0 {
-                self.port.stop_poll(self.chat, session.id);
+            if session.message_id != 0 {
+                self.port.stop_poll(self.chat, session.message_id);
             }
         }
     }
@@ -1711,17 +2393,33 @@ impl<P: BotPort> Table<P> {
     /// # Errors
     /// 没有进行中的投票，或引擎拒绝某一张票/结算。
     pub fn close_poll(&mut self) -> Result<Vec<GameEvent>, GameError> {
-        let Some(session) = self.poll.take() else {
+        let Some(session) = self.poll.as_ref() else {
             return Err(GameError::StalePhase {
                 expected: Phase::Voting,
                 actual: self.state.phase(),
             });
         };
-        if session.id != 0 {
-            self.port.stop_poll(self.chat, session.id);
+        let Some(current) = self.state.vote_spec() else {
+            return Err(GameError::StalePhase {
+                expected: Phase::Voting,
+                actual: self.state.phase(),
+            });
+        };
+        if session.session != current.session {
+            return Err(GameError::StalePoll {
+                expected: session.session,
+                actual: current.session,
+            });
         }
         let votes = session.votes.to_votes();
-        if !votes.is_empty() {
+        let tuples: Vec<(Seat, Option<Seat>)> =
+            votes.iter().map(|vote| (vote.seat, vote.target)).collect();
+        // P5：先用核心的原子关票一次完成「校验 → 写票 → 推进（失败自动回滚）」，
+        // 成功之后才公示票型并停 Poll。任何失败都不会先公告再翻车。
+        self.state.validate_votes(&tuples)?;
+        let text = if votes.is_empty() {
+            None
+        } else {
             // 按钮票没有 Poll 记录，这里补一条公开的小结（R14：投票不保密）。
             let detail: Vec<String> = votes
                 .iter()
@@ -1730,23 +2428,29 @@ impl<P: BotPort> Table<P> {
                     None => format!("{}→弃", vote.seat),
                 })
                 .collect();
-            let text = format!("投票结果：{}", detail.join("、"));
-            self.port.send_text(self.chat, &text);
+            Some(format!("投票结果：{}", detail.join("、")))
+        };
+        let events = self.state.close_poll_for(session.session, &tuples)?;
+        let session = self.poll.take().expect("poll checked above");
+        if session.message_id != 0 {
+            self.port.stop_poll(self.chat, session.message_id);
         }
-        for vote in votes {
-            self.act(
-                None,
-                Action::Vote {
-                    seat: vote.seat,
-                    target: vote.target,
-                },
-            )?;
+        if !votes.is_empty() {
+            if let Some(text) = text {
+                self.port.send_text(self.chat, &text);
+            }
         }
-        self.act(None, Action::Advance)
+        self.flush_after_action(Some(&events));
+        Ok(events)
     }
 
     /// 处理一条群消息：按当前发言权与配额决定放行/删除。
-    pub fn on_group_message(&mut self, user: UserId, message: MessageId) -> HandleMessage {
+    pub fn on_group_message(
+        &mut self,
+        user: UserId,
+        message: MessageId,
+        kind: GroupMessageKind,
+    ) -> HandleMessage {
         let seat = self
             .users
             .iter()
@@ -1759,6 +2463,32 @@ impl<P: BotPort> Table<P> {
         if self.exempt.contains(&user) {
             // 管理员玩家：Bot 无权禁言，也不做撤回（否则等于单向处罚）。
             return HandleMessage::Allowed { remaining: None };
+        }
+        if matches!(self.state.phase(), Phase::Lobby | Phase::Finished) {
+            // 大厅/终局是自由发言：不套用发言矩阵（VoiceEngine 在 Lobby 不设 current）。
+            return HandleMessage::Allowed { remaining: None };
+        }
+        let text_candidate = match kind {
+            GroupMessageKind::Text => true,
+            GroupMessageKind::Caption => self.unmute_scope == UnmuteScope::TextMedia,
+            GroupMessageKind::Media
+            | GroupMessageKind::Sticker
+            | GroupMessageKind::Poll
+            | GroupMessageKind::Other => false,
+        };
+        if !text_candidate && self.voice.current() == Some(seat) {
+            let count = self.warnings.entry(seat).or_insert(0);
+            *count += 1;
+            let warnings = *count;
+            let (chat, user) = (self.chat, user);
+            if self.enforce_delete {
+                self.port.delete_message(chat, message);
+            }
+            let _ = self.port.send_private(
+                user,
+                "本阶段只允许文字发言，媒体/贴纸/投票不计入发言配额，消息已处理。",
+            );
+            return HandleMessage::NonText { warnings };
         }
         match self.voice.on_message(seat) {
             MessageVerdict::Allowed { remaining } => HandleMessage::Allowed { remaining },
@@ -1831,23 +2561,44 @@ impl<P: BotPort> Table<P> {
             );
         }
         let phase = self.state.phase();
-        if !matches!(phase, Phase::Voting | Phase::PkVoting) {
+        let keep_poll = self.poll.as_ref().is_some_and(|session| {
+            self.state
+                .vote_spec()
+                .is_some_and(|spec| spec.session == session.session)
+        });
+        if !keep_poll {
             // 阶段被抢跑离开投票（自爆/提前关票等）：先把还在 Telegram 里的
             // 原生投票关掉，避免群友对着一个「已失效」的投票继续点。
             if let Some(session) = self.poll.take() {
-                if session.id != 0 {
-                    self.port.stop_poll(self.chat, session.id);
+                if session.message_id != 0 {
+                    self.port.stop_poll(self.chat, session.message_id);
                 }
             }
         }
         let speaker = self.state.speaker();
-        let mut bridge = SeatBridge {
-            port: &mut self.port,
-            chat: self.chat,
-            users: &self.users,
-            exempt: &self.exempt,
-        };
-        self.voice.enter(phase, speaker, &mut bridge);
+        if matches!(phase, Phase::Lobby | Phase::Finished) {
+            // Lobby 自由发言；Finished 恢复群默认权限（P8/P10）。
+            self.restore_group_defaults();
+        } else {
+            let _ = self.retry_pending_voice();
+            let mut bridge = SeatBridge {
+                port: &mut self.port,
+                chat: self.chat,
+                users: &self.users,
+                exempt: &self.exempt,
+                scope: self.unmute_scope,
+            };
+            self.voice.enter(phase, speaker, &mut bridge);
+            // VoiceEngine 下发失败的座位留待办，下一次 flush 再试（成功才会销账）。
+            let stuck: Vec<(Seat, bool)> = self.voice.stuck().to_vec();
+            for (seat, want) in stuck {
+                if let Some(user) = self.users.get(&seat).copied() {
+                    if !self.exempt.contains(&user) {
+                        self.pending_voice.insert(user, want);
+                    }
+                }
+            }
+        }
         // 警长竞选阶段全员禁言，文本命令发不出去：发一次内联按钮（点按钮不需要发言权限）。
         if phase == Phase::SheriffRun {
             if !self.sheriff_hinted {
@@ -1896,7 +2647,7 @@ impl<P: BotPort> Table<P> {
                     .state
                     .players()
                     .iter()
-                    .filter(|p| p.role == Role::Wolf)
+                    .filter(|p| p.role == Role::Wolf && p.alive && !p.left)
                     .filter_map(|p| self.users.get(&p.seat).copied())
                     .collect();
                 let mut delivered = false;
@@ -1914,14 +2665,19 @@ mod poll_regression_tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct NullBot;
+    struct NullBot {
+        private: Vec<UserId>,
+        texts: Vec<String>,
+    }
 
     impl BotPort for NullBot {
-        fn send_text(&mut self, _chat: ChatId, _text: &str) -> Option<MessageId> {
+        fn send_text(&mut self, _chat: ChatId, text: &str) -> Option<MessageId> {
+            self.texts.push(text.to_string());
             Some(1)
         }
 
-        fn send_private(&mut self, _user: UserId, _text: &str) -> bool {
+        fn send_private(&mut self, user: UserId, _text: &str) -> bool {
+            self.private.push(user);
             true
         }
 
@@ -1942,17 +2698,103 @@ mod poll_regression_tests {
     fn stale_poll_from_previous_phase_is_detected_and_aborted() {
         // 回归：警长选举残留票会让 poll_open() 在白天投票阶段仍为真，
         // 新阶段就不开票了（群里只剩一句「请投票」而没有按钮）。
-        let mut table: Table<NullBot> =
-            Table::new(werewolf_core::by_id("six").expect("six"), 99, -100, NullBot);
+        let mut table: Table<NullBot> = Table::new(
+            werewolf_core::by_id("six").expect("six"),
+            99,
+            -100,
+            NullBot::default(),
+        );
         table.poll = Some(PollSession {
             id: 0,
+            message_id: 0,
             plan: PollPlan::sheriff(&[1]),
             votes: PollVotes::new(),
             phase: werewolf_core::Phase::SheriffVoting,
+            session: 0,
+            round_no: 0,
         });
         assert!(table.poll_open());
         assert!(!table.poll_in_phase(werewolf_core::Phase::Voting));
         table.abort_poll();
         assert!(!table.poll_open(), "abort 后必须清空");
+    }
+
+    #[test]
+    fn wolves_event_skips_dead_and_left_wolves() {
+        let mut table: Table<NullBot> = Table::new(
+            werewolf_core::by_id("nine").expect("nine"),
+            99,
+            -100,
+            NullBot::default(),
+        );
+        for seat in 1..=9 {
+            table.seat(seat, 1000 + UserId::from(seat)).expect("入座");
+        }
+        table.start(7).expect("开局");
+        let wolf = table
+            .state()
+            .players()
+            .iter()
+            .find(|p| p.role == Role::Wolf)
+            .map(|p| p.seat)
+            .expect("有狼");
+        table
+            .act(None, Action::Leave { seat: wolf })
+            .expect("狼退群");
+        assert!(!table.state().player(wolf).expect("玩家").alive);
+        table.port_mut().private.clear();
+        let delivered = table.route(&GameEvent::new(
+            999,
+            "night",
+            Visibility::Wolves,
+            "狼人请行动",
+        ));
+        assert!(delivered, "仍应有存活狼收到行动提示");
+        assert!(
+            !table.port().private.contains(&(1000 + UserId::from(wolf))),
+            "已出局/退群狼人不得收到狼队夜间私聊"
+        );
+        let alive_wolves = table
+            .state()
+            .players()
+            .iter()
+            .filter(|p| p.role == Role::Wolf && p.alive && !p.left)
+            .count();
+        assert_eq!(table.port().private.len(), alive_wolves);
+    }
+
+    #[test]
+    fn failed_close_poll_does_not_announce_or_drop_the_ballot_box() {
+        let mut table: Table<NullBot> = Table::new(
+            werewolf_core::by_id("nine").expect("nine"),
+            99,
+            -100,
+            NullBot::default(),
+        );
+        for seat in 1..=9 {
+            table.seat(seat, 1000 + UserId::from(seat)).expect("入座");
+        }
+        table.start(7).expect("开局");
+        let mut guard = 0;
+        while table.state().phase() != werewolf_core::Phase::Voting {
+            table
+                .act(None, werewolf_core::Action::Advance)
+                .expect("推进到投票");
+            guard += 1;
+            assert!(guard < 40);
+        }
+        table.open_poll().expect("开票");
+        // 模拟票箱与核心会话失配：close_poll 必须失败且不产生“投票结果”公告。
+        table.poll.as_mut().expect("poll").session += 1;
+        let before = table.port().texts.len();
+        assert!(table.close_poll().is_err());
+        assert!(
+            table.port().texts[before..]
+                .iter()
+                .all(|text| !text.contains("投票结果")),
+            "关票失败前不得先发结果: {:?}",
+            &table.port().texts[before..]
+        );
+        assert!(table.poll_open(), "失败时票箱不能被清空");
     }
 }

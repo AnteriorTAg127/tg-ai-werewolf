@@ -51,6 +51,15 @@ fn sheriff_command_poll_and_board() {
         guard += 1;
         assert!(guard < 20, "phase={:?}", table.state().phase());
     }
+    let hint = match table.run_command(user_of(1), false, "/my") {
+        CommandOutcome::Ok(text) => text,
+        other => panic!("/my 应返回上警提示：{other:?}"),
+    };
+    assert!(hint.contains("/sheriff"), "上警提示应指向真实命令：{hint}");
+    assert!(
+        !hint.contains("withdraw"),
+        "不能宣传不存在的 /withdraw：{hint}"
+    );
 
     assert!(matches!(
         table.run_command(user_of(2), false, "/sheriff"),
@@ -77,12 +86,28 @@ fn sheriff_command_poll_and_board() {
     ));
     assert_eq!(table.state().phase(), Phase::SheriffVoting);
 
-    let (_, plan) = table.open_poll().expect("选举 Poll");
+    let (poll_id, plan) = table.open_poll().expect("选举 Poll");
     assert_eq!(plan.seats(), [2, 3]);
     // 候选人不能投票，选票只能投候选人：只有非候选人参投。
+    let session = table.state().vote_spec().expect("竞选规则").session;
     let target = plan.seats().iter().position(|s| *s == 2).expect("2 号选项");
+    assert!(
+        !table.record_poll_answer(poll_id, user_of(2), &[target]),
+        "上警候选人不能投上警票"
+    );
+    assert!(
+        !table.record_button_vote(user_of(2), 3, Some(session)),
+        "上警候选人点按钮也不能投上警票"
+    );
+    // P3：上警投票期间私聊 /vote 不能把已经打开的按钮票箱关掉。
+    assert!(matches!(
+        table.run_command(user_of(1), false, "/vote 2"),
+        CommandOutcome::Ok(_)
+    ));
+    assert!(table.poll_open(), "上警投票期间 /vote 后票箱必须仍在");
+    assert_eq!(table.current_votes(), vec![(1, 2)]);
     for seat in [1, 4, 5, 6, 7, 8, 9] {
-        assert!(table.record_poll_answer(user_of(seat), &[target]));
+        assert!(table.record_poll_answer(poll_id, user_of(seat), &[target]));
     }
     table.close_poll().expect("开票");
     assert_eq!(table.state().sheriff(), Some(2));

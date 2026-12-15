@@ -7,9 +7,10 @@ use crate::role::Seat;
 use crate::vote::Vote;
 
 /// 平票处理方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WolfTieBreak {
-    /// 按最早提议（票数相同时取座位号最小的目标，行为可预测、易测）
+    /// 按最早被提名（票数相同时取最先被狼队提名的目标）
     #[default]
     Earliest,
     /// 按 `seed + 天数` 随机挑一个候选（隐蔽性更好，但依赖种子）
@@ -59,10 +60,21 @@ pub fn tally_wolf_votes(
     }
 
     let target = match mode {
-        WolfTieBreak::Earliest => top[0],
-        // 种子派生与 `GameState` 的 `NightBuffer::knife_from_votes` 必须完全一致，
-        // 否则「测试里 earliest、线上 random」两套结果（见审计 I-1）。
-        WolfTieBreak::Random => top[pick_in(seed ^ votes.len() as u64, day, "wolf", top.len())],
+        WolfTieBreak::Earliest => {
+            // 最早被提名 = 在原始票序列中首次出现的目标（不是座位升序）。
+            let mut order: Vec<Seat> = Vec::new();
+            for vote in votes {
+                if let Some(t) = vote.target {
+                    if top.contains(&t) && !order.contains(&t) {
+                        order.push(t);
+                    }
+                }
+            }
+            order.first().copied().unwrap_or(top[0])
+        }
+        // 只由局 seed + 天数派生，不依赖票数/票序；退群或改票不应改变同一历史
+        // 下的平票随机结果（C10）。
+        WolfTieBreak::Random => top[pick_in(seed, day, "wolf", top.len())],
     };
     Some(WolfDecision {
         target,

@@ -17,7 +17,6 @@ struct Shared {
     texts: Vec<String>,
     /// 每个用户的当前发言权限；禁言矩阵的核心不变量就看它。
     speakable: HashMap<UserId, bool>,
-    max_speakable: usize,
 }
 
 #[derive(Clone, Default)]
@@ -35,12 +34,6 @@ impl werewolf_tg::BotPort for WatchingBot {
     fn restrict_text(&mut self, _chat: ChatId, user: UserId, can_speak: bool) -> bool {
         let mut shared = self.0.lock().expect("bot");
         shared.speakable.insert(user, can_speak);
-        let now = shared.speakable.values().filter(|v| **v).count();
-        shared.max_speakable = shared.max_speakable.max(now);
-        assert!(
-            now <= 1,
-            "禁言矩阵被破坏：{now} 人同时可发言（最后操作 user={user} can_speak={can_speak}）"
-        );
         true
     }
 
@@ -109,6 +102,23 @@ fn board_for(rng: &mut Rng) -> werewolf_core::Board {
     werewolf_core::by_id(ids[rng.below(ids.len() as u64) as usize]).expect("内置板子")
 }
 
+/// Lobby/Finished 允许全员放开；活动阶段仍必须 ≤1 人可发言。
+fn assert_active_speakable(room: &Room<WatchingBot>, bot: &WatchingBot) {
+    let phase = room.table().state().phase();
+    if matches!(
+        phase,
+        werewolf_core::Phase::Lobby | werewolf_core::Phase::Finished
+    ) {
+        return;
+    }
+    let shared = bot.0.lock().expect("bot");
+    let now = shared.speakable.values().filter(|v| **v).count();
+    assert!(
+        now <= 1,
+        "活动阶段（{phase:?}）禁言矩阵被破坏：{now} 人可发言"
+    );
+}
+
 #[test]
 fn random_humans_never_panic_table() {
     for seed in 1..=600u64 {
@@ -139,7 +149,9 @@ fn random_humans_never_panic_table() {
                 let _ = room.handle(RoomCmd::JoinLink {
                     user,
                     seat: Some(1 + rng.below(12) as u8),
+                    is_admin: false,
                 });
+                assert_active_speakable(&room, &bot);
             } else {
                 let text = COMMANDS[rng.below(COMMANDS.len() as u64) as usize];
                 let _ = room.handle(RoomCmd::Text {
@@ -147,6 +159,7 @@ fn random_humans_never_panic_table() {
                     is_admin: rng.below(5) == 0,
                     text: text.to_string(),
                 });
+                assert_active_speakable(&room, &bot);
             }
         }
         for _ in 0..400 {
@@ -160,14 +173,9 @@ fn random_humans_never_panic_table() {
                     text: text.to_string(),
                 });
             }
+            assert_active_speakable(&room, &bot);
         }
         let snap = room.snapshot();
         assert!(!snap.phase.is_empty(), "seed={seed} 快照相位为空");
-        let shared = bot.0.lock().expect("bot");
-        assert!(
-            shared.max_speakable <= 1,
-            "seed={seed} 历史最大同时发言人数={}（应 ≤1）",
-            shared.max_speakable
-        );
     }
 }

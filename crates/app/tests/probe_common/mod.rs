@@ -165,6 +165,27 @@ pub fn room_with(
     (room, bot)
 }
 
+/// 6 个真人入座、关闭 AI 补位的房间：Night 停在真实计时窗口，不会被 AI 自动推进。
+pub fn human_room(
+    board_id: &str,
+    chat: ChatId,
+    timings: Timings,
+) -> (Room<RecordingBot>, RecordingBot) {
+    let (mut room, bot) = room_with(board_id, chat, timings, None, false, 0, false);
+    let seats = board(board_id).seats();
+    for seat in 1..=seats {
+        let user = 7000 + i64::from(seat);
+        let reply = room.handle(RoomCmd::JoinLink {
+            user,
+            seat: Some(seat),
+            is_admin: false,
+        });
+        assert!(reply.is_some(), "入座 {seat} 应有回执");
+        room.table_mut().note_dm(user);
+    }
+    (room, bot)
+}
+
 /// 常用组合：6 人板 + 内存库 + AI 补位（不启用演示局）。
 pub fn six_room(chat: ChatId) -> (Room<RecordingBot>, RecordingBot, Arc<Store>) {
     let store = Arc::new(Store::open_in_memory().expect("store"));

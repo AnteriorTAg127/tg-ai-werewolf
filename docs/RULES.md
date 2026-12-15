@@ -141,7 +141,7 @@
 
 要点：
 1. **只对入座玩家生效**，群里其他成员全程不受影响。
-2. 解禁只给「发文字」权限，媒体/贴纸/投票仍禁止，防止刷屏与借投票搞事。
+2. 默认仅给「发文字」权限；`perm.unmute_scope=text_media` 时才允许图片/贴纸等媒体，投票权限始终不授予，防止刷屏与借投票搞事。媒体消息同样受发言资格与配额约束。
 3. 局终按开局快照（或群默认权限）还原，Bot 无法「清除」个体权限，属平台限制。
 4. Bot 无法限制群管理员；管理员入座受 `perm.admin_player_policy` 约束。
 
@@ -152,7 +152,7 @@
 | 环节 | 默认 | 配置键 |
 |---|---|---|
 | 单人发言 | 120 s / 3 条 | `speech.duration_sec`、`speech.max_messages_per_turn` |
-| 夜间行动 | 120 s | `night.action_timeout_sec` |
+| 夜间行动 | 60 s（每个夜段独立计时） | `night.action_timeout_sec` |
 | 投票 | 120 s（剩 30 s 提醒） | `vote.duration_sec`、`vote.announce_countdown_at` |
 | 遗言 | 120 s | `last_words.duration_sec` |
 | 入座确认（点深链） | 15 min | 固定 |

@@ -93,6 +93,14 @@ fn run_groups(group_count: usize, budget: Duration) {
                 vote_mode: werewolf_tg::VoteMode::default(),
                 ai: None,
                 sheriff: None,
+                last_words_enabled: true,
+                first_night_words: true,
+                wolf_tie_break: werewolf_core::WolfTieBreak::default(),
+                seer_no_repeat: true,
+                idiot_reveal_enabled: true,
+                unmute_scope: werewolf_tg::UnmuteScope::TextOnly,
+                restore_mode: werewolf_tg::RestoreMode::ChatDefault,
+                language: "zh-CN".to_string(),
             },
         );
         for user in 1..=6 {

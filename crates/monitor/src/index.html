@@ -122,6 +122,7 @@ main{min-width:0;padding:22px clamp(14px,3vw,34px) 40px}
 }
 .btn:hover{background:var(--panel2);border-color:color-mix(in oklab,var(--acc) 35%,var(--line))}
 .btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.6;cursor:progress;transform:none}
 .btn.primary{background:var(--acc);border-color:var(--acc);color:var(--accFg)}
 .btn.primary:hover{background:var(--acc2)}
 .btn.ghost{background:transparent}
@@ -189,6 +190,8 @@ main{min-width:0;padding:22px clamp(14px,3vw,34px) 40px}
 .seat:hover{transform:translateY(-1px);border-color:color-mix(in oklab,var(--acc) 40%,var(--line))}
 .seat.empty{opacity:.55;cursor:default;border-style:dashed;background:transparent}
 .seat.empty:hover{transform:none;border-color:var(--line)}
+.seat.ai{border-color:color-mix(in oklab,var(--acc) 38%,var(--line));background:color-mix(in oklab,var(--accSoft) 30%,var(--panel2))}
+.seat.ai .nicks{color:var(--acc);font-weight:650}
 .seat.dead{background:color-mix(in oklab,var(--panel3) 70%,var(--panel));}
 .seat.dead::after{content:"";position:absolute;inset:0;border-radius:16px;background:repeating-linear-gradient(135deg,color-mix(in oklab,var(--bad) 6%,transparent) 0 8px,transparent 8px 16px);pointer-events:none}
 .seat .top{display:flex;align-items:center;justify-content:space-between;gap:4px}
@@ -268,12 +271,15 @@ details.rawwrap summary{cursor:pointer;padding:12px 16px;font-size:13px;font-wei
 .steps .n{width:22px;height:22px;border-radius:7px;background:var(--panel3);display:grid;place-items:center;font-size:12px;font-weight:750;color:var(--fg)}
 code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--panel3);padding:1px 6px;border-radius:6px;border:1px solid var(--line2)}
 
-.dialog{position:fixed;inset:0;display:grid;place-items:center;background:color-mix(in oklab,#000 55%,transparent);padding:20px;z-index:50}
+.dialog{position:fixed;inset:0;width:auto;height:auto;max-width:none;max-height:none;margin:0;border:0;display:grid;place-items:center;background:color-mix(in oklab,#000 55%,transparent);padding:20px;overflow:auto;z-index:50}
 .dialog:not([open]){display:none}
 .dialog::backdrop{background:transparent}
-.dialog .box{width:min(440px,100%);background:var(--raise);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--shadow);display:grid;gap:12px}
+.dialog .box{width:min(520px,100%);max-width:100%;min-width:0;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow:auto;background:var(--raise);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--shadow);display:grid;gap:12px}
+.dialog .box.wide{width:min(760px,100%)}
+.dialog .box > *{min-width:0}
 .dialog h3{margin:0;font-size:16px}
 .dialog input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:inherit;font:inherit}
+.dialog .pre,.dialog pre{margin:0;padding:12px 14px;border:1px solid var(--line2);border-radius:12px;background:var(--panel2);color:var(--fg);font:12.5px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;tab-size:2;max-height:55vh;overflow:auto;-webkit-overflow-scrolling:touch}
 .dialog .row{display:flex;gap:8px;justify-content:flex-end}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--raise);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:12px;padding:10px 14px;font-size:13px;z-index:60;opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(-4px)}
@@ -574,11 +580,23 @@ const PHASE_TONE = {
   sheriff_voting:"day", badge:"day", hunter_shoot:"day", lobby:"lobby", finished:"over"
 };
 const BOARD_ZH = { six:"6 人快速局", nine:"9 人标准局", twelve:"12 人进阶局", twelve_guard:"12 人守卫局" };
+const BOARD_SEATS = { six:6, nine:9, twelve:12, twelve_guard:12 };
 const VIS_LABEL = { public:"公开", seat:"私聊", wolves:"狼队", judge:"法官" };
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const setText = (node, t) => { node.textContent = t == null ? "" : String(t); };
 const parseJson = (s, fb) => { try { return s ? JSON.parse(s) : fb; } catch { return fb; } };
+const errText = (e) => (e && e.message ? e.message : String(e || "未知错误"));
+// ai_seats 在快照里是 JSON 数组（`[3,5]`）；也兼容对象形式，便于详情接口直接透传。
+function seatSet(value) {
+  let v = value;
+  if (typeof v === "string") v = parseJson(v, []);
+  const out = new Set();
+  const add = (x) => { const n = Number(x); if (Number.isInteger(n) && n > 0) out.add(n); };
+  if (Array.isArray(v)) v.forEach(add);
+  else if (v && typeof v === "object") Object.keys(v).forEach((k) => { if (v[k]) add(k); });
+  return out;
+}
 const fmtClock = (sec) => {
   if (sec == null) return "—";
   const v = Math.max(0, Math.ceil(sec));
@@ -611,7 +629,9 @@ const state = {
   scope: "active", replay: null,
   token: "", games: [], current: null, detail: null, events: [], maxSeq: 0,
   vis: "all", q: "", follow: true, fails: 0, promptsLoaded: false,
-  remaining: null, deadline: null, phase: "", sse: null, sseRetry: 0, poll: 0, toast: 0
+  remaining: null, deadline: null, phase: "", sse: null, sseRetry: 0, poll: 0, toast: 0,
+  refreshPromise: null, pollPromise: null, detailPromise: null, detailGen: 0, detailAt: 0,
+  viewKey: "", rawKey: ""
 };
 
 const store = {
@@ -659,11 +679,13 @@ function gidLabel(g) {
 }
 
 function selectGame(id) {
-  if (String(id) === String(state.current)) { refresh(); return; }
+  if (String(id) === String(state.current)) { pull(); return; }
   state.current = String(id);
   state.events = []; state.maxSeq = 0; state.replay = null;
+  state.detail = null; state.viewKey = ""; state.rawKey = "";
+  state.detailGen++; state.detailPromise = null; state.detailAt = 0;
   closeStream();
-  refresh();
+  pull({ queue: true });
 }
 
 function renderGames() {
@@ -681,7 +703,8 @@ function renderGames() {
     pill.append(el("span", "dot"), document.createTextNode(PHASE_ZH[g.phase] || g.phase || "—"));
     row.append(pill);
     const users = parseJson(g.users, {});
-    const total = Object.keys(users).length || 9;
+    const aiSeats = seatSet(g.ai_seats);
+    const total = new Set([...Object.keys(users).map(Number), ...aiSeats]).size || 9;
     const alive = parseJson(g.alive, []);
     const aliveN = Array.isArray(alive) && alive.length ? alive.length : null;
     const sub = el("div", "sub");
@@ -718,11 +741,12 @@ function renderHeader(snap, detail) {
   setText($("hero-gid"), gidLabel(curGame || { game_id: snap.game_id }));
   setText($("hero-board"), BOARD_ZH[snap.board_id] || snap.board_id || "—");
   const users = parseJson(snap.users, {}), alive = parseJson(snap.alive, []);
-  const total = Math.max(Object.keys(users).length, alive.length);
+  const aiSeats = new Set([...seatSet(snap.ai_seats), ...seatSet(detail && detail.ai_seats)]);
+  const total = new Set([...Object.keys(users).map(Number), ...aiSeats, ...alive.map(Number)]).size;
   setText($("s-phase"), PHASE_ZH[phase] || phase);
   setText($("s-alive"), alive.length ? String(alive.length) : "—");
   setText($("s-alive-sub"), total ? "共 " + total + " 席" : "—");
-  setText($("s-dead"), total ? String(Math.max(0, total - alive.length)) : "—");
+  setText($("s-dead"), total && phase !== "lobby" ? String(Math.max(0, total - alive.length)) : "—");
   setText($("day-sub"), "第 " + (snap.day ?? 0) + " 天 / 共 " + (snap.max_days ?? "—") + " 天");
   setText($("s-sheriff"), snap.sheriff ? snap.sheriff + " 号" : "无");
   const votes = parseJson(snap.votes, []);
@@ -734,26 +758,29 @@ function renderHeader(snap, detail) {
 }
 
 /* ---------- 席位 ---------- */
-function renderSeats(snap) {
+function renderSeats(snap, detail) {
   const users = parseJson(snap.users, {}), roles = parseJson(snap.roles, {});
   const aliveArr = parseJson(snap.alive, []);
-  const alive = new Set(aliveArr);
+  const alive = new Set(aliveArr.map(Number));
   const votes = parseJson(snap.votes, []);
-  const seats = Math.max(9, ...Object.keys(users).map(Number), ...aliveArr, ...Object.keys(roles).map(Number));
+  const aiSeats = new Set([...seatSet(snap.ai_seats), ...seatSet(detail && detail.ai_seats)]);
+  const occupied = new Set([...Object.keys(users).map(Number), ...aliveArr.map(Number), ...aiSeats]);
+  const seats = Math.max(Number(BOARD_SEATS[snap.board_id]) || 9, ...occupied, ...Object.keys(roles).map(Number));
   const got = new Map();
   for (const v of votes) if (Array.isArray(v)) got.set(Number(v[1]), (got.get(Number(v[1])) || 0) + 1);
   const box = $("seats"); box.replaceChildren();
   for (let s = 1; s <= seats; s++) {
     const uid = users[String(s)];
     const role = roles[String(s)];
-    const known = uid != null;
+    const isAi = aiSeats.has(s);
+    const known = uid != null || isAi;
     const dead = known && aliveArr.length ? !alive.has(s) : false;
-    const node = el("div", "seat" + (known ? "" : " empty") + (dead ? " dead" : ""));
+    const node = el("div", "seat" + (known ? "" : " empty") + (dead ? " dead" : "") + (isAi ? " ai" : ""));
     node.dataset.testid = "seat"; node.dataset.seat = String(s);
     if (known) {
       node.tabIndex = 0; node.setAttribute("role", "button");
-      node.setAttribute("aria-label", s + " 号" + (role ? " " + role : "") + (dead ? " 已出局" : ""));
-      const open = () => seatDrill(s, role);
+      node.setAttribute("aria-label", s + " 号" + (isAi ? " AI 机器人" : "") + (role ? " " + role : "") + (dead ? " 已出局" : ""));
+      const open = () => seatDrill(s, role, isAi);
       node.addEventListener("click", open);
       node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     }
@@ -765,10 +792,12 @@ function renderSeats(snap) {
       const chip = el("span", "role", role);
       chip.style.color = tone[0]; chip.style.background = tone[1];
       node.append(chip);
-    } else if (known) node.append(el("span", "tagline", role ? "身份已隐藏" : "身份未知"));
+    } else if (isAi) node.append(el("span", "tagline", "AI 机器人"));
+    else if (known) node.append(el("span", "tagline", role ? "身份已隐藏" : "身份未知"));
     else node.append(el("span", "tagline", "空位"));
-    node.append(el("div", "nicks", known ? "uid " + uid : ""));
+    node.append(el("div", "nicks", isAi ? "AI / 机器人" : (known ? "uid " + uid : "")));
     const tags = el("div", "tags");
+    if (isAi) tags.append(el("span", "chip ai", "AI"));
     if (String(snap.sheriff) === String(s)) tags.append(el("span", "chip crown", "警长"));
     if (dead) tags.append(el("span", "chip dead", "出局"));
     node.append(tags);
@@ -857,18 +886,32 @@ function renderTimeline(follow) {
 }
 
 /* ---------- 详情/拉取 ---------- */
-async function loadEvents(from) {
-  const d = await api("/api/games/" + encodeURIComponent(state.current) + "/replay?from=" + from);
-  state.events = d.events || [];
+async function loadEvents(from, gameId) {
+  const id = gameId != null ? gameId : state.current;
+  if (!id) return false;
+  const d = await api("/api/games/" + encodeURIComponent(id) + "/replay?from=" + from);
+  if (String(state.current) !== String(id)) return false;
+  const incoming = d.events || [];
+  if (Number(from) <= 1) {
+    state.events = incoming;
+  } else {
+    // 增量回放只返回 from 之后的事件，必须合并而不是覆盖（SSE 可能已经推进了 maxSeq）。
+    const seen = new Set(state.events.map((row) => row.seq));
+    for (const row of incoming) {
+      if (!seen.has(row.seq)) { state.events.push(row); seen.add(row.seq); }
+    }
+    state.events.sort((a, b) => a.seq - b.seq);
+  }
   state.maxSeq = state.events.length ? state.events[state.events.length - 1].seq : 0;
   if (state.replay != null && state.replay > state.maxSeq) state.replay = state.maxSeq;
   if (state.paintReplay) state.paintReplay();
+  return true;
 }
 function pct(n, d) { return d > 0 ? Math.round((n / d) * 100) : 0; }
 function openStatsDialog() {
   const st = state.stats || {};
   const dlg = $("dlg"); dlg.replaceChildren();
-  const box = el("div", "box");
+  const box = el("div", "box wide");
   const h = el("h3", null, "历史统计详情"); h.id = "dlg-title"; box.append(h);
   const total = st.finished || 0;
   const table = (titleTxt, head, rows) => {
@@ -921,79 +964,184 @@ async function loadStats() {
   } catch { $("stats-card").hidden = true; }
 }
 
-async function refresh() {
-  try {
-    const h = await api("/healthz");
-    state.adminEnabled = !!h.admin;
-    setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
-    $("ai-hint").hidden = !!h.ai_key;
-    // 后端只给「还有几条禁言欠账」这个数字；明细（群/用户）要鉴权后的 /api/mutes 才有。
-    const pending = Number(h.mutes_pending) || 0;
-    $("mutes-hint").hidden = pending === 0;
-    setText($("mutes-count"), String(pending));
-    const ml = $("mutes-list");
-    ml.replaceChildren();
-    if (pending > 0) ml.append(el("div", "", "还有 " + pending + " 条禁言未解除：重启后会自动补，或到设置里手动解锁"));
-    setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
-    loadStats();
-    state.games = await api("/api/games" + (state.scope === "all" ? "?scope=all" : ""));
-    renderGames();
-    $("dot").className = "dot"; setText($("conn"), "在线");
-    hideBanner();
-    if (!state.games.length) { showEmpty(true); showGame(false); showLocked(false); return; }
-    showEmpty(false);
-    const want = new URLSearchParams(location.search).get("game");
-    if (want && state.games.some((g) => String(g.game_id) === String(want))) state.current = want;
-    if (!state.current || !state.games.some((g) => String(g.game_id) === String(state.current))) {
-      state.current = String(state.games[0].game_id);
-    }
-    // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
-  const reveal = state.rolesVisible && state.revealed === true;
-  const d = await api("/api/games/" + encodeURIComponent(state.current) + (reveal ? "?reveal=1" : ""));
-    state.detail = d;
-    await loadEvents(1);
-    showLocked(false); showGame(true);
-    renderHeader(d.snapshot || {}, d);
-    renderSeats(d.snapshot || {});
-    renderVotes(d.snapshot || {});
-    renderPhases(d.snapshot || {});
-    renderTimeline(true);
-    $("raw").textContent = JSON.stringify({ detail: d, events: state.events.map((r) => r.payload) }, null, 2);
-    if (state.promptsLoaded) loadPrompts();
-    // SSE 只跟着「当前是哪一局」走：每 3s 拉一次详情时不再重建长连接
-    // （旧实现每轮都 close+new 一个 EventSource，等于把长连接当轮询用）。
-    if (!new URLSearchParams(location.search).has("nosse") && !state.sse) openStream();
-    schedulePoll();
-  } catch (e) { handleError(e); }
+function applyHealth(h) {
+  state.adminEnabled = !!h.admin;
+  setText($("service-line"), "服务 " + (h.status || "?") + " · v" + (h.version || "—"));
+  $("ai-hint").hidden = !!h.ai_key;
+  // 后端只给「还有几条禁言欠账」这个数字；明细（群/用户）要鉴权后的 /api/mutes 才有。
+  const pending = Number(h.mutes_pending) || 0;
+  $("mutes-hint").hidden = pending === 0;
+  setText($("mutes-count"), String(pending));
+  const ml = $("mutes-list");
+  ml.replaceChildren();
+  if (pending > 0) ml.append(el("div", "", "还有 " + pending + " 条禁言未解除：重启后会自动补，或到设置里手动解锁"));
+  setText($("foot-meta"), "v" + (h.version || "—") + " · 运行 " + fmtUptime(h.uptime_sec));
+  loadStats();
 }
 
-async function poll() {
-  try {
-    await fetchDetail();
-    state.fails = 0;
-  } catch (e) { handleError(e); }
-  schedulePoll();
+// 只有这些内容变化时才重建 DOM；remaining_sec 每秒变化只走 paintClock。
+function viewKeyOf(snap, detail) {
+  const s = snap || {};
+  return [
+    s.game_id ?? "", s.board_id ?? "", s.phase ?? "", s.day ?? "", s.max_days ?? "",
+    s.sheriff ?? "", s.winner ?? "", s.deadline_at ?? "", s.users ?? "", s.alive ?? "",
+    s.roles ?? "", s.votes ?? "", s.ai_seats ?? "", state.rolesVisible ? "1" : "0",
+    state.adminEnabled ? "1" : "0", detail && detail.remaining_sec != null ? "1" : "0"
+  ].join("\u0001");
+}
+
+function paintDetail(detail, opts = {}) {
+  const snap = detail.snapshot || {};
+  const key = viewKeyOf(snap, detail);
+  const changed = key !== state.viewKey;
+  let eventsChanged = !!opts.eventsChanged;
+  if (changed || opts.force) {
+    state.viewKey = key;
+    renderHeader(snap, detail);
+    renderSeats(snap, detail);
+    renderVotes(snap);
+    renderPhases(snap);
+    eventsChanged = true;
+  } else {
+    state.phase = snap.phase || state.phase;
+    state.remaining = detail.remaining_sec != null ? detail.remaining_sec : null;
+    state.deadline = snap.deadline_at || null;
+    paintClock();
+  }
+  if (eventsChanged) renderTimeline(true);
+  const rawKey = key + "\u0001" + (detail.events ?? "") + "\u0001" + (detail.traces ?? "") + "\u0001" + state.maxSeq + "\u0001" + state.events.length;
+  if (opts.force || rawKey !== state.rawKey) {
+    state.rawKey = rawKey;
+    $("raw").textContent = JSON.stringify({ detail, events: state.events.map((row) => row.payload) }, null, 2);
+  }
+}
+
+async function refresh(opts) {
+  if (state.refreshPromise) {
+    if (opts && opts.queue) return state.refreshPromise.catch(() => {}).then(() => refresh());
+    return state.refreshPromise;
+  }
+  clearTimeout(state.poll);
+  const p = (async () => {
+    try {
+      await doRefresh();
+      state.fails = 0;
+    } finally {
+      if (state.refreshPromise === p) state.refreshPromise = null;
+      schedulePoll();
+    }
+  })();
+  state.refreshPromise = p;
+  return p;
+}
+function pull(opts) { return refresh(opts).catch(handleError); }
+
+async function doRefresh() {
+  const [h, games] = await Promise.all([
+    api("/healthz"),
+    api("/api/games" + (state.scope === "all" ? "?scope=all" : ""))
+  ]);
+  applyHealth(h);
+  state.games = games || [];
+  renderGames();
+  $("dot").className = "dot"; setText($("conn"), "在线");
+  hideBanner();
+  if (!state.games.length) {
+    showEmpty(true); showGame(false); showLocked(false);
+    state.current = null; state.detail = null; state.events = []; state.maxSeq = 0;
+    state.replay = null; state.remaining = null; state.deadline = null;
+    state.viewKey = ""; state.rawKey = "";
+    state.detailGen++; state.detailPromise = null; state.detailAt = 0;
+    closeStream();
+    return;
+  }
+  showEmpty(false);
+  const previous = state.current == null ? null : String(state.current);
+  const want = new URLSearchParams(location.search).get("game");
+  if (want && state.games.some((g) => String(g.game_id) === String(want))) state.current = want;
+  if (!state.current || !state.games.some((g) => String(g.game_id) === String(state.current))) {
+    state.current = String(state.games[0].game_id);
+  }
+  const gameId = String(state.current);
+  if (previous !== gameId) {
+    state.events = []; state.maxSeq = 0; state.replay = null;
+    state.detail = null; state.viewKey = ""; state.rawKey = "";
+    state.detailGen++; state.detailPromise = null; state.detailAt = 0;
+    closeStream();
+  }
+  // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
+  const reveal = state.rolesVisible && state.revealed === true;
+  const d = await api("/api/games/" + encodeURIComponent(gameId) + (reveal ? "?reveal=1" : ""));
+  if (String(state.current) !== gameId || reveal !== (state.rolesVisible && state.revealed === true)) return;
+  state.detailGen++; state.detailPromise = null;
+  await loadEvents(1, gameId);
+  if (String(state.current) !== gameId || reveal !== (state.rolesVisible && state.revealed === true)) return;
+  state.detail = d;
+  state.detailAt = Date.now();
+  showLocked(false); showGame(true);
+  state.viewKey = ""; state.rawKey = "";
+  paintDetail(d, { force: true, eventsChanged: true });
+  if (state.promptsLoaded) loadPrompts();
+  // SSE 只跟着「当前是哪一局」走：每 3s 拉一次详情时不再重建长连接
+  // （旧实现每轮都 close+new 一个 EventSource，等于把长连接当轮询用）。
+  if (!new URLSearchParams(location.search).has("nosse") && !state.sse) openStream();
+}
+
+function poll() {
+  if (state.pollPromise) return state.pollPromise;
+  const p = (async () => {
+    const dlg = $("dlg");
+    if (document.hidden || (dlg && dlg.open)) return;
+    try {
+      if (state.refreshPromise) { await state.refreshPromise.catch(() => {}); return; }
+      await fetchDetail();
+      state.fails = 0;
+    } catch (e) { handleError(e); }
+  })();
+  state.pollPromise = p;
+  p.then(() => {
+    if (state.pollPromise === p) state.pollPromise = null;
+    schedulePoll();
+  }, () => {
+    if (state.pollPromise === p) state.pollPromise = null;
+    schedulePoll();
+  });
+  return p;
 }
 function schedulePoll() {
   clearTimeout(state.poll);
   const wait = state.fails ? Math.min(15000, 2000 * Math.pow(2, Math.min(state.fails, 3))) : 3000;
   state.poll = setTimeout(poll, wait);
 }
-async function fetchDetail() {
+async function fetchDetail(opts = {}) {
   if (!state.current) return;
+  const gameId = String(state.current);
+  if (!opts.force) {
+    if (state.detailPromise) return state.detailPromise;
+    // 节流：刷新按钮刚拉完详情后，紧接着的轮询不再重复打同一个接口。
+    if (Date.now() - state.detailAt < 2000) return;
+  }
   // 身份/票型只在操作员主动点了「显示身份」之后才向服务端要（`?reveal=1`）。
   const reveal = state.rolesVisible && state.revealed === true;
-  const d = await api("/api/games/" + encodeURIComponent(state.current) + (reveal ? "?reveal=1" : ""));
-  const prev = state.detail;
-  state.detail = d;
-  if (d.events > state.maxSeq) await loadEvents(state.maxSeq + 1);
-  renderHeader(d.snapshot || {}, d);
-  renderSeats(d.snapshot || {});
-  renderVotes(d.snapshot || {});
-  renderPhases(d.snapshot || {});
-  renderTimeline(true);
-  $("raw").textContent = JSON.stringify({ detail: d, events: state.events.map((r) => r.payload) }, null, 2);
-  if (!prev || prev.events !== d.events) lastNew = Date.now();
+  const gen = ++state.detailGen;
+  const p = (async () => {
+    const d = await api("/api/games/" + encodeURIComponent(gameId) + (reveal ? "?reveal=1" : ""));
+    if (String(state.current) !== gameId || gen !== state.detailGen) return;
+    if (reveal !== (state.rolesVisible && state.revealed === true)) return;
+    state.detailAt = Date.now();
+    state.detail = d;
+    let eventsChanged = false;
+    if (d.events > state.maxSeq) eventsChanged = await loadEvents(state.maxSeq + 1, gameId);
+    if (String(state.current) !== gameId || gen !== state.detailGen) return;
+    paintDetail(d, { eventsChanged, force: !!opts.force });
+  })();
+  state.detailPromise = p;
+  p.then(() => {
+    if (state.detailPromise === p) state.detailPromise = null;
+  }, () => {
+    if (state.detailPromise === p) state.detailPromise = null;
+  });
+  return p;
 }
 
 /* ---------- SSE ---------- */
@@ -1020,7 +1168,6 @@ function openStream() {
       if (row.seq <= state.maxSeq) return;
       state.events.push(row); state.maxSeq = row.seq;
       renderTimeline(true);
-      lastNew = Date.now();
       $("live").textContent = payload.text || "";
     } catch {}
   });
@@ -1033,7 +1180,7 @@ function openStream() {
       paintClock();
     } catch {}
   });
-  src.addEventListener("done", () => { src.close(); state.sse = null; refresh(); });
+  src.addEventListener("done", () => { src.close(); state.sse = null; pull(); });
   state.sse = src;
 }
 function closeStream() {
@@ -1092,21 +1239,22 @@ async function loadPrompts() {
 }
 
 /* ---------- 座位钻取 ---------- */
-function seatDrill(seat, role) {
+function seatDrill(seat, role, isAi) {
   const lines = (state.events || []).map(normalizeEvent).filter((ev) => {
     if (ev.vis === "public" || ev.vis === "judge") return true;
     if (ev.vis === "seat") return ev.seat == null ? false : Number(ev.seat) === Number(seat);
     return false;
   }).slice(-200).map((ev) => "#" + ev.seq + "  " + ev.text);
-  openDialog("座位 " + seat + (role ? " · " + role : ""), lines.length ? lines : ["（暂无该座位可见事件）"]);
+  const title = "座位 " + seat + (isAi ? " · AI 机器人" : "") + (role ? " · " + role : "");
+  openDialog(title, lines.length ? lines : ["（暂无该座位可见事件）"], { wide: true });
 }
 
 /* ---------- 对话框 ---------- */
-function openDialog(title, lines) {
+function openDialog(title, lines, opts = {}) {
   const dlg = $("dlg"); dlg.replaceChildren();
-  const box = el("div", "box");
+  const box = el("div", "box" + (opts.wide ? " wide" : ""));
   const h = el("h3", null, title); h.id = "dlg-title"; box.append(h);
-  const pre = document.createElement("pre"); pre.className = "pre"; pre.style.maxHeight = "55vh";
+  const pre = document.createElement("pre"); pre.className = "pre";
   pre.textContent = (lines || []).join("\n"); box.append(pre);
   const row = el("div", "row");
   const close = el("button", "btn primary", "关闭"); close.addEventListener("click", () => dlg.close()); row.append(close);
@@ -1125,17 +1273,42 @@ function askToken() {
   save.addEventListener("click", () => {
     state.token = input.value.trim(); store.token = state.token;
     state.current = null; state.games = []; state.detail = null; state.events = [];
-    state.promptsLoaded = false; closeStream(); dlg.close(); refresh();
+    state.maxSeq = 0; state.viewKey = ""; state.rawKey = "";
+    state.detailGen++; state.detailPromise = null; state.detailAt = 0;
+    state.promptsLoaded = false; closeStream(); dlg.close(); pull({ queue: true });
   });
   const forget = el("button", "btn", "忘记");
-  forget.addEventListener("click", () => { state.token = ""; store.token = ""; dlg.close(); refresh(); });
+  forget.addEventListener("click", () => {
+    state.token = ""; store.token = ""; dlg.close();
+    state.current = null; state.detail = null; state.events = []; state.maxSeq = 0;
+    state.viewKey = ""; state.rawKey = ""; state.detailGen++; state.detailPromise = null; state.detailAt = 0;
+    pull({ queue: true });
+  });
   row.append(forget, save); box.append(row); dlg.append(box); dlg.showModal();
   setTimeout(() => input.focus(), 20);
 }
 
 /* ---------- 绑定 ---------- */
 function bind() {
-  $("refresh").addEventListener("click", () => { refresh(); toast("已刷新"); });
+  const refreshBtn = $("refresh");
+  refreshBtn.addEventListener("click", async () => {
+    if (refreshBtn.disabled) return;
+    const label = refreshBtn.textContent;
+    refreshBtn.disabled = true;
+    refreshBtn.setAttribute("aria-busy", "true");
+    refreshBtn.textContent = "刷新中…";
+    try {
+      await refresh();
+      toast("已刷新");
+    } catch (e) {
+      handleError(e);
+      toast(e instanceof AuthError ? "需要访问令牌" : "刷新失败：" + errText(e));
+    } finally {
+      refreshBtn.disabled = false;
+      refreshBtn.removeAttribute("aria-busy");
+      refreshBtn.textContent = label;
+    }
+  });
   $("copy-review").addEventListener("click", async () => {
     const rows = (state.events || []).map(normalizeEvent).filter(visible);
     if (!rows.length) { toast("还没有事件可复制"); return; }
@@ -1160,7 +1333,11 @@ function bind() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ action, seat: seat ?? null }),
       });
-      if (r.status === 202) { toast("已下发：" + action); setTimeout(refresh, 400); }
+      if (r.status === 202) {
+        // 管理操作只是投递到房间的异步命令，202 不代表已经执行完成。
+        toast("已提交，等待房间处理");
+        setTimeout(() => { pull({ queue: true }); }, 400);
+      }
       else { toast("操作失败：" + (await r.text()).slice(0, 80)); }
     } catch (e) { toast("操作失败：" + (e.message || e)); }
   };
@@ -1243,7 +1420,7 @@ function bind() {
     try { await navigator.clipboard.writeText(url); toast("链接已复制（含令牌）"); }
     catch { openDialog("复制链接", [url]); }
   });
-  $("banner-retry").addEventListener("click", () => { state.fails = 0; refresh(); });
+  $("banner-retry").addEventListener("click", () => { state.fails = 0; pull(); });
   $("tl-search").addEventListener("input", (e) => { state.q = e.target.value; renderTimeline(false); });
   $("tl-follow").addEventListener("change", (e) => { state.follow = e.target.checked; });
   const filters = $("tl-filters");
@@ -1259,11 +1436,11 @@ function bind() {
   }
   document.addEventListener("keydown", (e) => {
     if (e.target.matches("input,textarea,select")) return;
-    if (e.key === "r" || e.key === "R") refresh();
+    if (e.key === "r" || e.key === "R") pull();
     if (e.key === "/") { e.preventDefault(); $("tl-search").focus(); }
   });
   window.addEventListener("beforeunload", closeStream);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pull(); });
 }
 
 function bindScopeToggle() {
@@ -1271,8 +1448,8 @@ function bindScopeToggle() {
     $("scope-active").setAttribute("aria-pressed", String(state.scope === "active"));
     $("scope-all").setAttribute("aria-pressed", String(state.scope === "all"));
   };
-  $("scope-active").addEventListener("click", () => { state.scope = "active"; paint(); refresh(); });
-  $("scope-all").addEventListener("click", () => { state.scope = "all"; paint(); refresh(); });
+  $("scope-active").addEventListener("click", () => { state.scope = "active"; paint(); pull({ queue: true }); });
+  $("scope-all").addEventListener("click", () => { state.scope = "all"; paint(); pull({ queue: true }); });
   paint();
 }
 
@@ -1322,9 +1499,16 @@ function bindRolesToggle() {
     }
     state.rolesVisible = next;
     if (!next) state.revealed = false;
+    // 隐藏身份要立即生效：不等网络回来，先把本地缓存里的身份/票型抹掉。
+    if (!next && state.detail && state.detail.snapshot) {
+      delete state.detail.snapshot.roles;
+      delete state.detail.snapshot.votes;
+    }
     store.rolesVisible = next;
     paint();
-    fetchDetail();
+    // 本地立即重绘（隐藏身份不等网络）；随后强制拉一次带权限判断的详情。
+    if (state.detail) paintDetail(state.detail, { force: true });
+    fetchDetail({ force: true }).catch(handleError);
   });
   paint();
 }
@@ -1337,7 +1521,7 @@ function boot() {
   if (tk) { store.token = tk; history.replaceState(null, "", location.pathname); }
   state.token = store.token;
   applyTheme(); bind(); bindRolesToggle(); bindScopeToggle(); bindReplay(); paintClock();
-  refresh();
+  pull();
 }
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});

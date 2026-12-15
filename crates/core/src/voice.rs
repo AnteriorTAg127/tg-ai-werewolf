@@ -6,8 +6,9 @@
 //!
 //! 1. 只有**入座玩家**会被改权限，未入座群友永远不被触碰；
 //! 2. 任何阶段都**不调用** `setChatPermissions`（整群禁言），只做逐人限制；
-//! 3. 限制是持久的（不设 `until_date`），解禁只给「发文字」，媒体/贴纸/投票保持禁止；
-//! 4. 局终**保持禁言**——「默认禁言」是产品前提；整局收尾的放行由管理员 `/unlock-all` 显式触发。
+//! 3. 限制是持久的（不设 `until_date`）；引擎只表达“当前能否发言”，具体权限位
+//!    （仅文字/媒体范围）与终局恢复方式由上层 `ChatPort` 实现；
+//! 4. 大厅与终局都放开文字权限（P8/P10）；局终由管理员 `/unlock-all` 只作为兜底。
 
 use crate::phase::Phase;
 use crate::role::Seat;
@@ -126,14 +127,13 @@ impl VoiceEngine {
 
     /// 按阶段应用矩阵（幂等：状态没变化就不调平台接口）。
     ///
-    /// - `Lobby`：不动任何权限；
+    /// - `Lobby` / `Finished`：入座玩家全部放开文字权限；
     /// - `Night` / `Dawn` / `Voting` / `PkVoting`：入座玩家全部禁言；
     /// - `LastWords` / `Speaking` / `PkSpeaking`：只放行 `speaker`；
-    /// - `Finished`：入座玩家全部禁言（与「默认禁言」一致；需要放行时由管理员 `/unlock-all`）。
+    /// - `Finished`：解除限制，让玩家在下一局大厅/群聊里能正常说话。
     pub fn enter<C: ChatPort>(&mut self, phase: Phase, speaker: Option<Seat>, port: &mut C) {
         let target: Vec<(Seat, bool)> = match phase {
-            Phase::Lobby => return,
-            Phase::Finished => self.seats.iter().map(|s| (*s, false)).collect(),
+            Phase::Lobby | Phase::Finished => self.seats.iter().map(|s| (*s, true)).collect(),
             Phase::Night
             | Phase::Dawn
             | Phase::Voting
@@ -203,11 +203,17 @@ impl VoiceEngine {
     pub fn restore_all<C: ChatPort>(&mut self, port: &mut C) -> usize {
         let mut released = 0;
         for i in 0..self.state.len() {
-            if !self.state[i].1 {
-                // 成功才销账簿；失败保留「仍被禁」的记忆，下次纠偏再试。
-                if port.set_text_voice(self.state[i].0, true) {
-                    self.state[i].1 = true;
-                    released += 1;
+            // P10：不能因为记忆里是 true 就跳过——平台侧可能仍是禁言。
+            // 对每个已知座位强制下发 true，成功才记账。
+            if port.set_text_voice(self.state[i].0, true) {
+                self.state[i].1 = true;
+                self.stuck.retain(|(s, _)| *s != self.state[i].0);
+                released += 1;
+            } else {
+                self.state[i].1 = false;
+                let seat = self.state[i].0;
+                if !self.stuck.contains(&(seat, true)) {
+                    self.stuck.push((seat, true));
                 }
             }
         }

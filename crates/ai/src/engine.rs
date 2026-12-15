@@ -78,8 +78,12 @@ impl<P: Provider> Engine<P> {
     /// 不 panic；provider 的错误被写进 [`Trace`]。
     #[must_use]
     pub fn decide(&mut self, ctx: &AiContext) -> (DecisionOutcome, Trace) {
-        let layers = PromptLayers::build(ctx, self.keep_history);
-        let request = ChatRequest::new(layers.system_text(), layers.user_text());
+        let runtime = self.provider.runtime_config();
+        let layers =
+            PromptLayers::build_with_persona(ctx, self.keep_history, runtime.persona_per_seat);
+        let mut request = ChatRequest::new(layers.system_text(), layers.user_text());
+        request.temperature = runtime.temperature;
+        request.max_tokens = runtime.max_tokens;
         let mut trace = Trace {
             request: request.clone(),
             raw_response: String::new(),
@@ -102,43 +106,49 @@ impl<P: Provider> Engine<P> {
             Err(err) => trace.raw_response = format!("<error> {err}"),
         }
 
-        let retry = ChatRequest::new(
-            layers.system_text(),
-            format!("{}\n\n{}", layers.user_text(), correction_hint(ctx.role)),
-        );
-        trace.retry_request = Some(retry.clone());
-        match self.try_parse(&retry) {
-            Ok((raw, Some(decision))) => {
-                trace.retry_response = Some(raw);
-                (
-                    DecisionOutcome {
-                        decision,
-                        source: DecisionSource::Retry,
-                    },
-                    trace,
-                )
+        // `retry=0` 表示解析失败直接回退；最多允许 5 次，避免配置错误拖住房间线程。
+        for attempt in 1..=usize::from(runtime.retry).min(5) {
+            let mut retry = ChatRequest::new(
+                layers.system_text(),
+                format!("{}\n\n{}", layers.user_text(), correction_hint(ctx.role)),
+            );
+            retry.temperature = runtime.temperature;
+            retry.max_tokens = runtime.max_tokens;
+            if attempt == 1 {
+                trace.retry_request = Some(retry.clone());
             }
-            Ok((raw, None)) => {
-                trace.retry_response = Some(raw);
-                (
-                    DecisionOutcome {
-                        decision: fallback(ctx),
-                        source: DecisionSource::Fallback,
-                    },
-                    trace,
-                )
-            }
-            Err(err) => {
-                trace.retry_response = Some(format!("<error> {err}"));
-                (
-                    DecisionOutcome {
-                        decision: fallback(ctx),
-                        source: DecisionSource::Fallback,
-                    },
-                    trace,
-                )
+            match self.try_parse(&retry) {
+                Ok((raw, Some(decision))) => {
+                    if attempt == 1 {
+                        trace.retry_response = Some(raw);
+                    }
+                    return (
+                        DecisionOutcome {
+                            decision,
+                            source: DecisionSource::Retry,
+                        },
+                        trace,
+                    );
+                }
+                Ok((raw, None)) => {
+                    if attempt == 1 {
+                        trace.retry_response = Some(raw);
+                    }
+                }
+                Err(err) => {
+                    if attempt == 1 {
+                        trace.retry_response = Some(format!("<error> {err}"));
+                    }
+                }
             }
         }
+        (
+            DecisionOutcome {
+                decision: fallback(ctx),
+                source: DecisionSource::Fallback,
+            },
+            trace,
+        )
     }
 
     fn try_parse(&mut self, request: &ChatRequest) -> Result<(String, Option<Decision>), String> {

@@ -404,6 +404,12 @@ pub struct Monitor {
     pub bind: String,
     /// A54 `[BOOT]` 面板 token（空表示首次启动生成）。
     pub token: String,
+    /// A54 补充：自动生成 token 的持久化文件（空 = 数据库同目录 `monitor.token`）。
+    ///
+    /// 相对路径以配置文件所在目录为基准。写入采用原子替换并设 0600；
+    /// 环境变量 `WEREWOLF_MONITOR_TOKEN` 与 `monitor.token` 非空时优先级更高。
+    #[serde(default)]
+    pub token_file: String,
     /// A55 面板可见完整 prompt。
     pub expose_ai_prompts: bool,
     /// A60 面板操作台（结束本局/全员解禁/踢座位）；关掉即纯只读。
@@ -528,6 +534,7 @@ impl Default for Config {
                 enabled: true,
                 bind: "127.0.0.1:8787".into(),
                 token: String::new(),
+                token_file: String::new(),
                 expose_ai_prompts: true,
                 allow_admin: true,
             },
@@ -616,6 +623,10 @@ impl Config {
         }
         if !(self.llm.temperature >= 0.0 && self.llm.temperature <= 2.0) {
             problems.push("llm.temperature 需在 [0, 2]".to_string());
+        }
+        if self.bot.language != "zh-CN" {
+            // R8：文案目前只有中文一套；直接拒绝而非静默忽略，避免以为切了语言。
+            problems.push("bot.language 目前仅支持 zh-CN".to_string());
         }
         if !self.telegram.api_base.is_empty() {
             if let Err(why) = check_url(&self.telegram.api_base, &["http", "https"]) {
@@ -748,6 +759,19 @@ mod tests {
                 .expect("解析")
                 .monitor
                 .allow_admin
+        );
+    }
+
+    #[test]
+    fn bot_language_must_be_the_supported_chinese() {
+        let mut cfg = Config::default();
+        cfg.telegram.allowed_chats = vec![1];
+        assert_eq!(cfg.bot.language, "zh-CN");
+        assert!(cfg.validate().is_ok());
+        cfg.bot.language = "en-US".to_string();
+        assert!(
+            cfg.validate().is_err(),
+            "未实现的语言必须拒绝，不能静默忽略"
         );
     }
 

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -31,7 +32,19 @@ pub enum StoreError {
     /// 建库目录失败。
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// 库中数据不可解释（例如 schema 版本过新、JSON 损坏）。
+    #[error("data: {0}")]
+    Data(String),
 }
+
+/// 当前 schema 版本（写入 SQLite `PRAGMA user_version`）。
+///
+/// 1：新增 `game_configs`（R1 冻结规则快照）与 `game_runtime`
+///    （R2 豁免/私聊可达/预检状态）两张附属表。
+/// 2：`game_runtime` 增加开局前权限快照（R7）与快照缺失用户。
+/// 3：`game_runtime` 增加局次 `round_no`（P4：重启后旧投票按钮不得跨局碰撞）。
+/// 4：`game_runtime` 增加 `speech_log`（A6：重启后公开 transcript 不丢）。
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// 一局游戏的快照行。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +86,50 @@ pub struct Snapshot {
     /// AI 占用的座位 JSON 数组（恢复时必须还原，否则 AI 座位凭空消失）。
     #[serde(default)]
     pub ai_seats: String,
+}
+
+/// 一局开局时冻结的规则快照（R1）。
+///
+/// `config_json` 对 store 是不透明的：由主持层把完整规则快照（含 sheriff/pk/
+/// badge/last_words/guard/seer/witch/wolf/idiot 等）序列化后写入；store 只保证
+/// 按 `game_id` **只写一次**、原样读回，不提供默认值覆盖。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameConfigSnapshot {
+    /// 快照结构版本（由写入方定义，读取方必须先校验再解释）。
+    pub schema_version: u32,
+    /// 完整规则快照 JSON。
+    pub config_json: String,
+}
+
+/// 一局运行期元数据（R2）；与 `Snapshot` 分开存，避免旧快照字面量破坏兼容。
+///
+/// `dm_preflight: None` 表示旧数据/尚未确认，调用方应按“未知”保守重查，
+/// 不能当成 `true` 或 `false`。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRuntime {
+    /// 管理员豁免的座位。
+    #[serde(default)]
+    pub exempt_seats: Vec<u8>,
+    /// 已确认私聊可达（成功收到 DM）的用户 id。
+    #[serde(default)]
+    pub dm_ok_users: Vec<i64>,
+    /// 开局前 DM 预检是否完成；`None` = 未知（旧库或尚未跑）。
+    #[serde(default)]
+    pub dm_preflight: Option<bool>,
+    /// 开局前权限快照（用户 id 字符串 → `VoiceSnapshot` JSON）。
+    ///
+    /// 对 store 不透明；由主持层负责校验与解释，缺失/空值按“无快照”处理。
+    #[serde(default)]
+    pub voice_snapshots: BTreeMap<String, serde_json::Value>,
+    /// 开局时读取权限失败、没有拿到快照的用户 id。
+    #[serde(default)]
+    pub snapshot_missing_users: Vec<i64>,
+    /// 当前局次（`Table::round_no`）；旧库/未写过为 0。
+    #[serde(default)]
+    pub round_no: u64,
+    /// 本局公开发言簿（按时间顺序，含人类与 AI）；旧库/未写过为空。
+    #[serde(default)]
+    pub speech_log: Vec<String>,
 }
 
 /// 持久化句柄。
@@ -167,7 +224,27 @@ impl Store {
                  message   INTEGER,
                  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
                  PRIMARY KEY (chat, user)
-             );",
+             );
+             -- 开局冻结的规则快照：只写一次，后续恢复按它回放，绝不用当前配置覆盖。
+             CREATE TABLE IF NOT EXISTS game_configs (
+                 game_id        TEXT PRIMARY KEY,
+                 schema_version INTEGER NOT NULL,
+                 config_json    TEXT NOT NULL,
+                 created_at     INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+            -- 房间运行期元数据：豁免座位、私聊可达用户、DM 预检三态（NULL=未知）、
+            -- 权限快照（R7）与快照缺失用户。
+            CREATE TABLE IF NOT EXISTS game_runtime (
+                 game_id      TEXT PRIMARY KEY,
+                 exempt       TEXT NOT NULL DEFAULT '[]',
+                 dm_ok        TEXT NOT NULL DEFAULT '[]',
+                 dm_preflight INTEGER,
+                 voice_snapshots TEXT NOT NULL DEFAULT '{}',
+                 snapshot_missing TEXT NOT NULL DEFAULT '[]',
+                 round_no     INTEGER NOT NULL DEFAULT 0,
+                 speech_log   TEXT NOT NULL DEFAULT '[]',
+                 updated_at   INTEGER NOT NULL DEFAULT (unixepoch())
+            );",
         )?;
         // 补列：老库没有 sheriff 时加上。
         let has_sheriff: bool = conn
@@ -219,6 +296,44 @@ impl Store {
             if !exists {
                 conn.execute_batch(ddl)?;
             }
+        }
+        // R7：老库的 game_runtime 没有权限快照列，补列（默认空）。
+        for (name, ddl) in [
+            (
+                "voice_snapshots",
+                "ALTER TABLE game_runtime ADD COLUMN voice_snapshots TEXT NOT NULL DEFAULT '{}';",
+            ),
+            (
+                "snapshot_missing",
+                "ALTER TABLE game_runtime ADD COLUMN snapshot_missing TEXT NOT NULL DEFAULT '[]';",
+            ),
+            (
+                "round_no",
+                "ALTER TABLE game_runtime ADD COLUMN round_no INTEGER NOT NULL DEFAULT 0;",
+            ),
+            // A6：老库没有公开发言簿，补列为空。
+            (
+                "speech_log",
+                "ALTER TABLE game_runtime ADD COLUMN speech_log TEXT NOT NULL DEFAULT '[]';",
+            ),
+        ] {
+            let exists: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('game_runtime') WHERE name = ?1")?
+                .exists([name])?;
+            if !exists {
+                conn.execute_batch(ddl)?;
+            }
+        }
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > i64::from(SCHEMA_VERSION) {
+            return Err(StoreError::Data(format!(
+                "数据库 schema 版本 {version} 高于程序支持的 {SCHEMA_VERSION}，请升级程序后再打开"
+            )));
+        }
+        // 旧库（user_version=0）已通过上面的幂等补列/建表迁移到当前结构；
+        // 版本号只增不减。后续版本在这里按版本号分支做不可逆迁移。
+        if version < i64::from(SCHEMA_VERSION) {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         Ok(())
     }
@@ -358,6 +473,132 @@ impl Store {
             })
         })?;
         Ok(snapshot)
+    }
+
+    /// 冻结一局的规则快照；`game_id` 已存在时**不覆盖**，返回 `false`。
+    ///
+    /// # Errors
+    /// SQL 失败或 `config_json` 不是合法 JSON。
+    pub fn save_game_config(
+        &self,
+        game_id: &str,
+        schema_version: u32,
+        config_json: &str,
+    ) -> Result<bool, StoreError> {
+        serde_json::from_str::<serde_json::Value>(config_json)?;
+        let conn = self.conn.lock().expect("store lock");
+        let changed = conn.execute(
+            "INSERT INTO game_configs (game_id, schema_version, config_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(game_id) DO NOTHING",
+            params![game_id, schema_version, config_json],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// 读取一局冻结的规则快照；旧库/未写过的局返回 `None`（不能冒充空规则）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn game_config(&self, game_id: &str) -> Result<Option<GameConfigSnapshot>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let row = conn
+            .query_row(
+                "SELECT schema_version, config_json FROM game_configs WHERE game_id = ?1",
+                [game_id],
+                |row| {
+                    Ok(GameConfigSnapshot {
+                        schema_version: row.get(0)?,
+                        config_json: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// 保存房间运行期元数据（覆盖写；调用方每次变更后落一次）。
+    ///
+    /// # Errors
+    /// SQL 或 JSON 编码失败。
+    pub fn save_game_runtime(
+        &self,
+        game_id: &str,
+        runtime: &GameRuntime,
+    ) -> Result<(), StoreError> {
+        let exempt = serde_json::to_string(&runtime.exempt_seats)?;
+        let dm_ok = serde_json::to_string(&runtime.dm_ok_users)?;
+        let snapshots = serde_json::to_string(&runtime.voice_snapshots)?;
+        let missing = serde_json::to_string(&runtime.snapshot_missing_users)?;
+        let round_no = i64::try_from(runtime.round_no).unwrap_or(i64::MAX);
+        let speech_log = serde_json::to_string(&runtime.speech_log)?;
+        let preflight = runtime.dm_preflight.map(i64::from);
+        self.conn.lock().expect("store lock").execute(
+            "INSERT INTO game_runtime
+                 (game_id, exempt, dm_ok, dm_preflight, voice_snapshots, snapshot_missing, round_no, speech_log, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, unixepoch())
+             ON CONFLICT(game_id) DO UPDATE SET
+                 exempt = excluded.exempt,
+                 dm_ok = excluded.dm_ok,
+                 dm_preflight = excluded.dm_preflight,
+                 voice_snapshots = excluded.voice_snapshots,
+                 snapshot_missing = excluded.snapshot_missing,
+                 round_no = excluded.round_no,
+                 speech_log = excluded.speech_log,
+                 updated_at = unixepoch()",
+            params![game_id, exempt, dm_ok, preflight, snapshots, missing, round_no, speech_log],
+        )?;
+        Ok(())
+    }
+
+    /// 读取房间运行期元数据；旧库/未写过的局返回 `None`（三态均为未知）。
+    ///
+    /// # Errors
+    /// SQL 失败，或库中 JSON 已损坏。
+    pub fn game_runtime(&self, game_id: &str) -> Result<Option<GameRuntime>, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        type RuntimeRow = (String, String, Option<i64>, String, String, i64, String);
+        let row: Option<RuntimeRow> = conn
+            .query_row(
+                "SELECT exempt, dm_ok, dm_preflight, voice_snapshots, snapshot_missing, round_no, speech_log
+                 FROM game_runtime WHERE game_id = ?1",
+                [game_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((exempt, dm_ok, preflight, snapshots, missing, round_no, speech_log)) = row else {
+            return Ok(None);
+        };
+        let exempt_seats: Vec<u8> = serde_json::from_str(&exempt)
+            .map_err(|err| StoreError::Data(format!("game_runtime.exempt 损坏：{err}")))?;
+        let dm_ok_users: Vec<i64> = serde_json::from_str(&dm_ok)
+            .map_err(|err| StoreError::Data(format!("game_runtime.dm_ok 损坏：{err}")))?;
+        let voice_snapshots: BTreeMap<String, serde_json::Value> = serde_json::from_str(&snapshots)
+            .map_err(|err| StoreError::Data(format!("game_runtime.voice_snapshots 损坏：{err}")))?;
+        let snapshot_missing_users: Vec<i64> = serde_json::from_str(&missing).map_err(|err| {
+            StoreError::Data(format!("game_runtime.snapshot_missing 损坏：{err}"))
+        })?;
+        let speech_log: Vec<String> = serde_json::from_str(&speech_log)
+            .map_err(|err| StoreError::Data(format!("game_runtime.speech_log 损坏：{err}")))?;
+        Ok(Some(GameRuntime {
+            exempt_seats,
+            dm_ok_users,
+            dm_preflight: preflight.map(|value| value != 0),
+            voice_snapshots,
+            snapshot_missing_users,
+            round_no: u64::try_from(round_no).unwrap_or(0),
+            speech_log,
+        }))
     }
 
     /// 某个群的全部对局（最近活动倒序），用于面板/统计页历史。
@@ -617,6 +858,23 @@ impl Store {
         Ok(())
     }
 
+    /// 某局已落库的最大 AI 轨迹序号（没有则 0）。
+    ///
+    /// 恢复后新的 `AiRunner` 必须用它播种序号，否则从 1 开始会和旧记录主键相撞，
+    /// 被 `INSERT OR IGNORE` 静默丢弃。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn max_trace_seq(&self, game_id: &str) -> Result<u64, StoreError> {
+        let conn = self.conn.lock().expect("store lock");
+        let seq: Option<i64> = conn.query_row(
+            "SELECT MAX(seq) FROM ai_traces WHERE game_id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )?;
+        Ok(seq.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
+    }
+
     /// 某局全部 AI 决策轨迹，按 seq 升序。
     pub fn traces(&self, game_id: &str) -> Result<Vec<(u64, String)>, StoreError> {
         let conn = self.conn.lock().expect("store lock");
@@ -705,6 +963,17 @@ impl Store {
              )",
             [cutoff],
         )?;
+        for table in ["game_configs", "game_runtime"] {
+            conn.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE game_id IN (
+                         SELECT game_id FROM games
+                         WHERE phase = 'finished' AND updated_at < unixepoch() - ?1
+                     )"
+                ),
+                [cutoff],
+            )?;
+        }
         let removed = conn.execute(
             "DELETE FROM games WHERE phase = 'finished' AND updated_at < unixepoch() - ?1",
             [cutoff],
@@ -719,6 +988,10 @@ impl Store {
     pub fn delete(&self, game_id: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("store lock");
         conn.execute("DELETE FROM events WHERE game_id = ?1", [game_id])?;
+        conn.execute("DELETE FROM ai_traces WHERE game_id = ?1", [game_id])?;
+        conn.execute("DELETE FROM reviews WHERE game_id = ?1", [game_id])?;
+        conn.execute("DELETE FROM game_configs WHERE game_id = ?1", [game_id])?;
+        conn.execute("DELETE FROM game_runtime WHERE game_id = ?1", [game_id])?;
         conn.execute("DELETE FROM games WHERE game_id = ?1", [game_id])?;
         Ok(())
     }
@@ -1020,5 +1293,183 @@ mod tests {
         store.mute_clear(-100, 7).expect("销账");
         assert_eq!(store.mutes_for_chat(-100).expect("查"), vec![9]);
         store.mute_clear(-100, 7).expect("重复销账不报错");
+    }
+
+    #[test]
+    fn game_config_is_frozen_and_survives_reload() {
+        let dir = std::env::temp_dir().join(format!("ww-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("db.sqlite");
+        let frozen = r#"{"sheriff":{"enabled":true},"pk":{"enabled":false}}"#;
+        {
+            let store = Store::open(&path).expect("open");
+            assert!(
+                store
+                    .save_game_config("g1", 1, frozen)
+                    .expect("first write"),
+                "首次写入返回 true"
+            );
+            assert!(
+                !store
+                    .save_game_config("g1", 1, r#"{"sheriff":{"enabled":false}}"#)
+                    .expect("second write"),
+                "已有快照不得被覆盖"
+            );
+            assert_eq!(
+                store.game_config("g1").expect("read").unwrap().config_json,
+                frozen
+            );
+            assert!(store.game_config("old").expect("missing").is_none());
+            assert!(store.save_game_config("bad", 1, "not json").is_err());
+        }
+        let store = Store::open(&path).expect("reopen");
+        let got = store.game_config("g1").expect("read").expect("存在");
+        assert_eq!(got.schema_version, 1);
+        assert_eq!(got.config_json, frozen, "重启后原样读回");
+        // 新库带 schema 版本，且旧库打开后会补写版本。
+        let version: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, i64::from(SCHEMA_VERSION));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_runtime_roundtrip_keeps_preflight_unknown() {
+        let store = Store::open_in_memory().expect("store");
+        assert!(store.game_runtime("g1").expect("none").is_none());
+        let runtime = GameRuntime {
+            exempt_seats: vec![0, 2],
+            dm_ok_users: vec![17, 42],
+            dm_preflight: Some(false),
+            ..GameRuntime::default()
+        };
+        store.save_game_runtime("g1", &runtime).expect("save");
+        assert_eq!(store.game_runtime("g1").expect("read"), Some(runtime));
+        let unknown = GameRuntime {
+            exempt_seats: vec![3],
+            dm_ok_users: vec![],
+            dm_preflight: None,
+            ..GameRuntime::default()
+        };
+        store
+            .save_game_runtime("g1", &unknown)
+            .expect("save unknown");
+        let got = store.game_runtime("g1").expect("read").unwrap();
+        assert_eq!(got.dm_preflight, None, "NULL 读回必须是 None 而不是 false");
+        assert_eq!(got.exempt_seats, vec![3]);
+    }
+
+    #[test]
+    fn game_runtime_roundtrip_keeps_voice_snapshots() {
+        let store = Store::open_in_memory().expect("store");
+        let mut voice_snapshots = BTreeMap::new();
+        voice_snapshots.insert(
+            "17".to_string(),
+            serde_json::json!({
+                "restricted": {
+                    "can_send_messages": true,
+                    "can_send_photos": false
+                }
+            }),
+        );
+        voice_snapshots.insert("42".to_string(), serde_json::json!("group_default"));
+        let runtime = GameRuntime {
+            voice_snapshots,
+            snapshot_missing_users: vec![42],
+            round_no: 7,
+            speech_log: vec!["2 号：我先发言".to_string(), "5 号：我听到了".to_string()],
+            ..GameRuntime::default()
+        };
+        store
+            .save_game_runtime("g1", &runtime)
+            .expect("save snapshots");
+        assert_eq!(store.game_runtime("g1").expect("read"), Some(runtime));
+    }
+
+    #[test]
+    fn old_v1_runtime_table_gains_snapshot_columns() {
+        let dir = std::env::temp_dir().join(format!("ww-runtime-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("db.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("raw db");
+            conn.execute_batch(
+                "CREATE TABLE game_runtime (
+                     game_id TEXT PRIMARY KEY,
+                     exempt TEXT NOT NULL DEFAULT '[]',
+                     dm_ok TEXT NOT NULL DEFAULT '[]',
+                     dm_preflight INTEGER,
+                     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                 );
+                 INSERT INTO game_runtime (game_id) VALUES ('old');
+                 PRAGMA user_version = 1;",
+            )
+            .expect("old schema");
+        }
+        let store = Store::open(&path).expect("open migrates");
+        let old = store.game_runtime("old").expect("read old").expect("row");
+        assert!(old.voice_snapshots.is_empty(), "旧库补列默认为空快照");
+        assert!(old.snapshot_missing_users.is_empty());
+        assert_eq!(old.round_no, 0, "旧库没有局次信息按 0，由主持层回退到 1");
+        assert!(
+            old.speech_log.is_empty(),
+            "旧库没有发言簿，重启后按空 transcript"
+        );
+        let runtime = GameRuntime {
+            voice_snapshots: [("7".to_string(), serde_json::json!("group_default"))]
+                .into_iter()
+                .collect(),
+            snapshot_missing_users: vec![7],
+            ..GameRuntime::default()
+        };
+        store
+            .save_game_runtime("old", &runtime)
+            .expect("save migrated");
+        assert_eq!(store.game_runtime("old").expect("read"), Some(runtime));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn max_trace_seq_ignores_skipped_duplicates() {
+        let store = Store::open_in_memory().expect("store");
+        assert_eq!(store.max_trace_seq("g1").expect("empty"), 0);
+        store.append_trace("g1", 1, "a").expect("trace1");
+        store.append_trace("g1", 5, "e").expect("trace5");
+        store.append_trace("g1", 5, "dup").expect("ignore dup");
+        store.append_trace("g2", 9, "other").expect("other game");
+        assert_eq!(store.max_trace_seq("g1").expect("max"), 5);
+        assert_eq!(store.max_trace_seq("g2").expect("max2"), 9);
+        assert_eq!(store.max_trace_seq("none").expect("none"), 0);
+        store.delete("g1").expect("delete");
+        assert_eq!(store.max_trace_seq("g1").expect("after delete"), 0);
+    }
+
+    #[test]
+    fn purge_removes_attached_config_and_runtime() {
+        let store = Store::open_in_memory().expect("store");
+        let mut done = snap("finished", 4);
+        done.game_id = "done".to_string();
+        store.save(&done).expect("save");
+        store.save_game_config("done", 1, "{}").expect("cfg");
+        store
+            .save_game_runtime("done", &GameRuntime::default())
+            .expect("runtime");
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE games SET updated_at = unixepoch() - 40*86400 WHERE game_id='done'",
+                [],
+            )
+            .expect("age");
+        assert_eq!(store.purge_finished(30).expect("purge"), 1);
+        assert!(store.game_config("done").expect("cfg").is_none());
+        assert!(store.game_runtime("done").expect("runtime").is_none());
     }
 }

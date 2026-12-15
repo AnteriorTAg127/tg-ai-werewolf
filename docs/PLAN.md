@@ -300,7 +300,7 @@ Night(n) ──结算──▶ …直至 WinCheck / max_days
 | A11 | `speech.duration_sec` | `120` | 单人发言时长 | 120 s |
 | A12 | `speech.max_messages_per_turn` | `3` | 单人单轮消息上限 | 3 条 |
 | A13 | `speech.enforce_delete` | `true` | 超限删除（需删消息权限） | 默认开 |
-| A14 | `night.action_timeout_sec` | `120` | 夜间行动超时 | 120 s |
+| A14 | `night.action_timeout_sec` | `60` | 每个夜间行动段的独立超时 | 60 s |
 | A15 | `vote.duration_sec` | `120` | 白天投票时长 | 120 s |
 | A16 | `vote.mode` | `auto` | `auto|poll|buttons`；>10 人自动按钮 | 默认 auto |
 | A17 | `vote.allow_abstain` | `true` | 是否允许弃票 | 默认允许 |

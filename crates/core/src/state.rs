@@ -16,6 +16,8 @@ use crate::settle::{self, Death, DeathCause, NightRules};
 use crate::view::{GameEvent, Visibility};
 use crate::vote::{self, Outcome, Vote};
 use crate::win;
+use crate::wolf;
+use crate::wolf::WolfTieBreak;
 
 /// 一局最多 12 个座位。
 pub const MAX_SEATS: u8 = 12;
@@ -114,6 +116,11 @@ pub enum Action {
     },
     /// 阶段自然推进（或超时）。
     Advance,
+    /// 当前行动者明确放弃本次行动（A10）：夜间角色跳过本段、投票弃票、猎人不开枪。
+    Pass {
+        /// 行动者。
+        seat: Seat,
+    },
     /// 投票；`target: None` 为弃票。
     Vote {
         /// 投票人。
@@ -204,6 +211,13 @@ pub enum GameError {
         /// 实际夜段。
         actual: NightStage,
     },
+    /// 票箱已经过期（新一轮投票已开启）。
+    StalePoll {
+        /// 调用方持有的票箱会话号。
+        expected: u64,
+        /// 当前票箱会话号。
+        actual: u64,
+    },
 }
 
 impl GameError {
@@ -234,6 +248,9 @@ impl GameError {
             Self::Refused(text) => text.clone(),
             Self::WrongNightStage { expected, actual } => {
                 format!("现在是{}，此操作属于{}", actual.zh(), expected.zh())
+            }
+            Self::StalePoll { expected, actual } => {
+                format!("投票已经过期（提交的是第 {expected} 轮，当前是第 {actual} 轮）")
             }
         }
     }
@@ -280,7 +297,7 @@ impl NightBuffer {
         if tied.len() == 1 {
             return tied.first().copied();
         }
-        let idx = SplitMix64::new(seed ^ self.wolf_votes.len() as u64).pick_index(tied.len());
+        let idx = SplitMix64::new(seed).pick_index(tied.len());
         tied.get(idx).copied()
     }
 }
@@ -323,7 +340,8 @@ pub enum BadgeResume {
 }
 
 /// PK 再平票的处置方式（`vote.pk_tie_result`）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PkTie {
     /// 无人出局（默认）。
     #[default]
@@ -332,20 +350,8 @@ pub enum PkTie {
     Random,
 }
 
-/// 用时钟纳秒做一个一次性的随机下标（仅用于 PK 再平票这种“非关键”随机）。
-fn random_index(len: usize) -> usize {
-    if len <= 1 {
-        return 0;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-        .unwrap_or(0);
-    SplitMix64::new(nanos).pick_index(len)
-}
-
 /// 女巫/猎人细则（`witch.*` / `hunter.*`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SideRules {
     /// 首夜可自救（`witch.self_save_first_night`）。
     pub self_save_first_night: bool,
@@ -370,6 +376,143 @@ impl Default for SideRules {
         }
     }
 }
+
+/// 一局冻结的完整规则快照（由宿主配置在开局前注入，随局面保存/回放）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GameRules {
+    /// 夜间结算细则。
+    pub night_rules: NightRules,
+    /// 女巫/猎人/自爆细则。
+    pub side_rules: SideRules,
+    /// 是否启用平票 PK。
+    pub pk_enabled: bool,
+    /// PK 再平票处理。
+    pub pk_tie: PkTie,
+    /// 是否启用遗言阶段。
+    pub last_words_enabled: bool,
+    /// 首夜死者是否有遗言。
+    pub first_night_words: bool,
+    /// 是否启用警长竞选。
+    pub sheriff_enabled: bool,
+    /// 警徽处理方式。
+    pub sheriff_badge_mode: BadgeMode,
+    /// 警徽是否自动移交给下家。
+    pub sheriff_badge_auto: bool,
+    /// 警长票权（千分比）。
+    pub sheriff_weight: u32,
+    /// 白天发言顺序。
+    pub sheriff_order: SheriffOrder,
+    /// 狼人平票处理。
+    pub wolf_tie_break: WolfTieBreak,
+    /// 预言家整局不可重复查验同一人。
+    pub seer_no_repeat: bool,
+    /// 白痴被放逐是否翻牌。
+    pub idiot_reveal_enabled: bool,
+    /// 投票是否允许弃票。
+    pub allow_abstain: bool,
+}
+
+impl Default for GameRules {
+    fn default() -> Self {
+        Self {
+            night_rules: NightRules::default(),
+            side_rules: SideRules::default(),
+            pk_enabled: true,
+            pk_tie: PkTie::default(),
+            last_words_enabled: true,
+            first_night_words: true,
+            sheriff_enabled: false,
+            sheriff_badge_mode: BadgeMode::Transfer,
+            sheriff_badge_auto: false,
+            sheriff_weight: vote::DEFAULT_SHERIFF_WEIGHT,
+            sheriff_order: SheriffOrder::default(),
+            wolf_tie_break: WolfTieBreak::default(),
+            seer_no_repeat: true,
+            idiot_reveal_enabled: true,
+            allow_abstain: true,
+        }
+    }
+}
+
+/// 投票类型（`VoteSpec::kind`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoteKind {
+    /// 警长竞选投票。
+    Sheriff,
+    /// 白天放逐投票。
+    Exile,
+    /// 平票 PK 投票。
+    Pk,
+}
+
+/// 一次投票的唯一规则快照：公告、按钮、AI 与核心校验共用。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VoteSpec {
+    /// 轮次会话号（每次进入投票阶段递增）。
+    pub session: u64,
+    /// 投票类型。
+    pub kind: VoteKind,
+    /// 当前阶段。
+    pub phase: Phase,
+    /// 第几天。
+    pub day: u32,
+    /// 第几轮（0=首轮，1=PK 轮）。
+    pub round: u8,
+    /// 合格选民（升序）。
+    pub voters: Vec<Seat>,
+    /// 可选目标（升序）。
+    pub targets: Vec<Seat>,
+    /// 是否允许弃票。
+    pub allow_abstain: bool,
+}
+
+/// 当前应等待的超时种类（具体秒数由宿主配置决定）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadlineKind {
+    /// 夜晚行动。
+    Night,
+    /// 猎人开枪。
+    Hunter,
+    /// 警徽移交。
+    Badge,
+    /// 遗言/发言。
+    Speech,
+    /// 上警报名。
+    SheriffRun,
+    /// 投票。
+    Voting,
+    /// 其他阶段推进。
+    Advance,
+}
+
+/// 严格回放失败的位置与原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayError {
+    /// 历史中的动作下标。
+    pub index: usize,
+    /// 失败前的行动序号。
+    pub seq: u64,
+    /// 失败的动作。
+    pub action: Action,
+    /// 核心拒绝原因。
+    pub source: GameError,
+}
+
+impl std::fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "第 {} 条动作（seq {}）回放失败：{}",
+            self.index,
+            self.seq,
+            self.source.zh()
+        )
+    }
+}
+
+impl std::error::Error for ReplayError {}
 
 /// 一局狼人杀的全部状态。
 /// 夜晚内部的有序分段（对齐 ASTR 流程：守卫→狼→预言家→女巫解药→女巫毒药）。
@@ -417,6 +560,26 @@ impl NightStage {
     }
 }
 
+/// 猎人开枪完成后回到哪里。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HunterResume {
+    /// 夜间死亡：回到天亮后的死亡流程。
+    #[default]
+    DayFlow,
+    /// 放逐死亡：开完枪后直接进入夜晚。
+    Exile,
+}
+
+/// 遗言结束后回到哪里。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LastWordsResume {
+    /// 天亮/夜间死亡流程，继续进入发言或上警。
+    #[default]
+    DayFlow,
+    /// 放逐遗言结束后进入夜晚（或猎人开枪）。
+    Exile,
+}
+
 /// 一局对局的完整状态（核心状态机；所有规则判定都在这里，`tg` 只做 Telegram 映射）。
 #[derive(Clone, Debug)]
 pub struct GameState {
@@ -462,6 +625,28 @@ pub struct GameState {
     pending_badge: Option<Seat>,
     /// 移交警徽结束后回到哪里。
     badge_resume: Option<BadgeResume>,
+    /// 冻结的完整规则快照。
+    rules: GameRules,
+    /// 是否启用遗言阶段。
+    last_words_enabled: bool,
+    /// 预言家不可重复查验。
+    seer_no_repeat: bool,
+    /// 已查验过的目标（整局）。
+    seer_checked: Vec<Seat>,
+    /// 白痴可翻牌。
+    idiot_reveal_enabled: bool,
+    /// 投票允许弃票。
+    allow_abstain: bool,
+    /// 狼人平票处理。
+    wolf_tie_break: WolfTieBreak,
+    /// 本夜已行动的狼人。
+    wolf_acted: Vec<Seat>,
+    /// 当前投票会话号。
+    vote_session: u64,
+    /// 放逐猎人的待办续点。
+    hunter_resume: HunterResume,
+    /// 遗言结束后的续点。
+    last_words_resume: LastWordsResume,
     /// 夜间结算规则（`guard.*` 配置）。
     night_rules: NightRules,
     /// PK 再平票处理（`vote.pk_tie_result`）。
@@ -518,6 +703,17 @@ impl GameState {
             sheriff_done: false,
             sheriff_weight: vote::DEFAULT_SHERIFF_WEIGHT,
             sheriff_candidates: Vec::new(),
+            rules: GameRules::default(),
+            last_words_enabled: true,
+            seer_no_repeat: true,
+            seer_checked: Vec::new(),
+            idiot_reveal_enabled: true,
+            allow_abstain: true,
+            wolf_tie_break: WolfTieBreak::default(),
+            wolf_acted: Vec::new(),
+            vote_session: 0,
+            hunter_resume: HunterResume::default(),
+            last_words_resume: LastWordsResume::default(),
             night_rules: NightRules::default(),
             pk_tie: PkTie::default(),
             self_save_first_night: true,
@@ -535,10 +731,81 @@ impl GameState {
         }
     }
 
+    /// 用完整规则快照新建大厅态。
+    #[must_use]
+    pub fn with_rules(board: Board, max_days: u32, rules: GameRules) -> Self {
+        let mut state = Self::new(board, max_days);
+        state.set_rules(rules);
+        state
+    }
+
+    /// 注入完整规则快照（开局前/恢复时）。
+    pub fn set_rules(&mut self, rules: GameRules) {
+        self.rules = rules.clone();
+        self.night_rules = rules.night_rules;
+        self.self_save_first_night = rules.side_rules.self_save_first_night;
+        self.self_save_any = rules.side_rules.self_save_any;
+        self.both_potions_same_night = rules.side_rules.both_potions_same_night;
+        self.hunter_poison_shoot = rules.side_rules.hunter_poison_shoot;
+        self.self_explode_enabled = rules.side_rules.self_explode_enabled;
+        self.pk_enabled = rules.pk_enabled;
+        self.pk_tie = rules.pk_tie;
+        self.last_words_enabled = rules.last_words_enabled;
+        self.first_night_words = rules.first_night_words;
+        self.sheriff_enabled = rules.sheriff_enabled;
+        self.badge_mode = rules.sheriff_badge_mode;
+        self.badge_auto = rules.sheriff_badge_auto;
+        self.sheriff_weight = rules
+            .sheriff_weight
+            .clamp(vote::VOTE_UNIT, 2 * vote::VOTE_UNIT);
+        self.sheriff_order = rules.sheriff_order;
+        self.wolf_tie_break = rules.wolf_tie_break;
+        self.seer_no_repeat = rules.seer_no_repeat;
+        self.idiot_reveal_enabled = rules.idiot_reveal_enabled;
+        self.allow_abstain = rules.allow_abstain;
+    }
+
+    /// 当前冻结的规则快照。
+    #[must_use]
+    pub fn rules(&self) -> &GameRules {
+        &self.rules
+    }
+
+    /// 是否启用遗言阶段。
+    pub fn set_last_words_enabled(&mut self, on: bool) {
+        self.last_words_enabled = on;
+        self.rules.last_words_enabled = on;
+    }
+
+    /// 是否允许预言家重复查验。
+    pub fn set_seer_no_repeat(&mut self, on: bool) {
+        self.seer_no_repeat = on;
+        self.rules.seer_no_repeat = on;
+    }
+
+    /// 白痴是否可翻牌。
+    pub fn set_idiot_reveal_enabled(&mut self, on: bool) {
+        self.idiot_reveal_enabled = on;
+        self.rules.idiot_reveal_enabled = on;
+    }
+
+    /// 是否允许弃票。
+    pub fn set_allow_abstain(&mut self, on: bool) {
+        self.allow_abstain = on;
+        self.rules.allow_abstain = on;
+    }
+
+    /// 设置狼人平票处理。
+    pub fn set_wolf_tie_break(&mut self, tie: WolfTieBreak) {
+        self.wolf_tie_break = tie;
+        self.rules.wolf_tie_break = tie;
+    }
+
     /// 关闭/开启「首夜死者有遗言」（`last_words.first_night_death`）。
     #[must_use]
     pub fn with_first_night_words(mut self, on: bool) -> Self {
         self.first_night_words = on;
+        self.rules.first_night_words = on;
         self
     }
 
@@ -576,11 +843,13 @@ impl GameState {
     /// 设置夜间结算规则（开局/恢复时由配置注入）。
     pub fn set_night_rules(&mut self, rules: NightRules) {
         self.night_rules = rules;
+        self.rules.night_rules = rules;
     }
 
     /// 设置 PK 再平票处理。
     pub fn set_pk_tie(&mut self, pk_tie: PkTie) {
         self.pk_tie = pk_tie;
+        self.rules.pk_tie = pk_tie;
     }
 
     /// 设置女巫/猎人细则（`witch.*` / `hunter.*` 配置）。
@@ -590,6 +859,7 @@ impl GameState {
         self.both_potions_same_night = rules.both_potions_same_night;
         self.hunter_poison_shoot = rules.hunter_poison_shoot;
         self.self_explode_enabled = rules.self_explode_enabled;
+        self.rules.side_rules = rules;
     }
 
     /// 当前夜间结算规则。
@@ -624,6 +894,11 @@ impl GameState {
     /// 设置天数上限（下限 1）：把 `app` 配置灌进运行中的牌桌。
     pub fn set_max_days(&mut self, days: u32) {
         self.max_days = days.max(1);
+    }
+
+    /// 强制以完整规则重建规则快照（恢复历史时使用，不改变历史已产生的字段）。
+    pub fn restore_rules(&mut self, rules: GameRules) {
+        self.set_rules(rules);
     }
 
     /// 天数上限（用于快照恢复）。
@@ -667,16 +942,21 @@ impl GameState {
         self.sheriff_enabled = enabled;
         self.badge_mode = badge;
         self.sheriff_weight = weight.clamp(vote::VOTE_UNIT, 2 * vote::VOTE_UNIT);
+        self.rules.sheriff_enabled = enabled;
+        self.rules.sheriff_badge_mode = badge;
+        self.rules.sheriff_weight = self.sheriff_weight;
     }
 
     /// 配置警长发言顺序（A1；开局前调用）。
     pub fn set_sheriff_order(&mut self, order: SheriffOrder) {
         self.sheriff_order = order;
+        self.rules.sheriff_order = order;
     }
 
     /// 配置警徽自动移交（A2；开局前调用）。
     pub fn set_sheriff_badge_auto(&mut self, auto: bool) {
         self.badge_auto = auto;
+        self.rules.sheriff_badge_auto = auto;
     }
 
     /// 是否开启警长竞选。
@@ -744,6 +1024,470 @@ impl GameState {
             .collect();
         v.sort_unstable();
         v
+    }
+
+    /// 座位是否仍在局内（存活且未退群）。
+    #[must_use]
+    pub fn active(&self, seat: Seat) -> bool {
+        self.player(seat).is_some_and(|p| p.alive && !p.left)
+    }
+
+    /// 仍在局内的座位（`alive_seats` 的别名）。
+    #[must_use]
+    pub fn active_seats(&self) -> Vec<Seat> {
+        self.alive_seats()
+    }
+
+    /// 当前投票阶段的唯一规则快照；非投票阶段为 `None`。
+    #[must_use]
+    pub fn vote_spec(&self) -> Option<VoteSpec> {
+        let kind = match self.phase {
+            Phase::SheriffVoting => VoteKind::Sheriff,
+            Phase::Voting => VoteKind::Exile,
+            Phase::PkVoting => VoteKind::Pk,
+            _ => return None,
+        };
+        let mut voters: Vec<Seat> = self
+            .players
+            .iter()
+            .filter(|p| p.alive && !p.left && p.can_vote)
+            .filter(|p| !(kind == VoteKind::Sheriff && self.sheriff_candidates.contains(&p.seat)))
+            .filter(|p| !(kind == VoteKind::Pk && self.pk.contains(&p.seat)))
+            .map(|p| p.seat)
+            .collect();
+        voters.sort_unstable();
+        let mut targets: Vec<Seat> = match kind {
+            VoteKind::Sheriff => self
+                .sheriff_candidates
+                .iter()
+                .copied()
+                .filter(|s| self.active(*s))
+                .collect(),
+            VoteKind::Pk => self
+                .pk
+                .iter()
+                .copied()
+                .filter(|s| self.active(*s))
+                .collect(),
+            VoteKind::Exile => self.alive_seats(),
+        };
+        targets.sort_unstable();
+        targets.dedup();
+        let round = if kind == VoteKind::Pk { 1 } else { 0 };
+        Some(VoteSpec {
+            session: self.vote_session,
+            kind,
+            phase: self.phase,
+            day: self.day,
+            round,
+            voters,
+            targets,
+            allow_abstain: self.allow_abstain,
+        })
+    }
+
+    /// 某座位作为选民看到的投票规则（目标中排除自己）。
+    #[must_use]
+    pub fn vote_spec_for(&self, seat: Seat) -> Option<VoteSpec> {
+        let mut spec = self.vote_spec()?;
+        if !spec.voters.contains(&seat) {
+            return None;
+        }
+        spec.targets.retain(|s| *s != seat);
+        Some(spec)
+    }
+
+    /// 当前投票阶段的合格选民。
+    #[must_use]
+    pub fn eligible_voters(&self) -> Vec<Seat> {
+        self.vote_spec().map(|s| s.voters).unwrap_or_default()
+    }
+
+    /// `eligible_voters` 的别名。
+    #[must_use]
+    pub fn vote_eligibility(&self) -> Option<VoteSpec> {
+        self.vote_spec()
+    }
+
+    /// 当前真正需要行动、且其行动会推进流程的座位（AI 调度用，C10/A10）。
+    /// 按座位升序返回；已行动/已投票者不再出现。
+    #[must_use]
+    pub fn pending_actors(&self) -> Vec<Seat> {
+        let mut out: Vec<Seat> = match self.phase {
+            Phase::Lobby | Phase::Finished => Vec::new(),
+            Phase::Night => match self.night_stage {
+                NightStage::Guard => self.alive_seat_of(Role::Guard).into_iter().collect(),
+                NightStage::Wolf => self
+                    .alive_seats()
+                    .into_iter()
+                    .filter(|s| self.role_of(*s) == Some(Role::Wolf))
+                    .filter(|s| !self.wolf_acted.contains(s))
+                    .collect(),
+                NightStage::Seer => self.alive_seat_of(Role::Seer).into_iter().collect(),
+                NightStage::WitchSave | NightStage::WitchPoison => {
+                    self.alive_seat_of(Role::Witch).into_iter().collect()
+                }
+                NightStage::Done => Vec::new(),
+            },
+            Phase::Dawn => self.pending_hunter.into_iter().collect(),
+            Phase::Badge => self.pending_badge.into_iter().collect(),
+            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking | Phase::SheriffSpeech => {
+                self.speaker.into_iter().collect()
+            }
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => {
+                let voted: Vec<Seat> = self.votes.iter().map(|v| v.seat).collect();
+                self.vote_spec()
+                    .map(|s| {
+                        s.voters
+                            .into_iter()
+                            .filter(|v| !voted.contains(v))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            Phase::SheriffRun => self.alive_seats(),
+        };
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// 某座位在当前局面下可被核心接受的动作（不试跑、不产生副作用）。
+    ///
+    /// 除具体目标动作外，按 AI 契约显式包含“跳过/弃权”：
+    /// 夜间有 `Pass` 与 `WolfKill{None}`/`HunterShoot{None}`，投票有
+    /// `Vote{None}`+`Pass`，并且保留 `Advance` 作为主持人/超时推进。
+    #[must_use]
+    pub fn legal_actions(&self, seat: Seat) -> Vec<Action> {
+        let mut out: Vec<Action> = Vec::new();
+        if !self.started {
+            if self.phase == Phase::Lobby && self.player(seat).is_none() {
+                out.push(Action::Join { seat });
+            }
+            return out;
+        }
+        if self.phase == Phase::Finished {
+            return out;
+        }
+        let Some(player) = self.player(seat) else {
+            return out;
+        };
+        if !player.alive || player.left {
+            return out;
+        }
+        let active = self.alive_seats();
+        let add_advance = !(self.phase == Phase::Dawn && self.pending_hunter.is_some());
+        match self.phase {
+            Phase::Night => {
+                match (self.night_stage, player.role) {
+                    (NightStage::Guard, Role::Guard) => {
+                        for t in active.iter().copied() {
+                            out.push(Action::GuardProtect { seat, target: t });
+                        }
+                    }
+                    (NightStage::Wolf, Role::Wolf) => {
+                        for t in active.iter().copied() {
+                            if self.role_of(t) != Some(Role::Wolf) {
+                                out.push(Action::WolfKill {
+                                    seat,
+                                    target: Some(t),
+                                });
+                            }
+                        }
+                        // 与 AI 契约同名：空刀是显式的“跳过本夜”。
+                        out.push(Action::WolfKill { seat, target: None });
+                    }
+                    (NightStage::Seer, Role::Seer) => {
+                        for t in active.iter().copied() {
+                            if t == seat {
+                                continue;
+                            }
+                            if self.night.seer_checks.iter().any(|(_, x, _)| *x == t) {
+                                continue;
+                            }
+                            if self.seer_no_repeat && self.seer_checked.contains(&t) {
+                                continue;
+                            }
+                            out.push(Action::SeerCheck { seat, target: t });
+                        }
+                    }
+                    (NightStage::WitchSave, Role::Witch) => {
+                        // 与 do_witch_heal 的接受条件保持一致：有刀口、未用药、
+                        // 未同夜双开、刀口目标仍存活、遵守自救规则。
+                        let knife = self.night.knife;
+                        let heal_legal = knife.is_some_and(|t| self.active(t))
+                            && !self.heal_used
+                            && !self.night.saved
+                            && !(self.night.poison.is_some() && !self.both_potions_same_night)
+                            && self.night.poison != knife
+                            && (knife != Some(seat) || self.can_self_save());
+                        if heal_legal {
+                            out.push(Action::WitchHeal { seat });
+                        }
+                    }
+                    (NightStage::WitchPoison, Role::Witch) => {
+                        // 与 do_witch_poison 的接受条件保持一致：未用药、
+                        // 同夜已救且不允许双开时不可再毒，目标存活且不能是自己。
+                        if !self.poison_used && !(self.night.saved && !self.both_potions_same_night)
+                        {
+                            for t in active.iter().copied() {
+                                if t != seat {
+                                    out.push(Action::WitchPoison { seat, target: t });
+                                }
+                            }
+                        }
+                    }
+                    _ => return out,
+                }
+                out.push(Action::Pass { seat });
+                if add_advance {
+                    out.push(Action::Advance);
+                }
+            }
+            Phase::Dawn => {
+                if self.pending_hunter == Some(seat) {
+                    for t in active.iter().copied() {
+                        if t != seat {
+                            out.push(Action::HunterShoot {
+                                seat,
+                                target: Some(t),
+                            });
+                        }
+                    }
+                    out.push(Action::HunterShoot { seat, target: None });
+                    out.push(Action::Pass { seat });
+                } else if add_advance {
+                    out.push(Action::Advance);
+                }
+            }
+            Phase::Badge => {
+                if self.pending_badge == Some(seat) {
+                    for t in active.iter().copied() {
+                        if t != seat {
+                            out.push(Action::BadgeTransfer {
+                                from: seat,
+                                to: Some(t),
+                            });
+                        }
+                    }
+                    out.push(Action::BadgeTransfer {
+                        from: seat,
+                        to: None,
+                    });
+                    out.push(Action::Advance);
+                }
+            }
+            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking | Phase::SheriffSpeech => {
+                if self.speaker == Some(seat) {
+                    out.push(Action::Advance);
+                    if matches!(self.phase, Phase::Speaking | Phase::PkSpeaking)
+                        && player.role == Role::Wolf
+                        && self.self_explode_enabled
+                    {
+                        out.push(Action::SelfExplode { seat });
+                    }
+                }
+            }
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => {
+                if let Some(spec) = self.vote_spec_for(seat) {
+                    for t in spec.targets {
+                        out.push(Action::Vote {
+                            seat,
+                            target: Some(t),
+                        });
+                    }
+                    if spec.allow_abstain {
+                        out.push(Action::Vote { seat, target: None });
+                        out.push(Action::Pass { seat });
+                    }
+                    out.push(Action::Advance);
+                }
+            }
+            Phase::SheriffRun => {
+                out.push(Action::SheriffRun { seat, run: true });
+                out.push(Action::SheriffRun { seat, run: false });
+                out.push(Action::Advance);
+            }
+            Phase::Lobby | Phase::Finished => {}
+        }
+        out
+    }
+
+    /// 当前阶段某座位可选的“目标座位”（从合法动作中提取，供 AI 上下文）。
+    #[must_use]
+    pub fn legal_targets(&self, seat: Seat) -> Vec<Seat> {
+        let mut targets: Vec<Seat> = Vec::new();
+        for action in self.legal_actions(seat) {
+            let target = match action {
+                Action::WolfKill { target, .. }
+                | Action::Vote { target, .. }
+                | Action::HunterShoot { target, .. } => target,
+                Action::SeerCheck { target, .. } => Some(target),
+                Action::GuardProtect { target, .. } => Some(target),
+                Action::WitchPoison { target, .. } => Some(target),
+                Action::BadgeTransfer { to, .. } => to,
+                _ => None,
+            };
+            if let Some(t) = target {
+                if t != seat {
+                    targets.push(t);
+                }
+            }
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+
+    /// 校验一组选票（全量、无副作用）。空 slice 与不投票等价。
+    pub fn validate_votes(&self, votes: &[(Seat, Option<Seat>)]) -> Result<(), GameError> {
+        let spec = self.vote_spec().ok_or_else(|| self.fail(Phase::Voting))?;
+        let mut seen: Vec<Seat> = Vec::new();
+        for (seat, target) in votes {
+            if seen.contains(seat) {
+                return Err(GameError::Refused(format!("{seat} 号重复投票")));
+            }
+            seen.push(*seat);
+            if !spec.voters.contains(seat) {
+                return Err(GameError::NotAble(*seat));
+            }
+            match target {
+                Some(t) => {
+                    if t == seat || !spec.targets.contains(t) || !self.active(*t) {
+                        return Err(GameError::InvalidTarget(*t));
+                    }
+                }
+                None if !spec.allow_abstain => {
+                    return Err(GameError::Refused("本局不允许弃票".to_string()));
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// 原子写入一批选票（只写票、不推进阶段）；任一票非法则整批不生效。
+    pub fn apply_votes(
+        &mut self,
+        votes: &[(Seat, Option<Seat>)],
+    ) -> Result<Vec<GameEvent>, GameError> {
+        self.validate_votes(votes)?;
+        let snapshot = self.clone();
+        let before = self.events.len();
+        for (seat, target) in votes {
+            if let Err(err) = self.apply(Action::Vote {
+                seat: *seat,
+                target: *target,
+            }) {
+                *self = snapshot;
+                return Err(err);
+            }
+        }
+        Ok(self.events[before..].to_vec())
+    }
+
+    /// 原子关票：校验并写入全部选票，再推进结算。
+    pub fn close_poll(
+        &mut self,
+        votes: &[(Seat, Option<Seat>)],
+    ) -> Result<Vec<GameEvent>, GameError> {
+        let snapshot = self.clone();
+        let before = self.events.len();
+        let result = (|| {
+            self.validate_votes(votes)?;
+            self.apply_votes(votes)?;
+            self.apply(Action::Advance)?;
+            Ok(self.events[before..].to_vec())
+        })();
+        if result.is_err() {
+            *self = snapshot;
+        }
+        result
+    }
+
+    /// 按会话号原子关票；旧会话直接拒绝。
+    pub fn close_poll_for(
+        &mut self,
+        session: u64,
+        votes: &[(Seat, Option<Seat>)],
+    ) -> Result<Vec<GameEvent>, GameError> {
+        let actual = self.vote_spec().map(|s| s.session).unwrap_or(0);
+        if session != actual {
+            return Err(GameError::StalePoll {
+                expected: session,
+                actual,
+            });
+        }
+        self.close_poll(votes)
+    }
+
+    /// 严格回放：遇到第一个非法动作立即返回错误。
+    pub fn replay_strict(
+        board: Board,
+        max_days: u32,
+        rules: &GameRules,
+        history: &[Action],
+    ) -> Result<Self, ReplayError> {
+        let mut state = Self::with_rules(board, max_days, rules.clone());
+        for (index, action) in history.iter().enumerate() {
+            let seq = state.seq;
+            if let Err(source) = state.apply(action.clone()) {
+                return Err(ReplayError {
+                    index,
+                    seq,
+                    action: action.clone(),
+                    source,
+                });
+            }
+        }
+        Ok(state)
+    }
+
+    /// 已成功应用动作数（可用于检测外部重复消费）。
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.history.len() as u64
+    }
+
+    /// 当前事件序号。
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// 当前阶段的计时键：只要阶段/轮次/行动者变化就会变化。
+    #[must_use]
+    pub fn phase_key(&self) -> String {
+        format!(
+            "d{}-{:?}-n{:?}-s{:?}-ph{:?}-pk{}-v{}-hb{:?}{:?}",
+            self.day,
+            self.phase,
+            self.night_stage,
+            self.speaker,
+            self.pending_hunter,
+            self.pk_round,
+            self.vote_session,
+            self.pending_badge,
+            self.badge_resume
+        )
+    }
+
+    /// 当前需要等待的超时种类（秒数由宿主配置）。
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<DeadlineKind> {
+        match self.phase {
+            Phase::Lobby | Phase::Finished => None,
+            Phase::Night => Some(DeadlineKind::Night),
+            Phase::Dawn if self.pending_hunter.is_some() => Some(DeadlineKind::Hunter),
+            Phase::Dawn if self.pending_badge.is_some() => Some(DeadlineKind::Badge),
+            Phase::Dawn => Some(DeadlineKind::Advance),
+            Phase::Badge => Some(DeadlineKind::Badge),
+            Phase::LastWords | Phase::Speaking | Phase::PkSpeaking | Phase::SheriffSpeech => {
+                Some(DeadlineKind::Speech)
+            }
+            Phase::SheriffRun => Some(DeadlineKind::SheriffRun),
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting => Some(DeadlineKind::Voting),
+        }
     }
 
     /// 已入座全部座位（升序），禁言矩阵用。
@@ -814,6 +1558,7 @@ impl GameState {
     /// 平票是否启用 PK 轮（默认启用；关闭时平票直接无人出局）。
     pub fn set_pk_enabled(&mut self, enabled: bool) {
         self.pk_enabled = enabled;
+        self.rules.pk_enabled = enabled;
     }
 
     /// 平票 PK 是否启用。
@@ -883,6 +1628,7 @@ impl GameState {
             Action::SelfExplode { seat } => self.do_self_explode(seat)?,
             Action::HunterShoot { seat, target } => self.do_hunter_shoot(seat, target)?,
             Action::Advance => self.do_advance()?,
+            Action::Pass { seat } => self.do_pass(seat)?,
             Action::Draw => {
                 // 大厅里「散场」不是 draw：从未开过局就把大厅烧成 Finished 会让
                 // `started` 与 `phase` 互相矛盾（A-1）。先开局才有平局可谈。
@@ -899,12 +1645,12 @@ impl GameState {
     // ---- 大厅 ----
 
     fn do_join(&mut self, seat: Seat) -> Result<(), GameError> {
-        // 终局（Finished）之后的空档等价于大厅：局已经打完，谁都可以重新占座。
-        // 只放行入座/离座，开局仍由 `do_start` 走 `reset_round`。
+        // R9：入座只能在真正的大厅。终局后必须显式调用 `reset_for_next_round`
+        // 回到 Lobby，不能靠 Finished 直接补座（否则会丢失/混淆上一局状态）。
         if self.started && self.phase != Phase::Finished {
             return Err(GameError::AlreadyStarted);
         }
-        if !matches!(self.phase, Phase::Lobby | Phase::Finished) {
+        if self.phase != Phase::Lobby {
             return Err(self.fail(Phase::Lobby));
         }
         if seat == 0 || seat > MAX_SEATS {
@@ -926,6 +1672,37 @@ impl GameState {
             left: false,
         });
         self.emit(Visibility::Public, "join", format!("{seat} 号入座"));
+        Ok(())
+    }
+
+    /// R9：终局后回到大厅的唯一入口。保留房间级配置（板子/规则/天数）与尚未
+    /// 退群的座位；清空整局历史、身份、事件和所有回合内状态。
+    pub fn reset_for_next_round(&mut self) -> Result<(), GameError> {
+        if self.phase != Phase::Finished {
+            return Err(self.fail(Phase::Finished));
+        }
+        let board = self.board.clone();
+        let max_days = self.max_days;
+        let rules = self.rules.clone();
+        let seats: Vec<Seat> = self
+            .players
+            .iter()
+            .filter(|p| !p.left)
+            .map(|p| p.seat)
+            .collect();
+        let mut fresh = Self::with_rules(board, max_days, rules);
+        // 直接构造大厅座位，保留“原班人马”的座位，但不产生上一局事件/历史。
+        for seat in seats {
+            fresh.players.push(Player {
+                seat,
+                role: Role::Villager,
+                alive: true,
+                can_vote: true,
+                idiot_revealed: false,
+                left: false,
+            });
+        }
+        *self = fresh;
         Ok(())
     }
 
@@ -954,19 +1731,77 @@ impl GameState {
             p.alive = false;
             p.can_vote = false;
         }
+        let phase = self.phase;
+        let role = player.role;
+        let was_speaker = self.speaker == Some(seat);
+        let next_in_speaking = if was_speaker {
+            self.speaking
+                .iter()
+                .position(|s| *s == seat)
+                .and_then(|idx| {
+                    self.speaking[idx + 1..]
+                        .iter()
+                        .copied()
+                        .find(|s| *s != seat && self.player(*s).is_some_and(|p| p.alive && !p.left))
+                })
+        } else {
+            None
+        };
+        let next_in_sheriff = if phase == Phase::SheriffSpeech && was_speaker {
+            self.sheriff_candidates
+                .iter()
+                .position(|s| *s == seat)
+                .and_then(|idx| {
+                    self.sheriff_candidates[idx + 1..]
+                        .iter()
+                        .copied()
+                        .find(|s| *s != seat && self.player(*s).is_some_and(|p| p.alive && !p.left))
+                })
+        } else {
+            None
+        };
+        let next_in_last_words = if phase == Phase::LastWords && was_speaker {
+            self.last_words
+                .iter()
+                .position(|s| *s == seat)
+                .and_then(|idx| {
+                    self.last_words[idx + 1..]
+                        .iter()
+                        .copied()
+                        .find(|s| *s != seat && self.player(*s).is_some_and(|p| !p.left))
+                })
+        } else {
+            None
+        };
+        let pending_hunter_left = self.pending_hunter == Some(seat);
+        let pending_badge_left = self.pending_badge == Some(seat);
+        let wolf_actor_left =
+            phase == Phase::Night && self.night_stage == NightStage::Wolf && role == Role::Wolf;
         self.emit(
             Visibility::Public,
             "leave",
             format!("{seat} 号退群，本局视为弃权"),
         );
-        if self.speaker == Some(seat) {
-            self.speaker = None;
-            self.speaking.retain(|s| *s != seat);
-        }
-        self.last_words.retain(|s| *s != seat);
-        self.sheriff_candidates.retain(|s| *s != seat);
-        self.pk.retain(|s| *s != seat);
-        self.votes.retain(|v| v.seat != seat);
+        // 队列中一律不保留离场者，避免之后再把发言权/竞选资格交给已退群座位。
+        let active = self.alive_seats();
+        let not_left: Vec<Seat> = self
+            .players
+            .iter()
+            .filter(|p| !p.left)
+            .map(|p| p.seat)
+            .collect();
+        self.speaking.retain(|s| active.contains(s));
+        self.last_words.retain(|s| not_left.contains(s));
+        self.sheriff_candidates.retain(|s| active.contains(s));
+        self.pk.retain(|s| active.contains(s));
+        // 退群者自己的票、投给退群者的票都失效（C5）。
+        self.votes
+            .retain(|v| active.contains(&v.seat) && v.target.is_none_or(|t| active.contains(&t)));
+        // 狼队夜间票同样要清掉离场者及离场目标，否则旧票会继续参与平票并
+        // 让已退群目标“占坑”（B1/C5）。
+        self.night
+            .wolf_votes
+            .retain(|(voter, target)| active.contains(voter) && active.contains(target));
         if self.pending_hunter == Some(seat) {
             self.pending_hunter = None;
         }
@@ -976,7 +1811,124 @@ impl GameState {
         if self.sheriff == Some(seat) {
             self.sheriff = None;
         }
+        // 夜间阶段的行动者退群：视为弃权并推进（C5/A10）。
+        if phase == Phase::Night {
+            if wolf_actor_left {
+                self.wolf_acted.push(seat);
+            }
+            self.reconcile_night_after_leave();
+            return Ok(());
+        }
+        // 警徽待移交者退群：清掉挂起并沿原续点继续，不能留在 Badge 死锁（C4）。
+        if pending_badge_left {
+            let resume = self.badge_resume.take();
+            self.pending_badge = None;
+            self.speaker = None;
+            if let Some(resume) = resume {
+                self.after_badge_resume(resume);
+            } else {
+                self.enter_first_speaking();
+            }
+            return Ok(());
+        }
+        // 猎人待办者退群：取消开枪窗口并继续流程（C5）。
+        if pending_hunter_left {
+            if self.phase == Phase::LastWords {
+                self.speaker = next_in_last_words;
+                if let Some(next) = next_in_last_words {
+                    self.emit(
+                        Visibility::Public,
+                        "last_words",
+                        format!("请 {next} 号留遗言"),
+                    );
+                } else {
+                    self.after_last_words();
+                }
+            } else if self.phase == Phase::Dawn {
+                self.speaker = None;
+                // 取消射击窗口后沿原本的续点继续：放逐出局直接入夜；
+                // 夜间出局回到白天流程（C5/B1）。
+                match self.hunter_resume {
+                    HunterResume::Exile => {
+                        if let Some(res) = self.check_win() {
+                            self.finish(res);
+                        } else {
+                            self.enter_night_after_day();
+                        }
+                    }
+                    HunterResume::DayFlow => {
+                        // 与 `end_night` 取消猎人窗口后的收尾保持一致：
+                        // 先判胜负，再处理同夜死亡的警长/警徽，最后续接白天流程。
+                        if let Some(res) = self.check_win() {
+                            self.finish(res);
+                        } else if let Some(s) = self
+                            .sheriff
+                            .filter(|s| self.player(*s).is_none_or(|p| !p.alive || p.left))
+                        {
+                            self.begin_badge(s, BadgeResume::Dawn);
+                        } else {
+                            self.phase = Phase::Dawn;
+                            self.after_dawn_death_flow();
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        match self.phase {
+            Phase::Speaking | Phase::PkSpeaking if was_speaker => {
+                if let Some(next) = next_in_speaking {
+                    self.speaker = Some(next);
+                    self.emit(Visibility::Public, "speaking", format!("请 {next} 号发言"));
+                } else {
+                    self.speaker = None;
+                    self.advance_after_speaking();
+                }
+            }
+            Phase::SheriffSpeech if was_speaker => {
+                if let Some(next) = next_in_sheriff {
+                    self.speaker = Some(next);
+                    self.emit(
+                        Visibility::Public,
+                        "sheriff",
+                        format!("请 {next} 号竞选发言（其余人保持安静）"),
+                    );
+                } else {
+                    self.speaker = None;
+                    self.enter_sheriff_voting();
+                }
+            }
+            Phase::LastWords if was_speaker => {
+                if let Some(next) = next_in_last_words {
+                    self.speaker = Some(next);
+                    self.emit(
+                        Visibility::Public,
+                        "last_words",
+                        format!("请 {next} 号留遗言"),
+                    );
+                } else {
+                    self.after_last_words();
+                }
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    /// 夜间阶段有人退群后，如果当前段已没有可行动者就跳到下一段。
+    fn reconcile_night_after_leave(&mut self) {
+        if self.phase != Phase::Night {
+            return;
+        }
+        match self.night_stage {
+            NightStage::Guard if !self.alive_role(Role::Guard) => self.advance_night_stage(),
+            NightStage::Seer if !self.alive_role(Role::Seer) => self.advance_night_stage(),
+            NightStage::WitchSave | NightStage::WitchPoison if !self.alive_role(Role::Witch) => {
+                self.advance_night_stage();
+            }
+            NightStage::Wolf => self.finalize_wolf_if_ready(),
+            _ => {}
+        }
     }
 
     /// 玩家彻底离开这张桌子：释放座位并清掉所有指向他的残留状态。
@@ -1067,30 +2019,68 @@ impl GameState {
             if !victim.alive || victim.left || victim.role == Role::Wolf {
                 return Err(GameError::InvalidTarget(t));
             }
-            // 同一只狼改主意：覆盖自己那一票，而不是留两条（A-10）。
-            self.night.wolf_votes.retain(|(s, _)| *s != seat);
-            self.night.wolf_votes.push((seat, t));
+            // 同一只狼改主意：原地覆盖（保留首次提名顺序），不留两条。
+            if let Some(v) = self.night.wolf_votes.iter_mut().find(|(s, _)| *s == seat) {
+                v.1 = t;
+            } else {
+                self.night.wolf_votes.push((seat, t));
+            }
         } else {
             self.night.wolf_votes.retain(|(s, _)| *s != seat);
         }
-        // 刀口按狼队票数决定（平票随机），最后一次推送不再生效，与 `wolf.rs` 对齐。
-        self.night.knife = self.night.knife_from_votes(self.seed);
-        self.advance_night_stage();
-        // 女巫得知刀口（规则 §4：女巫“得知刀口”）：狼人改刀会重复告知，以最后一次为准。
-        if let Some(t) = target {
-            if let Some(witch) = self
-                .alive_seats()
-                .into_iter()
-                .find(|s| self.role_of(*s) == Some(Role::Witch))
-            {
+        if !self.wolf_acted.contains(&seat) {
+            self.wolf_acted.push(seat);
+        }
+        self.finalize_wolf_if_ready();
+        Ok(())
+    }
+
+    /// 所有仍可行动的狼都出手/弃权后，才统一汇总刀口并推进（C10）。
+    fn finalize_wolf_if_ready(&mut self) {
+        if self.phase != Phase::Night || self.night_stage != NightStage::Wolf {
+            return;
+        }
+        let pending = self
+            .alive_seats()
+            .into_iter()
+            .filter(|s| self.role_of(*s) == Some(Role::Wolf))
+            .any(|s| !self.wolf_acted.contains(&s));
+        if pending {
+            return;
+        }
+        self.finalize_wolf_stage();
+    }
+
+    fn finalize_wolf_stage(&mut self) {
+        let votes: Vec<Vote> = self
+            .night
+            .wolf_votes
+            .iter()
+            .map(|(seat, target)| Vote {
+                seat: *seat,
+                target: Some(*target),
+            })
+            .collect();
+        let knife = wolf::tally_wolf_votes(&votes, self.wolf_tie_break, self.seed, self.day)
+            .map(|decision| decision.target);
+        self.night.knife = knife;
+        // 女巫只在本段结束后得到一次最终信息：有刀口告知刀口；空刀也要明确告知（A10）。
+        if let Some(witch) = self.alive_seat_of(Role::Witch) {
+            if let Some(t) = knife {
                 self.emit(
                     Visibility::Seat(witch),
                     "witch_knife",
                     format!("🗡 女巫提示：{t} 号被狼人刀了（要救就回 /save）。"),
                 );
+            } else {
+                self.emit(
+                    Visibility::Seat(witch),
+                    "witch_no_knife",
+                    "🌙 女巫提示：狼队本夜空刀，没有可救目标；请等待毒药阶段。",
+                );
             }
         }
-        Ok(())
+        self.advance_night_stage();
     }
 
     fn do_seer_check(&mut self, seat: Seat, target: Seat) -> Result<(), GameError> {
@@ -1105,8 +2095,14 @@ impl GameState {
         if self.night.seer_checks.iter().any(|(_, x, _)| *x == target) {
             return Err(GameError::InvalidTarget(target));
         }
+        if self.seer_no_repeat && self.seer_checked.contains(&target) {
+            return Err(GameError::InvalidTarget(target));
+        }
         let is_wolf = t.role == Role::Wolf;
         self.night.seer_checks.push((seat, target, is_wolf));
+        if !self.seer_checked.contains(&target) {
+            self.seer_checked.push(target);
+        }
         self.advance_night_stage();
         let verdict = if is_wolf { "狼人" } else { "好人" };
         self.emit(
@@ -1136,11 +2132,15 @@ impl GameState {
             ));
         }
         // 没被刀的一夜用了解药等于白烧一次技能，直接拒（旧实现不校验，A-11）。
-        if self.night.knife.is_none() {
+        let Some(target) = self.night.knife else {
             return Err(GameError::Refused("今夜没有刀口，解药无从下手".to_string()));
+        };
+        // 刀口目标必须在场；已退群/离场者不能被救。
+        if !self.active(target) {
+            return Err(GameError::InvalidTarget(target));
         }
         // 自救规则：`witch.self_save_first_night`（默认首夜）/ `witch.self_save_any`。
-        if self.night.knife == Some(seat) && !self.can_self_save() {
+        if target == seat && !self.can_self_save() {
             return Err(GameError::WitchLimit);
         }
         self.night.saved = true;
@@ -1175,7 +2175,15 @@ impl GameState {
             return Err(GameError::InvalidTarget(target));
         }
         if self.night_rules.guard_no_repeat && self.last_guard == Some(target) {
-            return Err(GameError::InvalidTarget(target)); // R8：默认连守无效
+            // 连守同一人不是非法动作，而是本次守护无效（C11）：不报错、不免疫。
+            self.night.guard = None;
+            self.emit(
+                Visibility::Seat(seat),
+                "guard",
+                format!("🛡 你连续两夜守护 {target} 号，本次守护无效。"),
+            );
+            self.advance_night_stage();
+            return Ok(());
         }
         self.night.guard = Some(target);
         self.advance_night_stage();
@@ -1193,6 +2201,11 @@ impl GameState {
             poisoned_this_night,
             &rules,
         );
+        // 已退群者不再参与夜间结算，也不进入 public day_deaths（C5）。
+        let deaths: Vec<Death> = deaths
+            .into_iter()
+            .filter(|d| self.player(d.seat).is_some_and(|p| !p.left))
+            .collect();
         if self.night.saved {
             self.heal_used = true;
         }
@@ -1218,6 +2231,7 @@ impl GameState {
         }
         self.phase = Phase::Night;
         self.night = NightBuffer::default();
+        self.wolf_acted.clear();
         self.votes.clear();
         self.pk.clear();
         self.pk_round = 0;
@@ -1395,7 +2409,12 @@ impl GameState {
         match self.phase {
             Phase::Lobby | Phase::Finished => Err(self.fail(Phase::Night)),
             Phase::Night => {
-                self.advance_night_stage();
+                // 狼人段超时/主持人推进：按已收集的票汇总（未行动的狼视为弃权）。
+                if self.night_stage == NightStage::Wolf {
+                    self.finalize_wolf_stage();
+                } else {
+                    self.advance_night_stage();
+                }
                 Ok(())
             }
             Phase::Dawn => {
@@ -1406,15 +2425,7 @@ impl GameState {
                 Ok(())
             }
             Phase::LastWords => {
-                if let Some(h) = self.pending_hunter {
-                    return Err(GameError::PendingHunter(h));
-                }
-                self.last_words.clear();
-                if let Some(res) = self.check_win() {
-                    self.finish(res);
-                    return Ok(());
-                }
-                self.enter_speaking();
+                self.after_last_words();
                 Ok(())
             }
             Phase::Speaking | Phase::PkSpeaking => {
@@ -1444,6 +2455,57 @@ impl GameState {
         }
     }
 
+    /// 当前行动者的明确放弃：夜间跳过本段、猎人不开枪、投票者弃票。
+    /// 非当前行动者一律拒绝，且状态不变（A10）。
+    fn do_pass(&mut self, seat: Seat) -> Result<(), GameError> {
+        if self.pending_hunter.is_some() {
+            if self.phase == Phase::LastWords {
+                return Err(GameError::Refused(
+                    "遗言阶段不能使用 /pass 代替开枪".to_string(),
+                ));
+            }
+            return self.do_hunter_shoot(seat, None);
+        }
+        if self.phase == Phase::Night {
+            match self.night_stage {
+                NightStage::Wolf => return self.do_wolf_kill(seat, None),
+                NightStage::Guard => {
+                    self.require_night_stage(NightStage::Guard)?;
+                    self.check_night_seat(seat, Role::Guard)?;
+                    self.night.guard = None;
+                    self.advance_night_stage();
+                    return Ok(());
+                }
+                NightStage::Seer => {
+                    self.require_night_stage(NightStage::Seer)?;
+                    self.check_night_seat(seat, Role::Seer)?;
+                    self.advance_night_stage();
+                    return Ok(());
+                }
+                NightStage::WitchSave => {
+                    self.require_night_stage(NightStage::WitchSave)?;
+                    self.check_night_seat(seat, Role::Witch)?;
+                    self.advance_night_stage();
+                    return Ok(());
+                }
+                NightStage::WitchPoison => {
+                    self.require_night_stage(NightStage::WitchPoison)?;
+                    self.check_night_seat(seat, Role::Witch)?;
+                    self.advance_night_stage();
+                    return Ok(());
+                }
+                NightStage::Done => return Err(self.fail(Phase::Night)),
+            }
+        }
+        if matches!(
+            self.phase,
+            Phase::Voting | Phase::PkVoting | Phase::SheriffVoting
+        ) {
+            return self.do_vote(seat, None);
+        }
+        Err(self.fail(self.phase))
+    }
+
     fn end_night(&mut self) {
         let deaths = self.resolve_night();
         self.day_deaths = deaths.clone();
@@ -1462,20 +2524,25 @@ impl GameState {
             );
         }
         for d in &deaths {
+            if self.player(d.seat).is_none_or(|p| p.left) {
+                continue;
+            }
             let shot_by_knife = d.cause == DeathCause::Knife;
             let shot_by_poison = d.cause == DeathCause::Poison && self.hunter_poison_shoot;
             if (shot_by_knife || shot_by_poison) && self.role_of(d.seat) == Some(Role::Hunter) {
                 self.pending_hunter = Some(d.seat);
+                self.hunter_resume = HunterResume::DayFlow;
             }
         }
         if let Some(hunter) = self.pending_hunter {
-            // 夜里的结算可能已经分出胜负（例如狼队全灭），此时不该再等开枪（A-8）。
-            if let Some(res) = self.check_win() {
-                self.pending_hunter = None;
+            // 狼全灭（好人胜）是终局，不因猎人未开枪而拖延（R20/A-8）；
+            // 但狼胜必须等猎人完成开枪，否则最后的神猎人被刀时枪会被吞（C6）。
+            if let Some(res) = self.check_win().filter(|r| *r == GameResult::GoodWin) {
                 self.finish(res);
                 return;
             }
             self.phase = Phase::Dawn;
+            self.speaker = None;
             self.emit(
                 Visibility::Seat(hunter),
                 "hunter_prompt",
@@ -1492,9 +2559,9 @@ impl GameState {
             .map(|d| d.seat)
             .find(|s| self.sheriff == Some(*s))
         {
-            if self.begin_badge(s, BadgeResume::Dawn) {
-                return;
-            }
+            // 快路径已在 `begin_badge` 内部接管后续流程；这里无论是否挂起都必须返回。
+            self.begin_badge(s, BadgeResume::Dawn);
+            return;
         }
         self.phase = Phase::Dawn;
         self.after_dawn_death_flow();
@@ -1507,17 +2574,61 @@ impl GameState {
                 .iter()
                 .filter(|d| d.cause == DeathCause::Knife)
                 .map(|d| d.seat)
+                .filter(|s| self.player(*s).is_some_and(|p| !p.left))
                 .collect()
         } else {
             Vec::new()
         };
-        if queue.is_empty() {
+        if !self.begin_last_words(queue, LastWordsResume::DayFlow, "请死者留遗言") {
             self.enter_first_speaking();
-        } else {
-            self.last_words = queue;
-            self.speaker = self.last_words.first().copied();
-            self.phase = Phase::LastWords;
-            self.emit(Visibility::Public, "last_words", "请死者留遗言");
+        }
+    }
+
+    /// 进入遗言阶段；禁用遗言或队列为空时返回 false。
+    fn begin_last_words(&mut self, queue: Vec<Seat>, resume: LastWordsResume, text: &str) -> bool {
+        if !self.last_words_enabled {
+            return false;
+        }
+        let queue: Vec<Seat> = queue
+            .into_iter()
+            .filter(|s| self.player(*s).is_some_and(|p| !p.left))
+            .collect();
+        if queue.is_empty() {
+            return false;
+        }
+        self.last_words = queue;
+        self.speaker = self.last_words.first().copied();
+        self.phase = Phase::LastWords;
+        self.last_words_resume = resume;
+        self.emit(Visibility::Public, "last_words", text);
+        true
+    }
+
+    /// 遗言队列结束：有猎人待办则进入其开枪窗口，否则按来源续接白天或入夜。
+    fn after_last_words(&mut self) {
+        let resume = self.last_words_resume;
+        self.last_words.clear();
+        self.speaker = None;
+        if let Some(hunter) = self.pending_hunter {
+            if let Some(res) = self.check_win().filter(|r| *r == GameResult::GoodWin) {
+                self.finish(res);
+                return;
+            }
+            self.phase = Phase::Dawn;
+            self.emit(
+                Visibility::Seat(hunter),
+                "hunter_prompt",
+                "你已留完遗言：私聊机器人 /shoot 座位 带走一人，或 /pass 放弃",
+            );
+            return;
+        }
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return;
+        }
+        match resume {
+            LastWordsResume::Exile => self.enter_night_after_day(),
+            LastWordsResume::DayFlow => self.enter_first_speaking(),
         }
     }
 
@@ -1525,8 +2636,14 @@ impl GameState {
         if self.pending_hunter != Some(seat) {
             return Err(self.fail(Phase::Dawn));
         }
-        // 夜里的死亡可能已经定了胜负（狼队全灭），此时不该再等猎人开枪（A-8）。
-        if let Some(res) = self.check_win() {
+        // 放逐猎人必须先说完遗言，遗言阶段不能越过（C2）。
+        if self.phase == Phase::LastWords {
+            return Err(GameError::Refused(
+                "猎人遗言还没说完，暂时不能开枪".to_string(),
+            ));
+        }
+        // 狼队已经全灭时好人胜是终局，不必等开枪（A-8）；狼胜要等开枪后再判（C6）。
+        if let Some(res) = self.check_win().filter(|r| *r == GameResult::GoodWin) {
             self.finish(res);
             return Ok(());
         }
@@ -1567,50 +2684,35 @@ impl GameState {
             );
         }
         self.pending_hunter = None;
-        if let Some(res) = self.check_win() {
-            self.finish(res);
-            return Ok(());
-        }
+        // 胜负判定要等开枪、警徽处理都完成（RULES §6）。这里先处理警徽，
+        // 无警徽时由 `finish_hunter_shot` 判定。
         if let Some(s) = self
             .sheriff
             .filter(|s| self.player(*s).is_none_or(|p| !p.alive))
         {
-            if self.begin_badge(s, BadgeResume::Shoot) {
-                return Ok(());
-            }
+            self.begin_badge(s, BadgeResume::Shoot);
+            return Ok(());
         }
-        match self.phase {
-            // 猎人被放逐时，`exile()` 会同时打开「遗言窗口」和「待开枪」。
-            // 旧实现在这里直接 `clear()` 掉遗言，等于把被放逐猎人的遗言吃了；
-            // 正确做法是把发言权留给他自己，说完再走正常的放逐后流程。
-            Phase::LastWords if self.speaker == Some(seat) && self.last_words.contains(&seat) => {
-                // 遗言还没说：直接把发言权交回给他，不要跳到「第一个活人」。
-                self.phase = Phase::Speaking;
-                self.emit(Visibility::Public, "speaking", format!("请 {seat} 号发言"));
-            }
-            Phase::LastWords => {
-                self.last_words.clear();
-                self.enter_speaking();
-            }
-            _ => self.enter_after_deaths(),
-        }
+        self.finish_hunter_shot();
         Ok(())
     }
 
-    fn enter_after_deaths(&mut self) {
-        let queue: Vec<Seat> = self
-            .day_deaths
-            .iter()
-            .filter(|d| d.cause == DeathCause::Knife)
-            .map(|d| d.seat)
-            .collect();
-        if self.day == 1 && self.first_night_words && !queue.is_empty() {
-            self.last_words = queue;
-            self.speaker = self.last_words.first().copied();
-            self.phase = Phase::LastWords;
-            self.emit(Visibility::Public, "last_words", "请死者留遗言");
-        } else {
-            self.enter_first_speaking();
+    /// 猎人开枪/放弃且警徽处理完后：判胜负并按来源续接流程。
+    fn finish_hunter_shot(&mut self) {
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return;
+        }
+        if let Some(hunter) = self.pending_hunter {
+            // 其他猎人待办（例如警徽移交给猎人后）仍以门控为准。
+            self.phase = Phase::Dawn;
+            self.speaker = None;
+            self.emit(Visibility::Seat(hunter), "hunter_prompt", "请处理猎人开枪");
+            return;
+        }
+        match self.hunter_resume {
+            HunterResume::Exile => self.enter_night_after_day(),
+            HunterResume::DayFlow => self.after_dawn_death_flow(),
         }
     }
 
@@ -1658,16 +2760,23 @@ impl GameState {
         }
     }
 
-    fn enter_speaking(&mut self) {
-        self.enter_first_speaking();
-    }
-
     fn next_speaker(&mut self) {
         let Some(idx) = self
             .speaker
             .and_then(|s| self.speaking.iter().position(|x| *x == s))
         else {
-            self.advance_after_speaking();
+            // 当前发言权被退群/清理后，优先继续队列里的下一位，而不是整轮跳过（C7）。
+            if let Some(next) = self
+                .speaking
+                .iter()
+                .copied()
+                .find(|s| self.player(*s).is_some_and(|p| p.alive && !p.left))
+            {
+                self.speaker = Some(next);
+                self.emit(Visibility::Public, "speaking", format!("请 {next} 号发言"));
+            } else {
+                self.advance_after_speaking();
+            }
             return;
         };
         match self.speaking.get(idx + 1).copied() {
@@ -1745,7 +2854,21 @@ impl GameState {
             .speaker
             .and_then(|s| self.sheriff_candidates.iter().position(|x| *x == s))
         else {
-            self.enter_sheriff_voting();
+            if let Some(next) = self
+                .sheriff_candidates
+                .iter()
+                .copied()
+                .find(|s| self.player(*s).is_some_and(|p| p.alive && !p.left))
+            {
+                self.speaker = Some(next);
+                self.emit(
+                    Visibility::Public,
+                    "sheriff",
+                    format!("请 {next} 号竞选发言（其余人保持安静）"),
+                );
+            } else {
+                self.enter_sheriff_voting();
+            }
             return;
         };
         match self.sheriff_candidates.get(idx + 1).copied() {
@@ -1765,6 +2888,7 @@ impl GameState {
     }
 
     fn enter_sheriff_voting(&mut self) {
+        self.vote_session += 1;
         self.votes.clear();
         self.speaker = None;
         self.phase = Phase::SheriffVoting;
@@ -1876,6 +3000,16 @@ impl GameState {
 
     fn badge_timeout(&mut self) {
         if self.pending_badge.is_none() {
+            // 兜底：没有待移交对象时不能把局面永久留在 Badge（C4）。
+            if self.phase == Phase::Badge {
+                let resume = self.badge_resume.take();
+                if let Some(resume) = resume {
+                    self.after_badge_resume(resume);
+                } else {
+                    self.speaker = None;
+                    self.enter_first_speaking();
+                }
+            }
             return;
         }
         let resume = self.badge_resume.take();
@@ -1894,22 +3028,25 @@ impl GameState {
         match resume {
             BadgeResume::Dawn => self.after_dawn_death_flow(),
             BadgeResume::Exile(seat) => {
-                if self.player(seat).is_none_or(|p| !p.alive) {
-                    self.last_words = vec![seat];
-                    self.speaker = Some(seat);
-                    self.phase = Phase::LastWords;
-                    self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+                let can_speak = self.player(seat).is_some_and(|p| !p.left);
+                if can_speak
+                    && self.begin_last_words(vec![seat], LastWordsResume::Exile, "请被放逐者留遗言")
+                {
+                    return;
+                }
+                if let Some(hunter) = self.pending_hunter {
+                    self.phase = Phase::Dawn;
+                    self.speaker = None;
+                    self.emit(
+                        Visibility::Seat(hunter),
+                        "hunter_prompt",
+                        "你被放逐了：私聊机器人 /shoot 座位 带走一人，或 /pass 放弃",
+                    );
                 } else {
-                    self.after_dawn_death_flow();
+                    self.enter_night_after_day();
                 }
             }
-            BadgeResume::Shoot => match self.phase {
-                Phase::LastWords => {
-                    self.last_words.clear();
-                    self.enter_speaking();
-                }
-                _ => self.enter_after_deaths(),
-            },
+            BadgeResume::Shoot => self.finish_hunter_shot(),
             BadgeResume::Night => self.enter_night_after_day(),
         }
     }
@@ -1964,6 +3101,7 @@ impl GameState {
     }
 
     fn enter_voting(&mut self) {
+        self.vote_session += 1;
         self.votes.clear();
         self.speaker = None;
         self.phase = Phase::Voting;
@@ -1971,6 +3109,18 @@ impl GameState {
     }
 
     fn enter_pk_voting(&mut self) {
+        let active: Vec<Seat> = self
+            .pk
+            .iter()
+            .copied()
+            .filter(|s| self.player(*s).is_some_and(|p| p.alive && !p.left))
+            .collect();
+        if active.is_empty() {
+            self.enter_night_after_day();
+            return;
+        }
+        self.pk = active;
+        self.vote_session += 1;
         self.votes.clear();
         self.speaker = None;
         self.phase = Phase::PkVoting;
@@ -2014,6 +3164,9 @@ impl GameState {
             if self.phase == Phase::SheriffVoting && !self.sheriff_candidates.contains(&t) {
                 return Err(GameError::InvalidTarget(t));
             }
+        }
+        if target.is_none() && !self.allow_abstain {
+            return Err(GameError::Refused("本局不允许弃票".to_string()));
         }
         if let Some(existing) = self.votes.iter_mut().find(|v| v.seat == seat) {
             existing.target = target;
@@ -2059,11 +3212,18 @@ impl GameState {
                             self.enter_night_after_day();
                         }
                         PkTie::Random => {
-                            let candidates = self.pk.clone();
-                            let pick = candidates
-                                .get(random_index(candidates.len()))
-                                .copied()
-                                .unwrap_or_else(|| candidates[0]);
+                            // 用本次平票的候选集（不是上一轮的 `self.pk`），并采用
+                            // 种子派生的确定性选择，避免同一历史因墙钟变出两种结果（C12）。
+                            let candidates: Vec<Seat> = candidates
+                                .into_iter()
+                                .filter(|s| self.player(*s).is_some_and(|p| p.alive && !p.left))
+                                .collect();
+                            if candidates.is_empty() {
+                                self.enter_night_after_day();
+                                return;
+                            }
+                            let pick =
+                                candidates[self.deterministic_pick(candidates.len(), b"pk-tie")];
                             self.emit(
                                 Visibility::Public,
                                 "vote",
@@ -2081,7 +3241,28 @@ impl GameState {
         }
     }
 
+    /// 由对局状态派生的确定性下标：同一 seed + 同一动作历史总得到同一结果。
+    fn deterministic_pick(&self, len: usize, salt: &[u8]) -> usize {
+        let mut seed = self.seed;
+        for (i, byte) in salt.iter().enumerate() {
+            seed ^= u64::from(*byte) << (8 * (i % 8));
+        }
+        seed ^= u64::from(self.day).rotate_left(17)
+            ^ self.vote_session.rotate_left(33)
+            ^ self.seq.rotate_left(49)
+            ^ (self.history.len() as u64).rotate_left(23);
+        SplitMix64::new(seed).pick_index(len)
+    }
+
     fn enter_pk_speaking(&mut self, candidates: Vec<Seat>) {
+        let candidates: Vec<Seat> = candidates
+            .into_iter()
+            .filter(|s| self.player(*s).is_some_and(|p| p.alive && !p.left))
+            .collect();
+        if candidates.is_empty() {
+            self.enter_night_after_day();
+            return;
+        }
         let list = candidates
             .iter()
             .map(|s| s.to_string())
@@ -2104,7 +3285,12 @@ impl GameState {
             self.enter_night_after_day();
             return;
         };
-        if player.role == Role::Idiot && !player.idiot_revealed {
+        if !player.alive || player.left {
+            // 已退群/已出局者不能被再次放逐（C5）。
+            self.enter_night_after_day();
+            return;
+        }
+        if self.idiot_reveal_enabled && player.role == Role::Idiot && !player.idiot_revealed {
             if let Some(p) = self.players.iter_mut().find(|p| p.seat == seat) {
                 p.idiot_revealed = true;
                 p.can_vote = false;
@@ -2127,14 +3313,27 @@ impl GameState {
         });
         if player.role == Role::Hunter {
             self.pending_hunter = Some(seat);
+            self.hunter_resume = HunterResume::Exile;
         }
-        if self.sheriff == Some(seat) && self.begin_badge(seat, BadgeResume::Exile(seat)) {
+        if self.sheriff == Some(seat) {
+            // 快路径在 `begin_badge` 内部已经续接；无论是否挂起都返回。
+            self.begin_badge(seat, BadgeResume::Exile(seat));
             return;
         }
-        self.last_words = vec![seat];
-        self.speaker = Some(seat);
-        self.phase = Phase::LastWords;
-        self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+        if self.begin_last_words(vec![seat], LastWordsResume::Exile, "请被放逐者留遗言") {
+            return;
+        }
+        if let Some(hunter) = self.pending_hunter {
+            self.phase = Phase::Dawn;
+            self.speaker = None;
+            self.emit(
+                Visibility::Seat(hunter),
+                "hunter_prompt",
+                "你被放逐了：私聊机器人 /shoot 座位 带走一人，或 /pass 放弃",
+            );
+        } else {
+            self.enter_night_after_day();
+        }
     }
 
     fn enter_night_after_day(&mut self) {
@@ -2197,5 +3396,142 @@ fn rotate_order(alive: &[Seat], start: Option<Seat>, ascending: bool) -> Vec<Sea
         let mut out: Vec<Seat> = alive[..=pos].iter().rev().copied().collect();
         out.extend(alive[pos + 1..].iter().rev().copied());
         out
+    }
+}
+
+#[cfg(test)]
+mod witch_legal_actions_tests {
+    use super::*;
+    use crate::board::by_id;
+
+    fn boot() -> GameState {
+        let mut s = GameState::new(by_id("nine").expect("nine"), 99);
+        for seat in 1..=9 {
+            s.apply(Action::Join { seat }).expect("join");
+        }
+        s.apply(Action::Start { seed: 5 }).expect("start");
+        s
+    }
+
+    fn seat_of(s: &GameState, role: Role) -> Seat {
+        s.players
+            .iter()
+            .find(|p| p.alive && p.role == role)
+            .map(|p| p.seat)
+            .expect("role present")
+    }
+
+    fn assert_pass_advance(s: &GameState, seat: Seat) {
+        let legal = s.legal_actions(seat);
+        assert!(legal.contains(&Action::Pass { seat }));
+        assert!(legal.contains(&Action::Advance));
+    }
+
+    #[test]
+    fn witch_heal_legal_action_edges() {
+        let mut s = boot();
+        let witch = seat_of(&s, Role::Witch);
+        let victim = seat_of(&s, Role::Villager);
+        s.night_stage = NightStage::WitchSave;
+
+        // 无刀口。
+        s.night.knife = None;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchHeal { .. }))
+        );
+        assert_pass_advance(&s, witch);
+
+        // 有刀口且默认首夜可自救。
+        s.night.knife = Some(witch);
+        assert!(
+            s.legal_actions(witch)
+                .contains(&Action::WitchHeal { seat: witch })
+        );
+
+        // 不能自救。
+        s.self_save_first_night = false;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchHeal { .. }))
+        );
+        assert_pass_advance(&s, witch);
+        s.self_save_any = true;
+        assert!(
+            s.legal_actions(witch)
+                .contains(&Action::WitchHeal { seat: witch })
+        );
+        s.self_save_any = false;
+
+        // 解药已用 / 本夜已救。
+        s.night.knife = Some(victim);
+        s.heal_used = true;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchHeal { .. }))
+        );
+        s.heal_used = false;
+        s.night.saved = true;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchHeal { .. }))
+        );
+
+        // 刀口目标必须仍存活（退群者不能被救）。
+        s.night.saved = false;
+        s.players
+            .iter_mut()
+            .find(|p| p.seat == victim)
+            .expect("victim")
+            .left = true;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchHeal { .. }))
+        );
+        assert_pass_advance(&s, witch);
+    }
+
+    #[test]
+    fn witch_poison_legal_action_edges() {
+        let mut s = boot();
+        let witch = seat_of(&s, Role::Witch);
+        let other = seat_of(&s, Role::Villager);
+        s.night_stage = NightStage::WitchPoison;
+
+        // 毒药已用。
+        s.poison_used = true;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchPoison { .. }))
+        );
+        assert_pass_advance(&s, witch);
+
+        // 同夜已救且不允许双开。
+        s.poison_used = false;
+        s.night.saved = true;
+        assert!(
+            !s.legal_actions(witch)
+                .iter()
+                .any(|a| matches!(a, Action::WitchPoison { .. }))
+        );
+        assert_pass_advance(&s, witch);
+
+        // 允许双开时出现目标，但绝不能是自己。
+        s.both_potions_same_night = true;
+        let legal = s.legal_actions(witch);
+        assert!(legal.contains(&Action::WitchPoison {
+            seat: witch,
+            target: other
+        }));
+        assert!(!legal.iter().any(|a| matches!(
+            a,
+            Action::WitchPoison { target, .. } if *target == witch
+        )));
     }
 }

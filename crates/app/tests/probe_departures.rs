@@ -13,12 +13,15 @@ use werewolf_tg::CommandOutcome;
 /// 局中 `/leave` 必须被拒绝，且理由要说人话（不能是空串或英文 panic 文案）。
 #[test]
 fn leave_mid_game_is_refused_nicely() {
-    let (mut room, _bot, _store) = six_room(-2000);
-    join(&mut room, 301, Some(1));
+    // 无 AI 的 6 人夜局：开局后停在 Night，玩家仍存活，便于验证“局中拒绝离座”。
+    let (mut room, _bot) = room_with("six", -2000, fast_timings(), None, false, 0, false);
+    for seat in 1..=6u8 {
+        join(&mut room, 7000 + i64::from(seat), Some(seat));
+    }
     let _ = room.handle(admin("/start"));
     assert!(!matches!(phase(&room), Phase::Lobby | Phase::Finished));
 
-    let reply = room.handle(say(301, "/leave"));
+    let reply = room.handle(say(7001, "/leave"));
     let msg = refused_text(reply);
     eprintln!("局中 /leave 的拒绝理由 = {msg}");
     assert!(!msg.is_empty(), "拒绝必须有可读理由");
@@ -26,7 +29,7 @@ fn leave_mid_game_is_refused_nicely() {
         msg.contains("不能") || msg.contains("退群") || msg.contains("弃权"),
         "理由应告诉用户下一步该怎么做，实际：{msg}"
     );
-    assert_eq!(room.table().seat_of(301), Some(1), "被拒绝后座位必须还在");
+    assert_eq!(room.table().seat_of(7001), Some(1), "被拒绝后座位必须还在");
     assert!(
         room.table()
             .state()
@@ -48,9 +51,10 @@ fn leave_mid_game_is_refused_nicely() {
 /// 现在 `RoomCmd::MemberLeft` 就是那个入口，这里验证「退群 = 立刻弃权」。
 #[test]
 fn leave_refusal_advice_must_match_actual_behavior() {
-    let (mut room, _bot) = room_with("six", -2008, human_timings(), None, true, 6, false);
-    join(&mut room, 301, Some(1));
-    join(&mut room, 302, Some(2));
+    let (mut room, _bot) = room_with("six", -2008, human_timings(), None, false, 0, false);
+    for seat in 1..=6u8 {
+        join(&mut room, 300 + i64::from(seat), Some(seat));
+    }
     let _ = room.handle(admin("/start"));
     let Some(werewolf_app::RoomReply::Command(werewolf_tg::CommandOutcome::Refused(msg))) =
         room.handle(say(301, "/leave"))
@@ -125,92 +129,70 @@ fn join_mid_game_is_refused_without_stealing_seat() {
     );
 }
 
-/// 局中「退群事件」（Telegram left_chat_member）：Room/Table **没有**该入口。
+/// 局中「退群事件」（Telegram left_chat_member）：退群者按弃权记录，恢复后局仍能跑完。
 ///
-/// 真实玩法里玩家不点 /leave 而是直接退群，这是必发事件。这里改用可以用公开
-/// API 复现的等价路径把「局中少人」这件事压进状态机：
-/// 用 `Action::Leave` 的事件序列构造一份快照，再 `restore_from_store` →
-/// `Room::restored` 继续跑，断言「少了人之后局仍能自己走到结束」。
-fn leave_event_history() -> Vec<werewolf_core::Action> {
-    let mut state = werewolf_core::GameState::new(board("six"), 0);
-    for seat in 1..=6_u8 {
-        state
-            .apply(werewolf_core::Action::Join { seat })
-            .expect("入座应成功");
-    }
-    state
-        .apply(werewolf_core::Action::Start { seed: 7 })
-        .expect("开局应成功");
-    state
-        .apply(werewolf_core::Action::Leave { seat: 3 })
-        .expect("局中退群应被引擎接受");
-    state.history().to_vec()
-}
-
+/// 用真实 Room 落库再恢复（P9：恢复只接受带冻结配置的完整快照），
+/// 不手工拼历史行——那会绕过 `PersistedGameConfig` 的严格校验。
 #[test]
 fn mid_game_departure_still_runs_to_finish_after_restore() {
-    let history = leave_event_history();
-    let users: std::collections::BTreeMap<u8, i64> = (1..=6_u8)
-        .map(|seat| (seat, i64::from(seat) + 500))
-        .collect();
+    // 无 AI 的 6 人局 + 2 天上限：退群后靠计时到期也能自然打完（恢复后不补 AI）。
     let store = std::sync::Arc::new(werewolf_store::Store::open_in_memory().expect("store"));
-    store
-        .save(&werewolf_store::Snapshot {
-            game_id: "-2002".to_string(),
-            chat: -2002,
-            board_id: "six".to_string(),
-            phase: "night".to_string(),
-            max_days: 0,
-            day: 1,
-            actions: serde_json::to_string(&history).expect("history json"),
-            users: serde_json::to_string(&users).expect("users json"),
-            deadline_at: None,
-            alive: "[]".to_string(),
-            roles: "{}".to_string(),
-            votes: "[]".to_string(),
-            sheriff: None,
-            winner: None,
-            ai_seats: "[]".to_string(),
-        })
-        .expect("save");
+    let (mut room, _bot) = room_with(
+        "six",
+        -2002,
+        fast_timings(),
+        Some(std::sync::Arc::clone(&store)),
+        false,
+        0,
+        false,
+    );
+    for seat in 1..=6u8 {
+        join(&mut room, 7000 + i64::from(seat), Some(seat));
+    }
+    let _ = room.handle(admin("/start"));
+    assert_eq!(phase(&room), Phase::Night, "开局应进入夜晚");
+    let reply = room.handle(werewolf_app::RoomCmd::MemberLeft { user: 7000 + 3 });
+    assert!(reply.is_some(), "退群事件应有处理回调");
+    assert_eq!(room.table().seat_of(7003), None, "退群后座位应释放");
 
     let data = werewolf_app::room::restore_from_store(&store, -2002).expect("应能恢复未完成局");
-    let mut room = werewolf_app::room::Room::restored(
+    let mut restored = werewolf_app::room::Room::restored(
         fast_timings(),
         werewolf_app::AdminPlayerPolicy::Reject,
         -2002,
         RecordingBot::default(),
         data,
     );
-    room.table_mut().set_dm_preflight(false);
-    room.attach(store);
-    room.enable_ai(werewolf_app::room::AiSetup {
+    restored.table_mut().set_dm_preflight(false);
+    restored.attach(store);
+    restored.enable_ai(werewolf_app::room::AiSetup {
         provider: Box::new(werewolf_ai::MockProvider::new(std::iter::empty::<
             &'static str,
         >())),
-        fill: true,
-        max_fill: 6,
+        fill: false,
+        max_fill: 0,
         host_narration: false,
         review: false,
         demo: false,
     });
 
-    // 3 号已经退群：座位必须已经死了，但用户表按快照仍在（历史残留）。
+    // 3 号已经退群：恢复后仍应是离局/死亡状态。
     assert!(
-        room.table()
+        restored
+            .table()
             .state()
             .players()
             .iter()
             .any(|p| p.seat == 3 && !p.alive),
         "恢复后 3 号应是死亡状态，实际 {:?}",
-        room.table().state().players()
+        restored.table().state().players()
     );
 
-    run_until_finished(&mut room, 400);
+    run_until_finished(&mut restored, 400);
     assert!(
-        room.table().state().phase().is_terminal(),
+        restored.table().state().phase().is_terminal(),
         "有人退群后局必须能跑完，实际停在 {:?}",
-        room.table().state().phase()
+        restored.table().state().phase()
     );
 }
 
@@ -301,6 +283,7 @@ fn after_finish_leave_then_join_must_succeed() {
         "终局后 /leave 必须真的释放座位"
     );
 
+    // R9：终局不是大厅。旧局的空座位不能被“补座”进残骸，必须先开下一局。
     let reply = room.handle(say(311, "/join 1"));
     let got = match reply {
         Some(werewolf_app::RoomReply::Command(o)) => o,
@@ -308,14 +291,23 @@ fn after_finish_leave_then_join_must_succeed() {
     };
     eprintln!("终局后 311 /join 1 = {got:?}");
     assert!(
-        matches!(got, CommandOutcome::Ok(_)),
-        "BUG：终局后有人刚 /leave 空出 1 号，311 /join 1 却被拒（{got:?}）\
-         ——座位已释放但没人能补，只能靠 /start 里的 reset_round 救回来"
+        matches!(got, CommandOutcome::Refused(_)),
+        "R9：终局后 /join 应被拒绝并提示先开下一局，实际 {got:?}"
     );
-    assert_eq!(room.table().seat_of(311), Some(1), "311 应坐进 1 号");
+    assert_eq!(room.table().seat_of(311), None, "终局后不得补座");
+
+    // 管理员 /start 开下一局后，新局应正常推进，而不是卡在 Finished/Lobby。
+    let msg = ok_text(room.handle(admin("/start")));
+    eprintln!("终局后 /start = {msg}");
+    assert!(
+        !matches!(phase(&room), Phase::Finished | Phase::Lobby),
+        "下一局必须真正开始，实际 {:?}",
+        phase(&room)
+    );
+    run_until_finished(&mut room, 400);
+    assert!(phase(&room).is_terminal(), "下一局必须能打完");
 }
 
-/// 全员退群：终局后所有人 /leave，房间必须回到空大厅而不是残留幽灵座位。
 #[test]
 fn everyone_leaves_after_finish_returns_to_empty_lobby() {
     let (mut room, _bot, _store) = six_room(-2007);

@@ -134,10 +134,14 @@ fn leaving_mid_game_is_refused_with_reason() {
     let mut room = room(-902);
     assert!(room.table_mut().join_as_player(303, Some(3)).is_ok());
     let _ = room.handle(cmd(303, "/werewolf demo"));
-    assert!(matches!(
-        room.table().state().phase(),
-        Phase::Night | Phase::Speaking
-    ));
+    // `/werewolf demo` 会补满 AI；统一 settle 后 AI 的夜间动作/发言可以立刻推进，
+    // 首个节拍前阶段可能已经到 Dawn/Speaking/Voting 等任意局中阶段。这里只要求
+    // 不在大厅/终局，否则无法验证“局中拒绝离座”。
+    let phase = room.table().state().phase();
+    assert!(
+        !matches!(phase, Phase::Lobby | Phase::Finished),
+        "/werewolf demo 后应处于局中，实际 phase={phase:?}"
+    );
     let refused = outcome(room.handle(cmd(303, "/leave")));
     assert!(matches!(refused, CommandOutcome::Refused(_)), "{refused:?}");
     assert_eq!(room.table().seat_of(303), Some(3), "局中离座被拒，座位还在");

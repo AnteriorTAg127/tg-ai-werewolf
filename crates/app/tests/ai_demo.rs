@@ -155,7 +155,19 @@ fn demo_mode_starts_all_ai_game() {
         ),
         "演示局应有成功回执：{reply:?}"
     );
-    assert_eq!(room.table().state().phase(), Phase::Night);
+    // A2：全 0 计时下，`/werewolf demo` 后的 settle 会立即驱动 AI 把开局
+    // 从 Night 推进到 Voting（并自动开票）；这里只验证真正开局成立，
+    // 不再把「停在大厅/未开局」误当成预期。
+    assert!(
+        room.table().state().day() >= 1,
+        "演示局应已开局（day >= 1），当前阶段 {:?}",
+        room.table().state().phase()
+    );
+    assert_ne!(
+        room.table().state().phase(),
+        Phase::Lobby,
+        "演示局不应停留在 Lobby"
+    );
     assert_eq!(room.table().ai_seats().len(), 6);
 }
 

@@ -401,6 +401,13 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+        // 提示文案里不存在的 /withdraw 不能偷偷成为命令。
+        assert_eq!(parse("/withdraw"), None);
+        assert_eq!(parse("/werewolf withdraw"), None);
+        assert!(
+            !help_text().contains("withdraw"),
+            "帮助不能宣传不存在的命令"
+        );
     }
 }
 
