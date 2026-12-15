@@ -12,6 +12,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tracing.workspace = true
 werewolf-core = { path = "../core" }
 
 [lints]

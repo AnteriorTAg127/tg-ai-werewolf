@@ -554,10 +554,15 @@ impl Store {
     /// SQL 失败。
     pub fn append_event(&self, game_id: &str, seq: u64, payload: &str) -> Result<(), StoreError> {
         let seq = i64::try_from(seq).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, 0))?;
-        self.conn.lock().expect("store lock").execute(
+        // `OR IGNORE` 会把「seq 撞车」也一起吞掉：两条不同事件撞上同一个 seq 时，
+        // 面板事件流就静默少一条。这里显式区分「已存在」与「真失败」（F-2）。
+        let n = self.conn.lock().expect("store lock").execute(
             "INSERT OR IGNORE INTO events (game_id, seq, payload) VALUES (?1, ?2, ?3)",
             params![game_id, seq, payload],
         )?;
+        if n == 0 {
+            tracing::debug!(game_id, seq, "事件 seq 已存在，跳过（重复写入）");
+        }
         Ok(())
     }
 

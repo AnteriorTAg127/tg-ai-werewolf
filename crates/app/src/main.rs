@@ -303,6 +303,13 @@ async fn run() -> Result<()> {
             tokio::sync::mpsc::unbounded_channel::<werewolf_monitor::AdminRequest>();
         if config.monitor.allow_admin {
             let rooms_ctl = Arc::clone(&rooms);
+            let bot_m = bot.clone();
+            let rt_m = rt.clone();
+            let store_m = Arc::clone(&store);
+            let allowed_m = config.telegram.allowed_chats.clone();
+            // 台账也提前建好：面板「一键解锁」要重放它。
+            let ledger_m: Arc<dyn werewolf_tg::MuteLedger> =
+                Arc::new(werewolf_app::SqliteLedger::new(Arc::clone(&store)));
             tokio::spawn(async move {
                 while let Some(req) = admin_rx.recv().await {
                     let text = match req.action.as_str() {
@@ -320,6 +327,33 @@ async fn run() -> Result<()> {
                         },
                         _ => continue,
                     };
+                    // `chat = 0` 是面板「一键解锁全部」：把所有房间都放权 + 清台账。
+                    if req.chat == 0 && req.action == "unlock_all" {
+                        let chats: Vec<i64> =
+                            rooms_ctl.lock().expect("rooms").keys().copied().collect();
+                        for chat in chats {
+                            if let Some(room) = rooms_ctl.lock().expect("rooms").get(&chat) {
+                                room.admin("/werewolf unlock-all".to_string());
+                            }
+                        }
+                        // 台账重放会调 Telegram（阻塞式），丢到独立线程里跑。
+                        let (bot_x, rt_x, store_x, ledger_x) = (
+                            bot_m.clone(),
+                            rt_m.clone(),
+                            Arc::clone(&store_m),
+                            Arc::clone(&ledger_m),
+                        );
+                        let allowed_x = allowed_m.clone();
+                        std::thread::Builder::new()
+                            .name("mute-sweep-panel".into())
+                            .spawn(move || {
+                                sweep_stale_mutes(bot_x, rt_x, store_x, &ledger_x, &allowed_x);
+                            })
+                            .map_err(|err| warn!(%err, "面板一键解锁线程未能启动"))
+                            .ok();
+                        info!("面板一键解锁：已放权所有房间并重放台账");
+                        continue;
+                    }
                     let ok = match rooms_ctl.lock().expect("rooms").get(&req.chat) {
                         Some(room) => room.admin(text),
                         None => false,
