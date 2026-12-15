@@ -265,9 +265,17 @@ async fn run() -> Result<()> {
     info!(path = %db_path, "快照库就绪");
     // 监看面板：只读 SQLite；默认只监听 127.0.0.1。
     if config.monitor.enabled {
-        let token = if config.monitor.token.trim().is_empty() {
+        // 环境变量优先：容器/CI 里不想把 token 写进 config.toml。
+        let env_token = std::env::var("WEREWOLF_MONITOR_TOKEN").unwrap_or_default();
+        let token = if !env_token.trim().is_empty() {
+            env_token
+        } else if config.monitor.token.trim().is_empty() {
             let t = werewolf_monitor::generate_token();
-            info!(%t, "面板 token 已生成（请写入 config.toml 的 monitor.token 以免重启后变化）");
+            // token 是面板唯一凭证（面板还能下发管理员命令），绝不能进日志（D-1）。
+            info!(
+                "面板 token 已生成但未写入日志：请查看 config.toml 的 monitor.token \
+                 （或设置 WEREWOLF_MONITOR_TOKEN 后重启，以免每次重启换 token）"
+            );
             t
         } else {
             config.monitor.token.clone()
@@ -349,7 +357,8 @@ async fn run() -> Result<()> {
                 warn!(%err, bind = %bind, "监看面板启动失败（端口始终被占用）");
             }
         });
-        info!(%url, "监看面板就绪（只读，Bearer 鉴权）");
+        // 只打印打码入口；完整 token 在 config.toml / 环境变量里，不进日志。
+        info!(%url, "监看面板就绪（token 已打码；完整入口见 config.toml 的 monitor.token）");
     }
     // AI 补位：需要 LLM key（`llm.api_key_env` 指定的环境变量）；没有 key 就只跑真人对局。
     let ai_key = std::env::var(&config.llm.api_key_env).unwrap_or_default();

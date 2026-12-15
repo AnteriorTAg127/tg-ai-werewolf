@@ -640,6 +640,29 @@ impl Config {
                 problems.push(format!("net.proxy_url {why}"));
             }
         }
+        // 时长/间隔类参数必须有上下界：无上界的「留遗言时间」能把整局钉死，
+        // 无下限的 LLM 超时会让每次决策必失败（区域 D 审计）。
+        if self.last_words.duration_sec < 5 || self.last_words.duration_sec > 600 {
+            problems.push("last_words.duration_sec 需在 5..=600".to_string());
+        }
+        if self.bot.state_board_edit_interval_ms > 60_000 {
+            problems.push(
+                "bot.state_board_edit_interval_ms 需 ≤ 60000（否则状态板长期不刷新）".to_string(),
+            );
+        }
+        if self.llm.timeout_sec < 3 || self.llm.timeout_sec > 300 {
+            problems.push("llm.timeout_sec 需在 3..=300".to_string());
+        }
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for chat in &self.telegram.allowed_chats {
+                if !seen.insert(*chat) {
+                    problems.push(format!(
+                        "telegram.allowed_chats 里 {chat} 重复：会开出两个房间线程抢同一个群"
+                    ));
+                }
+            }
+        }
         if self.telegram.require_privacy_mode_off && self.telegram.allowed_chats.is_empty() {
             problems.push(
                 "telegram.allowed_chats 为空：没有人能开局（安全默认，明示后放行）".to_string(),
