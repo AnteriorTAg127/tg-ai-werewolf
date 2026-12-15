@@ -1332,40 +1332,6 @@ impl GameState {
         }
     }
 
-    /// 从当前段往后找第一个「有人能动」的段；找不到就是 `Done`（结算天亮）。
-    ///
-    /// 与 `advance_night_stage` 的区别：那个只走一步，这个一路收敛，
-    /// 保证「全跳过的一夜」不会占用多次 tick（A-14）。
-    fn next_actionable_stage(&self) -> NightStage {
-        let mut stage = match self.night_stage {
-            NightStage::Guard => NightStage::Wolf,
-            NightStage::Wolf => NightStage::Seer,
-            NightStage::Seer => NightStage::WitchSave,
-            NightStage::WitchSave => NightStage::WitchPoison,
-            NightStage::WitchPoison | NightStage::Done => NightStage::Done,
-        };
-        loop {
-            match stage {
-                NightStage::Guard if self.alive_role(Role::Guard) => return stage,
-                NightStage::Guard | NightStage::Wolf => return NightStage::Wolf,
-                NightStage::Seer if self.alive_role(Role::Seer) => return stage,
-                NightStage::Seer => stage = NightStage::WitchSave,
-                NightStage::WitchSave
-                    if self.alive_role(Role::Witch)
-                        && !self.heal_used
-                        && self.night.knife.is_some() =>
-                {
-                    return stage;
-                }
-                NightStage::WitchSave => stage = NightStage::WitchPoison,
-                NightStage::WitchPoison if self.alive_role(Role::Witch) && !self.poison_used => {
-                    return stage;
-                }
-                NightStage::WitchPoison | NightStage::Done => return NightStage::Done,
-            }
-        }
-    }
-
     /// 推进到下一段（跳过没人/没药的段），最后一段结束后结算天亮。
     fn advance_night_stage(&mut self) {
         let mut next = match self.night_stage {
