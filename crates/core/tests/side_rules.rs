@@ -126,6 +126,38 @@ fn hunter_poison_shoot_toggle() {
         None,
         "默认被毒不可开枪"
     );
+    // J-1：只断言「挂起了」不够——真正开枪必须成功，否则全房间永久停在 Dawn。
+    for rules in [
+        SideRules::default(),
+        SideRules {
+            hunter_poison_shoot: true,
+            ..SideRules::default()
+        },
+    ] {
+        let mut s = state();
+        s.set_side_rules(rules);
+        let hunter = seat_of(&s, Role::Hunter);
+        to_stage(&mut s, NightStage::WitchPoison);
+        s.apply(Action::WitchPoison {
+            seat: seat_of(&s, Role::Witch),
+            target: hunter,
+        })
+        .expect("毒猎人");
+        if s.pending_hunter().is_none() {
+            continue;
+        }
+        let victim = s
+            .alive_seats()
+            .into_iter()
+            .find(|x| *x != hunter)
+            .expect("活人");
+        s.apply(Action::HunterShoot {
+            seat: hunter,
+            target: Some(victim),
+        })
+        .expect("挂了 pending_hunter 就必须能真开枪");
+        assert!(s.pending_hunter().is_none(), "开枪后释放挂起");
+    }
     assert!(
         pending_after_poison(SideRules {
             hunter_poison_shoot: true,

@@ -1,5 +1,6 @@
 //! `vote.pk_tie_result` 的接线测试：PK 再次平票时，`no_exile` 与 `random` 的行为差异。
 
+use werewolf_core::GameError;
 use werewolf_core::{Action, GameState, Phase, PkTie, Seat, board::by_id};
 
 fn twelve() -> GameState {
@@ -84,18 +85,17 @@ fn double_tie(state: &mut GameState) -> (Seat, Seat) {
             })
             .expect("PK 票");
     }
-    state
-        .apply(Action::Vote {
-            seat: pk[0],
-            target: Some(pk[1]),
-        })
-        .expect("PK 票");
-    state
-        .apply(Action::Vote {
-            seat: pk[1],
-            target: Some(pk[0]),
-        })
-        .expect("PK 票");
+    // PK 当事人不能投票（否则能给自己补票造二次平票，J-3）。
+    for seat in [pk[0], pk[1]] {
+        assert_eq!(
+            state.apply(Action::Vote {
+                seat,
+                target: Some(if seat == pk[0] { pk[1] } else { pk[0] }),
+            }),
+            Err(GameError::NotAble(seat)),
+            "PK 当事人 {seat} 号不应能投票"
+        );
+    }
     state.apply(Action::Advance).expect("关 PK 票");
     (pk[0], pk[1])
 }

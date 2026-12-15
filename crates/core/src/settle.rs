@@ -118,6 +118,15 @@ pub const fn can_hunter_shoot(cause: DeathCause) -> bool {
     )
 }
 
+/// 猎人能否开枪（连同规则开关）：`hunter_poison_shoot` 让「被毒死」也能开枪。
+///
+/// `end_night` 挂 `pending_hunter` 时用的是同一个判据，两处必须一致——
+/// 否则会出现「挂起了开枪、真开枪却被 If 拒绝」的死锁（J-1 全房间停在 Dawn）。
+#[must_use]
+pub const fn hunter_may_shoot(cause: DeathCause, poison_shoot: bool) -> bool {
+    can_hunter_shoot(cause) || (poison_shoot && matches!(cause, DeathCause::Poison))
+}
+
 /// 本夜死亡名单里，某座位的「主死因」（刀优先于毒，用于猎人能否开枪）。
 pub fn primary_cause(deaths: &[Death], seat: Seat) -> Option<DeathCause> {
     deaths

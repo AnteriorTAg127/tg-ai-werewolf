@@ -1533,7 +1533,7 @@ impl GameState {
         // 死因必须是允许开枪的那种：`settle::can_hunter_shoot` 是规则的一部分，
         // 不能只在设置 `pending_hunter` 的地方判一次（A-12）。
         let cause = settle::primary_cause(&self.deaths, seat).unwrap_or(DeathCause::Shot);
-        if !settle::can_hunter_shoot(cause) {
+        if !settle::hunter_may_shoot(cause, self.hunter_poison_shoot) {
             return Err(GameError::NotAble(seat));
         }
         if self.role_of(seat) != Some(Role::Hunter) {
@@ -1997,6 +1997,10 @@ impl GameState {
         }
         if self.phase == Phase::SheriffVoting && self.sheriff_candidates.contains(&seat) {
             // 候选人不能投票（避免自票/操纵）。
+            return Err(GameError::NotAble(seat));
+        }
+        if self.phase == Phase::PkVoting && self.pk.contains(&seat) {
+            // PK 当事人也不能投票：否则能给自己或对手补票制造二次平票（J-3）。
             return Err(GameError::NotAble(seat));
         }
         if let Some(t) = target {
