@@ -562,6 +562,8 @@ impl<P: BotPort> Room<P> {
         //
         // 但**恢复出来的局**例外：那一行是上次进程留下的，用户从 actions 重放得不到
         // `Table.users`，若在这里短路，库里那行就永远停在旧值（僵尸行，F/D-3）。
+        // `Table::restore` 不重建 users，所以恢复出的局即使已经开打，`users` 也是空的；
+        // 只有「恢复出的 Lobby」才算真正的幽灵行。
         if self.table.state().phase() == Phase::Lobby && self.table.users().is_empty() {
             if !self.restored {
                 return;

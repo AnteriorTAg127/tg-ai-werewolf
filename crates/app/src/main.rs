@@ -372,11 +372,13 @@ async fn run() -> Result<()> {
         let store = Arc::clone(&store);
         let ledger = Arc::clone(&ledger);
         let allowed = config.telegram.allowed_chats.clone();
-        tokio::task::spawn_blocking(move || {
-            sweep_stale_mutes(bot, rt, store, &ledger, &allowed);
-        })
-        .await
-        .ok();
+        // 不 await：解禁是「欠债清理」，不该把启动（含轮询）卡在它后面。
+        // 单独起线程跑——这里在 tokio 运行时内，而 `TeloxidePort` 内部 `block_on`。
+        std::thread::Builder::new()
+            .name("mute-sweep".into())
+            .spawn(move || sweep_stale_mutes(bot, rt, store, &ledger, &allowed))
+            .map_err(|err| warn!(%err, "启动兜底解禁线程未能启动"))
+            .ok();
     }
     let mut threads = Vec::new();
     // 群 id 去重：重复项会开出两个房间线程抢同一个群（两份禁言、两份 Poll、两份台账），
@@ -655,10 +657,14 @@ fn sweep_stale_mutes(
     ledger: &Arc<dyn werewolf_tg::MuteLedger>,
     allowed_chats: &[i64],
 ) {
-    let pending = store.all_mutes().unwrap_or_else(|err| {
-        warn!(%err, "读取禁言台账失败，跳过启动兜底解禁");
-        Vec::new()
-    });
+    // 读失败不等于账本为空：那是「可能有遗留禁言却不知道」，必须显式报错（J-5）。
+    let pending = match store.all_mutes() {
+        Ok(list) => list,
+        Err(err) => {
+            error!(%err, "读取禁言台账失败：无法兜底解禁，请检查数据库后重启");
+            return;
+        }
+    };
     if pending.is_empty() {
         info!("禁言台账为空：上次进程没有遗留禁言");
         return;
@@ -668,6 +674,12 @@ fn sweep_stale_mutes(
     let mut freed = 0usize;
     let mut kept = 0usize;
     for (chat, user) in &pending {
+        if !allowed_chats.contains(chat) {
+            // 该群已从配置移除：不碰它（Bot 多半也不在里面了），留着记录供人工核对。
+            kept += 1;
+            warn!(chat, user, "台账里的群不在允许列表，跳过（记录保留）");
+            continue;
+        }
         // 真实状态优先：读得到且已能发言 → 销账走人，不发多余请求（D-4）。
         if let Some(state) = port.member_voice(*chat, *user) {
             if state.can_speak {
@@ -688,9 +700,6 @@ fn sweep_stale_mutes(
         } else {
             ledger.clear(*chat, *user);
             freed += 1;
-        }
-        if !allowed_chats.contains(chat) {
-            warn!(chat, user, "台账里的群不在允许列表，仍已处理");
         }
     }
     info!(
