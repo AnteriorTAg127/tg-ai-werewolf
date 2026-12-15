@@ -662,8 +662,16 @@ impl<P: BotPort> Room<P> {
     #[must_use]
     pub fn next_wake(&self) -> Instant {
         let now = Instant::now();
-        let board = self.board_at + Duration::from_millis(self.timings.board_ms);
-        let mut wake = board.max(now);
+        // 大厅没有状态板，`maybe_refresh_board` 会直接返回；状态板文本未变化时
+        // 也会跳过 Telegram 编辑。两者都必须在“下一次醒来”里体现，否则
+        // board_at 永远停在过去，run_loop 会以 0 超时无限空转吃满一个 CPU 核。
+        let board_interval = Duration::from_millis(self.timings.board_ms);
+        let board = if self.table.state().phase() == Phase::Lobby || board_interval.is_zero() {
+            now + BOARD_TICK
+        } else {
+            (self.board_at + board_interval).max(now)
+        };
+        let mut wake = board;
         if self.paused.is_none() {
             if let Some(deadline) = self.deadline() {
                 wake = wake.min(deadline);
@@ -1058,6 +1066,8 @@ impl<P: BotPort> Room<P> {
         let text = self.board_with_status();
         // 倒计时按分钟呈现：每分钟一次编辑即可；相同文本直接跳过，避免 TG 报 not modified。
         if self.last_board.as_deref() == Some(text.as_str()) {
+            // 文本没变也要推进刷新时间；否则 next_wake 会一直返回过去时刻。
+            self.board_at = Instant::now();
             return;
         }
         self.table.refresh_board(window);
@@ -2854,6 +2864,62 @@ mod tests {
             restore_from_store(&store, 1).is_none(),
             "空报名名单不应被恢复"
         );
+    }
+
+    #[test]
+    fn lobby_next_wake_is_not_an_immediate_spin() {
+        let bot = RecordingBot::default();
+        let timings = Timings {
+            night_sec: 60,
+            voting_sec: 60,
+            speech_sec: 60,
+            last_words_sec: 60,
+            board_ms: 3_000,
+            announce_sec: 0,
+        };
+        let room = Room::with_timings(
+            werewolf_core::by_id("six").expect("six"),
+            -101,
+            AdminPlayerPolicy::Reject,
+            bot,
+            timings,
+        );
+        let before = Instant::now();
+        assert!(
+            room.next_wake() > before + Duration::from_secs(1),
+            "大厅没有状态板，不能以 0 超时唤醒房间线程"
+        );
+    }
+
+    #[test]
+    fn unchanged_board_still_advances_refresh_time() {
+        let bot = RecordingBot::default();
+        let timings = Timings {
+            night_sec: 60,
+            voting_sec: 60,
+            speech_sec: 60,
+            last_words_sec: 60,
+            board_ms: 0,
+            announce_sec: 0,
+        };
+        let mut room = Room::with_timings(
+            werewolf_core::by_id("six").expect("six"),
+            -102,
+            AdminPlayerPolicy::Reject,
+            bot,
+            timings,
+        );
+        for seat in 1..=6 {
+            let user = 7000 + i64::from(seat);
+            room.table_mut().seat(seat, user).expect("入座");
+            room.table_mut().note_dm(user);
+        }
+        room.table_mut().start(7).expect("开局");
+        room.last_board = Some(room.board_with_status());
+        room.board_at = Instant::now() - Duration::from_secs(1);
+        let before = room.board_at;
+        room.maybe_refresh_board(false);
+        assert!(room.board_at > before, "文本未变时也要推进 board_at");
     }
 
     #[test]
