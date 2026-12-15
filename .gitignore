@@ -34,3 +34,4 @@ config.local.toml
 werewolf.log
 *.log
 werewolf.pid
+audit/

@@ -187,6 +187,8 @@ pub enum GameError {
     EmptyLobby,
     /// 猎人还没做选择，流程被门控。
     PendingHunter(Seat),
+    /// 警徽还没移交，流程被门控（`Seat` 是待移交的死亡警长）。
+    PendingBadge(Seat),
     /// 女巫同夜不可双开/该药已用完。
     WitchLimit,
     /// 配置关闭了狼人自爆。
@@ -225,6 +227,7 @@ impl GameError {
             Self::AlreadyStarted => "本局已经开始".to_string(),
             Self::EmptyLobby => "大厅还没有人".to_string(),
             Self::PendingHunter(seat) => format!("{seat} 号猎人还没有选择开枪目标"),
+            Self::PendingBadge(seat) => format!("{seat} 号警长的警徽还没有移交"),
             Self::WitchLimit => "女巫这一夜不能用这个药（同夜不可双开/整局仅一次）".to_string(),
             Self::SelfExplodeDisabled => "本局配置关闭了狼人自爆".to_string(),
             Self::NotSeated => "你还没入座".to_string(),
@@ -404,6 +407,8 @@ pub struct GameState {
     speaker: Option<Seat>,
     last_words: Vec<Seat>,
     pending_hunter: Option<Seat>,
+    /// 本局所有死亡记录（跨天累积，`day_deaths` 每天清空，不能用来复核开枪资格）。
+    deaths: Vec<Death>,
     last_guard: Option<Seat>,
     heal_used: bool,
     poison_used: bool,
@@ -470,6 +475,7 @@ impl GameState {
             speaker: None,
             last_words: Vec::new(),
             pending_hunter: None,
+            deaths: Vec::new(),
             last_guard: None,
             heal_used: false,
             poison_used: false,
@@ -849,7 +855,9 @@ impl GameState {
             Action::HunterShoot { seat, target } => self.do_hunter_shoot(seat, target)?,
             Action::Advance => self.do_advance()?,
             Action::Draw => {
-                if self.phase == Phase::Finished {
+                // 大厅里「散场」不是 draw：从未开过局就把大厅烧成 Finished 会让
+                // `started` 与 `phase` 互相矛盾（A-1）。先开局才有平局可谈。
+                if !self.started || self.phase == Phase::Finished {
                     return Err(self.fail(Phase::Speaking));
                 }
                 self.finish(GameResult::Draw);
@@ -1075,6 +1083,10 @@ impl GameState {
         if self.night.poison.is_some() && !self.both_potions_same_night {
             return Err(GameError::WitchLimit);
         }
+        // 没被刀的一夜用了解药等于白烧一次技能，直接拒（旧实现不校验，A-11）。
+        if self.night.knife.is_none() {
+            return Err(GameError::Refused("今夜没有刀口，解药无从下手".to_string()));
+        }
         // 自救规则：`witch.self_save_first_night`（默认首夜）/ `witch.self_save_any`。
         if self.night.knife == Some(seat) && !self.can_self_save() {
             return Err(GameError::WitchLimit);
@@ -1141,6 +1153,7 @@ impl GameState {
                 p.alive = false;
                 p.can_vote = false;
             }
+            self.deaths.push(*d);
         }
         deaths
     }
@@ -1310,6 +1323,20 @@ impl GameState {
         }
     }
 
+    /// 挂起期间（等猎人开枪 / 等移交警徽）只接受解挂动作。
+    ///
+    /// 之前只有 `do_advance` 做了这个门控，`SelfExplode`/`Draw`/投票等入口各走各的，
+    /// 于是能绕开猎人开枪窗口（A-4）。这里把「不变式」收敛到一处。
+    fn reject_while_pending(&self) -> Result<(), GameError> {
+        if let Some(h) = self.pending_hunter {
+            return Err(GameError::PendingHunter(h));
+        }
+        if let Some(b) = self.pending_badge {
+            return Err(GameError::PendingBadge(b));
+        }
+        Ok(())
+    }
+
     fn do_advance(&mut self) -> Result<(), GameError> {
         match self.phase {
             Phase::Lobby | Phase::Finished => Err(self.fail(Phase::Night)),
@@ -1388,6 +1415,12 @@ impl GameState {
             }
         }
         if let Some(hunter) = self.pending_hunter {
+            // 夜里的结算可能已经分出胜负（例如狼队全灭），此时不该再等开枪（A-8）。
+            if let Some(res) = self.check_win() {
+                self.pending_hunter = None;
+                self.finish(res);
+                return;
+            }
             self.phase = Phase::Dawn;
             self.emit(
                 Visibility::Seat(hunter),
@@ -1437,6 +1470,17 @@ impl GameState {
     fn do_hunter_shoot(&mut self, seat: Seat, target: Option<Seat>) -> Result<(), GameError> {
         if self.pending_hunter != Some(seat) {
             return Err(self.fail(Phase::Dawn));
+        }
+        // 夜里的死亡可能已经定了胜负（狼队全灭），此时不该再等猎人开枪（A-8）。
+        if let Some(res) = self.check_win() {
+            self.finish(res);
+            return Ok(());
+        }
+        // 死因必须是允许开枪的那种：`settle::can_hunter_shoot` 是规则的一部分，
+        // 不能只在设置 `pending_hunter` 的地方判一次（A-12）。
+        let cause = settle::primary_cause(&self.deaths, seat).unwrap_or(DeathCause::Shot);
+        if !settle::can_hunter_shoot(cause) {
+            return Err(GameError::NotAble(seat));
         }
         if self.role_of(seat) != Some(Role::Hunter) {
             return Err(GameError::WrongRole {
@@ -1780,30 +1824,45 @@ impl GameState {
         if self.pending_badge.is_none() {
             return;
         }
+        let resume = self.badge_resume.take();
         self.sheriff = None;
         self.pending_badge = None;
         self.emit(Visibility::Public, "sheriff", "警徽未移交，已撕毁");
-        self.after_badge();
+        match resume {
+            // 超时只决定「警徽撕毁」，不决定「回到哪」：回到哪由进入时记下的
+            // `badge_resume` 决定，否则放逐警长的下午会被整段跳进夜里（A-5）。
+            Some(resume) => self.after_badge_resume(resume),
+            None => self.after_badge(),
+        }
     }
 
-    fn after_badge(&mut self) {
-        match self.badge_resume.take() {
-            Some(BadgeResume::Dawn) => self.after_dawn_death_flow(),
-            Some(BadgeResume::Exile(seat)) => {
-                self.last_words = vec![seat];
-                self.speaker = Some(seat);
-                self.phase = Phase::LastWords;
-                self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+    fn after_badge_resume(&mut self, resume: BadgeResume) {
+        match resume {
+            BadgeResume::Dawn => self.after_dawn_death_flow(),
+            BadgeResume::Exile(seat) => {
+                if self.player(seat).is_none_or(|p| !p.alive) {
+                    self.last_words = vec![seat];
+                    self.speaker = Some(seat);
+                    self.phase = Phase::LastWords;
+                    self.emit(Visibility::Public, "last_words", "请被放逐者留遗言");
+                } else {
+                    self.after_dawn_death_flow();
+                }
             }
-            Some(BadgeResume::Shoot) => match self.phase {
+            BadgeResume::Shoot => match self.phase {
                 Phase::LastWords => {
                     self.last_words.clear();
                     self.enter_speaking();
                 }
                 _ => self.enter_after_deaths(),
             },
-            Some(BadgeResume::Night) => self.enter_night_after_day(),
-            None => {}
+            BadgeResume::Night => self.enter_night_after_day(),
+        }
+    }
+
+    fn after_badge(&mut self) {
+        if let Some(resume) = self.badge_resume.take() {
+            self.after_badge_resume(resume);
         }
     }
 
@@ -1818,6 +1877,7 @@ impl GameState {
         if !self.self_explode_enabled {
             return Err(GameError::SelfExplodeDisabled);
         }
+        self.reject_while_pending()?;
         let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
         if !player.alive || player.left {
             return Err(GameError::NotAble(seat));
@@ -1876,6 +1936,7 @@ impl GameState {
         ) {
             return Err(self.fail(Phase::Voting));
         }
+        self.reject_while_pending()?;
         let player = self.player(seat).ok_or(GameError::UnknownSeat(seat))?;
         if !player.alive || player.left || !player.can_vote {
             return Err(GameError::NotAble(seat));
@@ -2043,8 +2104,19 @@ impl GameState {
     fn finish(&mut self, result: GameResult) {
         self.result = Some(result);
         self.phase = Phase::Finished;
+        // 终局 = 所有挂起动作作废；只清两个字段会让展示层看到自相矛盾的终局态（A-13）。
         self.speaker = None;
+        self.speaking.clear();
         self.last_words.clear();
+        self.votes.clear();
+        self.pk.clear();
+        self.pk_round = 0;
+        self.pending_hunter = None;
+        self.pending_badge = None;
+        self.badge_resume = None;
+        self.sheriff_candidates.clear();
+        self.night = NightBuffer::default();
+        self.night_stage = NightStage::Done;
         self.emit(Visibility::Public, "win", result.zh());
     }
 }
